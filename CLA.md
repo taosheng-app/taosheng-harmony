@@ -1,8 +1,8 @@
 # 涛声鸿蒙客户端贡献者协议 · TaoSheng HarmonyOS CLA v2.1
 
-**签署前请特别阅读第 1 至 5 条。代码合入本仓库的 `main` 或 `legacy/original` 时，你对该代码享有且可依法转让的全部著作财产权，无偿转让给 0xCoach 本人。受让人可以独立重构、跨平台使用、闭源商用、变更后续许可或再转让，无须再次取得你的同意或向你分成。你保留依法不可转让的权利，包括署名权。**
+**签署前请特别阅读第 1 至 5 条。代码合入本仓库的 `main` 或 `community` 时，你对该代码享有且可依法转让的全部著作财产权，无偿转让给 0xCoach 本人。受让人可以独立重构、跨平台使用、闭源商用、变更后续许可或再转让，无须再次取得你的同意或向你分成。你保留依法不可转让的权利，包括署名权。**
 
-**Before signing, read §§1–5. On merge into `main` or `legacy/original`, you assign all transferable economic copyrights you control in your code to 0xCoach personally, for no payment. The assignee may independently refactor, port, commercialize, release closed source, relicense future releases and transfer these rights without further consent or revenue sharing. Non-transferable rights, including attribution, remain yours.**
+**Before signing, read §§1–5. On merge into `main` or `community`, you assign all transferable economic copyrights you control in your code to 0xCoach personally, for no payment. The assignee may independently refactor, port, commercialize, release closed source, relicense future releases and transfer these rights without further consent or revenue sharing. Non-transferable rights, including attribution, remain yours.**
 
 如有疑问，请在签署前向维护者提出。确认理解并同意全文后，用本人 GitHub 账号在贡献 PR 下单独回复以下完整语句。本仓库每个账号对本版本只需签署一次。请勿公开身份证件或其他私人信息。
 
@@ -24,7 +24,7 @@ I agree to the TaoSheng HarmonyOS CLA v2.1 and its copyright assignment terms
 
 ### 2. 签署、接收与生效
 
-受让人在本仓库发布协议并按本协议接收贡献。贡献者通过上述评论接受协议。签署时尚未合入的既有提交和此后按本版本提交的贡献均可适用。每项贡献在签署后通过 PR 合入 `main` 或 `legacy/original` 时，按第 3、4 条分别完成转让或许可。**原始实现分支的合入也属于正式接收，无须再次合入主线。** 仅推送分支、提出 PR 或关闭未合并的 PR 不构成接收。
+受让人在本仓库发布协议并按本协议接收贡献。贡献者通过上述评论接受协议。签署时尚未合入的既有提交和此后按本版本提交的贡献均可适用。每项贡献在签署后通过 PR 合入 `main` 或 `community` 时，按第 3、4 条分别完成转让或许可。**首次迁入及后续维护贡献合入 community 即属于正式接收，无须再次合入 main。** 仅推送分支、提出 PR 或关闭未合并的 PR 不构成接收。
 
 双方同意保存并使用本版本协议、账号及用户 ID、签署评论、PR、提交与合入记录证明签署及贡献范围。对已生效的转让或许可，双方之间无须另签确认书或逐项授权。实质性修改须经贡献者另行接受，且不追溯改变已经完成的转让或许可。
 
@@ -64,7 +64,7 @@ The first import may include the HarmonyOS project from [0xCoach/TaoSheng#127](h
 
 ### 2. Acceptance and effective date
 
-The assignee publishes these terms and accepts contributions under them. Contributors accept by posting the comment above. Pending contributions at signing and subsequent submissions under this version are covered. Assignment or licensing under §§3–4 takes effect for each contribution upon PR merge after signing into either `main` or `legacy/original`. **A merge into the original implementation branch is formal acceptance without another merge to main.** Pushing a branch, opening a PR or closing it unmerged does not constitute acceptance.
+The assignee publishes these terms and accepts contributions under them. Contributors accept by posting the comment above. Pending contributions at signing and subsequent submissions under this version are covered. Assignment or licensing under §§3–4 takes effect for each contribution upon PR merge after signing into either `main` or `community`. **Merging the initial import or later maintenance contributions into community constitutes formal acceptance without another merge to main.** Pushing a branch, opening a PR or closing it unmerged does not constitute acceptance.
 
 Both parties agree to preserve and use this version, account names and IDs, signature comments, PRs, commit and merge records as evidence of acceptance and scope. No separate confirmation or per-use authorization is required between the parties once effective. Material changes require separate acceptance and do not retroactively alter completed assignments or licenses.
 
