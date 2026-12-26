@@ -225,6 +225,10 @@ export class Retention {
     }
     const pendingDays: Map<string, boolean> = new Map<string, boolean>();
     const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
+    if (!SegmentStore.pendingReadable(ctx)) {
+      // 无法判断哪些录音还在等待转写，暂缓自动清理。
+      return out;
+    }
     for (let i = 0; i < jobs.length; i++) {
       pendingDays.set(jobs[i].day, true);
     }

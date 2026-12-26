@@ -95,12 +95,18 @@ export class SegmentSpoolWriter {
       }
       let id: string = '';
       let rec: string = '';
+      let available: boolean = false;
       for (let tries = 0; tries < 1000; tries++) {
         id = `${startMs}_${SegmentSpoolWriter.nextSeq()}`;
         rec = `${this.dir}/${id}.recording`;
-        if (!fileIo.accessSync(rec) && !fileIo.accessSync(`${this.dir}/${id}.pcm`)) {
+        if (!fileIo.accessSync(rec) && !fileIo.accessSync(`${this.dir}/${id}.pcm`) &&
+          !fileIo.accessSync(`${rec}.confirmed`)) {
+          available = true;
           break;
         }
+      }
+      if (!available) {
+        throw new Error('spool_name_conflict');
       }
       this.id = id;
       this.recPath = rec;
@@ -156,7 +162,7 @@ export class SegmentSpoolWriter {
   }
 
   /**
-   * 正常断句收尾：flush+fsync+close，删确认标记，`.recording` 原子改名 `.pcm`。
+   * 正常断句收尾：flush+fsync+close，`.recording` 改名 `.pcm`，再删确认标记。
    * 返回 `.pcm` 的 id 给页面 ack；失败返回 undefined（.recording/.confirmed 留着下次启动回收）。
    */
   finish(): SpoolFileInfo | undefined {
@@ -172,14 +178,7 @@ export class SegmentSpoolWriter {
       this.active = false;
       // 先改名再删确认标记：万一在两步之间被杀，.recording.confirmed 还在，下次启动仍能回收。
       const pcmPath: string = `${this.dir}/${id}.pcm`;
-      try {
-        if (fileIo.accessSync(pcmPath)) {
-          fileIo.unlinkSync(pcmPath);
-        }
-      } catch (e1) {
-        // ignore
-      }
-      fileIo.renameSync(this.recPath, pcmPath);
+      fileIo.moveFileSync(this.recPath, pcmPath, 1);
       try {
         if (fileIo.accessSync(this.confPath)) {
           fileIo.unlinkSync(this.confPath);
@@ -265,15 +264,21 @@ export class SegmentSpoolWriter {
   }
 
   private flushBuffer(sync: boolean): void {
-    if (this.fp === undefined || this.bufSamples <= 0) {
+    if (this.fp === undefined) {
       return;
     }
-    const chunk: ArrayBuffer = this.buf.slice(0, this.bufSamples * SPOOL_BYTES_PER_SAMPLE);
-    fileIo.writeSync(this.fp.fd, chunk);
+    if (this.bufSamples > 0) {
+      const chunk: ArrayBuffer = this.buf.slice(0, this.bufSamples * SPOOL_BYTES_PER_SAMPLE);
+      const written: number = fileIo.writeSync(this.fp.fd, chunk);
+      if (written !== chunk.byteLength) {
+        throw new Error('spool_short_write');
+      }
+      this.bufSamples = 0;
+    }
+    // 人声确认恰好落在整批边界时，缓冲虽已清空，上一批仍需同步到磁盘。
     if (sync) {
       fileIo.fsyncSync(this.fp.fd);
     }
-    this.bufSamples = 0;
   }
 
   private closeQuiet(): void {
@@ -302,17 +307,7 @@ export class SegmentSpoolWriter {
     } catch (e) {
       hilog.warn(LOG_DOMAIN, LOG_TAG, 'remove_pcm_error %{public}s', `${e}`);
     }
-    try {
-      const rec: string = `${dir}/${id}.recording`;
-      if (fileIo.accessSync(rec)) {
-        fileIo.unlinkSync(rec);
-      }
-      if (fileIo.accessSync(`${rec}.confirmed`)) {
-        fileIo.unlinkSync(`${rec}.confirmed`);
-      }
-    } catch (e2) {
-      // ignore
-    }
+    // ACK 只对应已交付的 PCM，不能删除同名、可能仍在写入的录音。
     return removed;
   }
 

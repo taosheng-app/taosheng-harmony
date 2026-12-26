@@ -58,7 +58,10 @@ export class AtomicFile {
     let fp: fileIo.File | undefined = undefined;
     try {
       fp = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(fp.fd, data);
+      const written: number = fileIo.writeSync(fp.fd, data);
+      if (written !== data.byteLength) {
+        throw new Error('short_write');
+      }
       fileIo.fsyncSync(fp.fd);
       fileIo.closeSync(fp);
       fp = undefined;
@@ -102,7 +105,9 @@ export class AtomicFile {
         return '';
       }
       const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(fp.fd, buf);
+      if (fileIo.readSync(fp.fd, buf) !== buf.byteLength) {
+        throw new Error('short_read');
+      }
       return AtomicFile.decodeUtf8(buf);
     } finally {
       fileIo.closeSync(fp);
@@ -122,7 +127,9 @@ export class AtomicFile {
         return new ArrayBuffer(0);
       }
       const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(fp.fd, buf);
+      if (fileIo.readSync(fp.fd, buf) !== buf.byteLength) {
+        throw new Error('short_read');
+      }
       return buf;
     } finally {
       fileIo.closeSync(fp);
@@ -158,7 +165,10 @@ export class AtomicFile {
     let fp: fileIo.File | undefined = undefined;
     try {
       fp = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.APPEND | fileIo.OpenMode.WRITE_ONLY);
-      fileIo.writeSync(fp.fd, data);
+      const written: number = fileIo.writeSync(fp.fd, data);
+      if (written !== data.byteLength) {
+        throw new Error('short_write');
+      }
       fileIo.fsyncSync(fp.fd);
       fileIo.closeSync(fp);
       fp = undefined;

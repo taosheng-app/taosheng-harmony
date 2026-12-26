@@ -54,6 +54,7 @@ def block(text, start_pat, end_pat):
 
 atomic = read(ATOMIC)
 spool = read(SPOOL)
+recovery = read(os.path.join(SRC, 'core', 'SpoolRecovery.ets'))
 seg = read(SEG)
 sess = read(SESS)
 sleep = read(SLEEP)
@@ -73,6 +74,8 @@ wb = block(atomic, 'static writeBytes(', 'static readText(')
 check('writeBytes 先写 .tmp 临时文件', "const tmp: string = `${path}.tmp`;" in wb and 'openSync(tmp,' in wb)
 check('writeBytes 写完 fsyncSync 再 close', 'fileIo.writeSync(fp.fd, data);' in wb and
       wb.find('fileIo.fsyncSync(fp.fd)') > 0 and wb.find('fileIo.fsyncSync(fp.fd)') < wb.find('fileIo.closeSync(fp)'))
+check('原子读写检测不完整的字节数', atomic.count('written !== data.byteLength') == 2 and
+      atomic.count('fileIo.readSync(fp.fd, buf) !== buf.byteLength') == 2)
 check('writeBytes 已有正式文件先挪 .bak 再改名', 'fileIo.renameSync(path, bak);' in wb and 'fileIo.renameSync(tmp, path);' in wb)
 check('writeBytes 失败清理 tmp 并恢复旧版', 'removeQuiet(tmp);' in wb and 'fileIo.renameSync(bak, path);' in wb)
 check('writeBytes 抛错不静默成功', 'throw new Error(`atomic_write_failed:' in wb)
@@ -96,8 +99,11 @@ check('写 confirmed 前先 flush+fsync 音频', 'this.flushBuffer(true);' in sp
 fin = block(spool, 'finish(): SpoolFileInfo | undefined', 'discard(): void')
 check('finish 先 flush+fsync+close', 'this.flushBuffer(true);' in fin and 'this.closeQuiet();' in fin)
 check('finish 先 .recording→.pcm 改名再删 confirmed（崩溃可回收）',
-      fin.find('fileIo.renameSync(this.recPath, pcmPath)') > 0 and
-      fin.find('fileIo.unlinkSync(this.confPath)') > fin.find('fileIo.renameSync(this.recPath, pcmPath)'))
+      fin.find('fileIo.moveFileSync(this.recPath, pcmPath, 1)') > 0 and
+      fin.find('fileIo.unlinkSync(this.confPath)') > fin.find('fileIo.moveFileSync(this.recPath, pcmPath, 1)'))
+check('写满整批仍按需同步，写不全不确认', 'if (this.bufSamples > 0)' in spool and
+      'written !== chunk.byteLength' in spool and 'fileIo.fsyncSync(this.fp.fd);' in spool)
+check('正常收尾不覆盖已存在的 PCM', 'unlinkSync(pcmPath)' not in fin)
 check('discard 清 .recording/.confirmed', 'discard(): void' in spool and 'fileIo.unlinkSync(recPath)' in spool)
 check('removePcm 供页面 ack 删 .pcm', 'static removePcm(dir: string, id: string): boolean' in spool)
 check('abandon 模拟进程被杀：不 flush 不删文件只释放句柄', 'abandon(): void' in spool and
@@ -133,23 +139,34 @@ st = block(seg, 'static setText(', '/**\n   * 原文行手术')
 check('setText 原子回写原文', 'AtomicFile.writeText(path, `${out.join(' in st and 'TRUNC' not in st)
 sr = block(seg, 'static spliceRows(', 'static appendFailed(')
 check('spliceRows 原子回写原文', 'AtomicFile.writeText(path, `${out.join(' in sr and 'TRUNC' not in sr)
-af = block(seg, 'static appendFailed(', 'private static listSpoolNames')
+af = block(seg, 'static appendFailed(', 'private static findSegmentPathNear')
 check('appendFailed 原子追加失败记录', 'AtomicFile.appendLine(path, JSON.stringify(rec));' in af and 'OpenMode.APPEND' not in af)
+job = block(seg, 'private static recoveryJob(', 'static recoverSpool(')
 rec = block(seg, 'static recoverSpool(', 'static dayOf(')
-check('recoverSpool 扫描 .recording 并按 confirmed 样本数校验字节数', '.recording' in rec and '.confirmed' in rec and
-      'const confPath: string = `${recPath}.confirmed`;' in rec and 'st.size >= minSamples * 2' in rec)
-check('未确认/过短 .recording 删除', "log('spool_drop_unconfirmed', base);" in rec and 'fileIo.unlinkSync(recPath);' in rec)
-check('已确认 .recording 改名 .pcm', 'fileIo.renameSync(recPath, pcmPath);' in rec and "log('spool_recover_pcm'" in rec)
-check('recoverSpool .pcm 按开始时间排序逐个恢复', 'pcms.sort(' in rec and 'parseInt(base.substring(0, us))' in rec)
-check('恢复用 AudioPrep.normalize 后 SegmentStore.save 原子落 WAV', 'AudioPrep.normalize(samples)' in rec and
-      'f = SegmentStore.save(ctx, boosted, startMs, 9000 + recovered);' in rec)
-norm_branch = block(rec, 'const savedOk: boolean = SegmentStore.savePending(ctx, jobs);', "log('spool_recovered'")
-check('恢复成功先 savePending 再删 .pcm；失败保留 .pcm 下次重试',
-      'SegmentStore.savePending(ctx, jobs);' in norm_branch and 'if (!savedOk) {' in norm_branch and
-      norm_branch.find('continue;') < norm_branch.find('fileIo.unlinkSync(pcmPath);') and
-      "log('spool_recover_pending_save_failed', base);" in norm_branch)
-check('恢复 ±1.5 秒去重，已有 WAV 可补 pending 后删 .pcm',
-      'findSegmentPathNear(ctx, startMs, 1500)' in rec and "log('spool_dedup_readd_job'" in rec and "log('spool_dedup_existing'" in rec)
+check('扫描 .recording 时按 confirmed 样本数检查长度和 PCM16 对齐',
+      'collectReadyPcm(dir)' in rec and "name.endsWith('.recording')" in recovery and
+      'confirmation !== String(SPOOL_CONFIRM_SAMPLES)' in recovery and
+      'bytes < SPOOL_CONFIRM_SAMPLES * SPOOL_BYTES_PER_SAMPLE' in recovery and
+      'bytes % SPOOL_BYTES_PER_SAMPLE !== 0' in recovery)
+check('只清理没有确认文件或备份的短噪声，读写异常保留录音',
+      '!entries.has(marker) && !entries.has(`${marker}.bak`)' in recovery and
+      '!entries.has(`${marker}.tmp`)' in recovery and
+      recovery.count('fileIo.unlinkSync(recPath);') == 1 and
+      recovery.index('fileIo.unlinkSync(recPath);') < recovery.index('AtomicFile.readText(confPath)'))
+check('已确认录音不覆盖同名 PCM，移动成功后才清确认标记',
+      'entries.has(pcmName)' in recovery and
+      0 < recovery.find('fileIo.moveFileSync(recPath, `${dir}/${pcmName}`, 1);') < recovery.find('fileIo.unlinkSync(confPath);'))
+check('recoverSpool 按开始时间排序，跳过无效时间', 'pcms.sort(' in rec and 'Number.isSafeInteger(startMs)' in rec)
+check('恢复用 AudioPrep.normalize 后 SegmentStore.save 原子落 WAV',
+      'AudioPrep.normalize(samples)' in job and 'SegmentStore.save(ctx, boosted, startMs, index)' in job)
+check('队列加载异常阻止恢复和覆盖', 'SegmentStore.unreadablePending = path;' in lp and
+      'if (!SegmentStore.pendingReadable(ctx))' in sp and 'if (!SegmentStore.pendingReadable(ctx))' in rec)
+check('恢复和去重共用队列保存，失败撤回入队并保留 PCM',
+      'findSegmentPathNear(ctx, startMs, 1500)' in job and 'path: existingPath' in job and
+      'if (!queued.has(job.path))' in rec and rec.count('fileIo.unlinkSync(pcmPath);') == 1 and
+      0 < rec.find('if (!SegmentStore.savePending(ctx, jobs))') < rec.find('jobs.pop();') <
+      rec.find("log('spool_recover_pending_save_failed'") < rec.find('continue;', rec.find('jobs.pop();')) <
+      rec.find('queued.add(job.path);') < rec.find('fileIo.unlinkSync(pcmPath);'))
 
 # ---------- 4. AsrWorker 逐帧落盘 ----------
 check('AsrWorker 引入 SegmentSpoolWriter', "from '../core/SegmentSpool'" in worker and 'new SegmentSpoolWriter()' in worker)

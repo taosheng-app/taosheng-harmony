@@ -11,6 +11,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PlaybackStore } from './PlaybackStore';
 import { AudioPrep } from './AudioPrep';
 import { AtomicFile } from './AtomicFile';
+import { collectReadyPcm } from './SpoolRecovery';
 
 const SAMPLE_RATE: number = 16000;
 
@@ -385,29 +386,51 @@ export class SegmentStore {
     return path;
   }
 
+  // 没读到队列与读到了空队列含义不同。读失败后，下一次成功读取前不允许覆盖原文件。
+  private static unreadablePending: string = '';
+
+  static pendingReadable(ctx: common.Context): boolean {
+    return SegmentStore.unreadablePending !== `${ctx.filesDir}/asr_pending.json`;
+  }
+
   static loadPending(ctx: common.Context): PendingJob[] {
     const path: string = `${ctx.filesDir}/asr_pending.json`;
     try {
       const text: string = AtomicFile.readText(path);
       if (text.trim() === '') {
+        if (fileIo.accessSync(path) || fileIo.accessSync(`${path}.bak`)) {
+          throw new Error('empty_pending_file');
+        }
+        SegmentStore.unreadablePending = '';
         return [];
       }
       const list: PendingJob[] = JSON.parse(text) as PendingJob[];
+      if (!Array.isArray(list)) {
+        throw new Error('invalid_pending_file');
+      }
       const alive: PendingJob[] = [];
       for (let i = 0; i < list.length; i++) {
+        if (typeof list[i].path !== 'string' || list[i].path.length === 0) {
+          throw new Error('invalid_pending_job');
+        }
         if (fileIo.accessSync(list[i].path)) {
           alive.push(list[i]);
         }
       }
+      SegmentStore.unreadablePending = '';
       log('asr_pending_loaded', alive.length);
       return alive;
     } catch (e) {
-      log('asr_pending_load_error', `${e}`);
+      SegmentStore.unreadablePending = path;
+      log('asr_pending_load_error', 'retry');
       return [];
     }
   }
 
   static savePending(ctx: common.Context, jobs: PendingJob[]): boolean {
+    if (!SegmentStore.pendingReadable(ctx)) {
+      return false;
+    }
     const path: string = `${ctx.filesDir}/asr_pending.json`;
     try {
       AtomicFile.writeText(path, JSON.stringify(jobs));
@@ -719,225 +742,111 @@ export class SegmentStore {
     }
   }
 
-  private static listSpoolNames(dir: string): string[] {
-    try {
-      if (!fileIo.accessSync(dir)) {
-        return [];
-      }
-      return fileIo.listFileSync(dir);
-    } catch (e) {
-      return [];
-    }
-  }
-
   private static findSegmentPathNear(ctx: common.Context, startMs: number, tolMs: number): string {
     const dir: string = `${ctx.filesDir}/segments/${dayKey(startMs)}`;
-    try {
-      if (!fileIo.accessSync(dir)) {
-        return '';
+    if (!fileIo.accessSync(dir)) {
+      return '';
+    }
+    const names: string[] = fileIo.listFileSync(dir);
+    for (let i = 0; i < names.length; i++) {
+      if (!names[i].endsWith('.wav')) {
+        continue;
       }
-      const names: string[] = fileIo.listFileSync(dir);
-      for (let i = 0; i < names.length; i++) {
-        if (!names[i].endsWith('.wav')) {
-          continue;
-        }
-        const parts: string[] = names[i].split('_');
-        if (parts.length < 3) {
-          continue;
-        }
-        const ms: number = Number(parts[parts.length - 2]);
-        if (isFinite(ms) && Math.abs(ms - startMs) <= tolMs) {
-          return `${dir}/${names[i]}`;
-        }
+      const parts: string[] = names[i].split('_');
+      if (parts.length < 3) {
+        continue;
       }
-    } catch (e) {
-      // ignore
+      const ms: number = Number(parts[parts.length - 2]);
+      if (isFinite(ms) && Math.abs(ms - startMs) <= tolMs) {
+        return `${dir}/${names[i]}`;
+      }
     }
     return '';
   }
 
-  /**
-   * 启动恢复 segment-spool（对齐原版 SegmentFiles 扫描 `.recording/.confirmed` + 重试 `.pcm`）：
-   *  1) `.recording`：只有带 `.recording.confirmed` 且字节数 ≥ 确认样本数*2 才改名 `.pcm` 回收，其余删除；
-   *  2) `.pcm`：转 WAV 原子落盘 + 追加待上传任务 + 保存 pending；成功后删 `.pcm`，失败留待下次重试；
-   *  3) 如果 segments 里已有同一开始时间（±1.5 秒）的 WAV，只删 `.pcm` 去重，不重复入库。
-   * 返回本次恢复的片段数。
-   */
+  /** 沿用原先的 ±1.5 秒去重窗口，优先复用上次已成功保存的音频。 */
+  private static recoveryJob(ctx: common.Context, pcmPath: string, startMs: number, index: number): PendingJob {
+    const existingPath: string = SegmentStore.findSegmentPathNear(ctx, startMs, 1500);
+    if (existingPath !== '') {
+      const name: string = existingPath.substring(existingPath.lastIndexOf('/') + 1);
+      const parts: string[] = name.substring(0, name.length - 4).split('_');
+      const started: number = Number(parts[parts.length - 2]);
+      const idx: string = parts[parts.length - 1];
+      if (!idx || fileIo.statSync(existingPath).size <= 44) {
+        throw new Error('invalid_existing_wav');
+      }
+      const day: string = dayKey(started);
+      return {
+        id: `${day}_${started}_${idx}`, path: existingPath, day: day, startMs: started,
+        attempts: 0, spkName: '', spkScore: 0, overlap: false,
+      };
+    }
+    const raw: ArrayBuffer | undefined = AtomicFile.readBytes(pcmPath);
+    if (raw === undefined || raw.byteLength < 2 || raw.byteLength % 2 !== 0) {
+      throw new Error('incomplete_pcm');
+    }
+    const n: number = raw.byteLength / 2;
+    const dv: DataView = new DataView(raw);
+    const samples: Float32Array = new Float32Array(n);
+    for (let k = 0; k < n; k++) {
+      samples[k] = dv.getInt16(k * 2, true) / 32768;
+    }
+    const boosted: Float32Array = AudioPrep.normalize(samples);
+    const f: SegFile = SegmentStore.save(ctx, boosted, startMs, index);
+    return {
+      id: f.id, path: f.path, day: f.day, startMs: f.startMs, attempts: 0,
+      spkName: '', spkScore: 0, overlap: false, peakDb: f.peakDb,
+    };
+  }
+
+  /** 启动或停录后恢复。新生成和复用 WAV 走同一个提交点，队列持久化成功后才清理 PCM。 */
   static recoverSpool(ctx: common.Context): number {
     const dir: string = `${ctx.filesDir}/segment-spool`;
-    let names: string[] = SegmentStore.listSpoolNames(dir);
-    if (names.length === 0) {
+    const pcms: string[] = collectReadyPcm(dir);
+    if (pcms.length === 0) {
       return 0;
     }
-    // 阶段 1：确认过的半截 recording 回收成 .pcm；没确认的短噪声清掉
-    for (let i = 0; i < names.length; i++) {
-      const name: string = names[i];
-      if (!name.endsWith('.recording')) {
-        continue;
-      }
-      const recPath: string = `${dir}/${name}`;
-      const base: string = name.substring(0, name.length - '.recording'.length);
-      const confPath: string = `${recPath}.confirmed`;
-      try {
-        AtomicFile.recover(confPath);
-      } catch (eRec) {
-        // ignore
-      }
-      let keep: boolean = false;
-      try {
-        if (fileIo.accessSync(confPath)) {
-          const confText: string = AtomicFile.readText(confPath).trim();
-          let minSamples: number = 16000;
-          const parsed: number = parseInt(confText);
-          if (isFinite(parsed) && parsed > 0) {
-            minSamples = parsed;
-          }
-          const st = fileIo.statSync(recPath);
-          if (st.size >= minSamples * 2) {
-            const pcmPath: string = `${dir}/${base}.pcm`;
-            if (fileIo.accessSync(pcmPath)) {
-              fileIo.unlinkSync(pcmPath);
-            }
-            fileIo.renameSync(recPath, pcmPath);
-            keep = true;
-            log('spool_recover_pcm', `${base}:${st.size}`);
-          }
-        }
-      } catch (ePromote) {
-        log('spool_recover_promote_error', `${base}:${ePromote}`);
-      }
-      try {
-        if (!keep && fileIo.accessSync(recPath)) {
-          fileIo.unlinkSync(recPath);
-          log('spool_drop_unconfirmed', base);
-        }
-        if (fileIo.accessSync(confPath)) {
-          fileIo.unlinkSync(confPath);
-        }
-        if (fileIo.accessSync(`${confPath}.tmp`)) {
-          fileIo.unlinkSync(`${confPath}.tmp`);
-        }
-      } catch (eClean) {
-        log('spool_cleanup_error', `${eClean}`);
-      }
+    const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
+    if (!SegmentStore.pendingReadable(ctx)) {
+      return 0;
     }
-    // 阶段 2：把 .pcm 转成正式 WAV + 待上传任务
-    names = SegmentStore.listSpoolNames(dir);
-    const pcms: string[] = [];
-    for (let i = 0; i < names.length; i++) {
-      if (names[i].endsWith('.pcm')) {
-        pcms.push(names[i]);
-      }
-    }
-    pcms.sort((a: string, b: string) => {
-      const ua: number = a.indexOf('_');
-      const ub: number = b.indexOf('_');
-      const ma: number = Number(ua > 0 ? a.substring(0, ua) : '0');
-      const mb: number = Number(ub > 0 ? b.substring(0, ub) : '0');
-      return ma - mb;
-    });
+    const queued: Set<string> = new Set<string>(jobs.map((job: PendingJob): string => job.path));
+    pcms.sort((a: string, b: string) => Number(a.split('_')[0]) - Number(b.split('_')[0]));
     let recovered: number = 0;
-    let jobs: PendingJob[] = SegmentStore.loadPending(ctx);
     for (let i = 0; i < pcms.length; i++) {
       const name: string = pcms[i];
       const pcmPath: string = `${dir}/${name}`;
       const base: string = name.substring(0, name.length - 4);
       const us: number = base.indexOf('_');
-      const startMs: number = us > 0 ? parseInt(base.substring(0, us)) : 0;
-      if (!isFinite(startMs) || startMs <= 0) {
-        try {
-          fileIo.unlinkSync(pcmPath);
-        } catch (eBad) {
-          // ignore
-        }
+      const startMs: number = us > 0 ? Number(base.substring(0, us)) : 0;
+      if (!Number.isSafeInteger(startMs) || startMs <= 0) {
         continue;
       }
-      const existingPath: string = SegmentStore.findSegmentPathNear(ctx, startMs, 1500);
-      if (existingPath !== '') {
-        // WAV 已存在：上次恢复可能已经写出 WAV 但在保存 pending 前后被杀。
-        // 若待上传队列里还没有这条（按路径判重），补一条任务再删 `.pcm`，避免“有音频没任务”丢件。
-        let hasJob: boolean = false;
-        for (let j = 0; j < jobs.length; j++) {
-          if (jobs[j].path === existingPath) {
-            hasJob = true;
-            break;
-          }
-        }
-        if (!hasJob) {
-          const fname: string = existingPath.substring(existingPath.lastIndexOf('/') + 1);
-          const parts: string[] = fname.split('_');
-          if (parts.length >= 3) {
-            const day: string = dayKey(startMs);
-            const startStr: string = parts[parts.length - 2];
-            const idxStr: string = parts[parts.length - 1].substring(0, parts[parts.length - 1].length - 4);
-            const recoveredJob: PendingJob = {
-              id: `${day}_${startStr}_${idxStr}`, path: existingPath, day: day,
-              startMs: Number(startStr), attempts: 0, spkName: '', spkScore: 0, overlap: false,
-            };
-            jobs.push(recoveredJob);
-            SegmentStore.savePending(ctx, jobs);
-            log('spool_dedup_readd_job', `${base}:${idxStr}`);
-          }
-        }
-        try {
-          fileIo.unlinkSync(pcmPath);
-          log('spool_dedup_existing', base);
-        } catch (eDup) {
-          // ignore
-        }
-        continue;
-      }
-      const raw: ArrayBuffer | undefined = AtomicFile.readBytes(pcmPath);
-      if (raw === undefined || raw.byteLength < 2) {
-        try {
-          fileIo.unlinkSync(pcmPath);
-        } catch (eEmpty) {
-          // ignore
-        }
-        continue;
-      }
-      const n: number = Math.floor(raw.byteLength / 2);
-      const dv: DataView = new DataView(raw);
-      const samples: Float32Array = new Float32Array(n);
-      for (let k = 0; k < n; k++) {
-        samples[k] = dv.getInt16(k * 2, true) / 32768;
-      }
-      let f: SegFile | undefined = undefined;
       try {
-        const boosted: Float32Array = AudioPrep.normalize(samples);
-        f = SegmentStore.save(ctx, boosted, startMs, 9000 + recovered);
-      } catch (eSave) {
-        log('spool_recover_save_error', `${base}:${eSave}`);
+        const job: PendingJob = SegmentStore.recoveryJob(ctx, pcmPath, startMs, 9000 + recovered);
+        if (!queued.has(job.path)) {
+          jobs.push(job);
+          if (!SegmentStore.savePending(ctx, jobs)) {
+            jobs.pop();
+            log('spool_recover_pending_save_failed', base);
+            continue;
+          }
+          queued.add(job.path);
+          recovered += 1;
+          log('spool_recovered', base);
+        } else {
+          log('spool_dedup_existing', base);
+        }
+      } catch (e) {
+        log('spool_recover_save_error', base);
         continue;
-      }
-      const job: PendingJob = {
-        id: f.id, path: f.path, day: f.day, startMs: f.startMs, attempts: 0,
-        spkName: '', spkScore: 0, overlap: false, peakDb: f.peakDb,
-      };
-      let exists: boolean = false;
-      for (let j = 0; j < jobs.length; j++) {
-        if (jobs[j].path === f.path) {
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) {
-        jobs.push(job);
-        const savedOk: boolean = SegmentStore.savePending(ctx, jobs);
-        if (!savedOk) {
-          // 磁盘/写入失败：WAV 留着、`.pcm` 也留着；下次启动走 existingPath 分支补 pending 后去重。
-          jobs.pop();
-          log('spool_recover_pending_save_failed', base);
-          continue;
-        }
       }
       try {
         fileIo.unlinkSync(pcmPath);
-      } catch (eDel) {
-        // 已入库；残留最多导致下次启动按 ±1.5 秒去重再删
+      } catch (e) {
+        // 已有持久化的队列记录。下次启动按路径去重后再清理。
+        log('spool_cleanup_error', base);
       }
-      recovered += 1;
-      log('spool_recovered', `${base}:${f.durMs}ms:${f.peakDb}dB`);
     }
     return recovered;
   }
