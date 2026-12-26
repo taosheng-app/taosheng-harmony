@@ -18,6 +18,7 @@
 | 常驻录音 | `capture/CaptureRuntime.ets`、`core/Recorder.ets` | 共享麦克风、长时任务、位置权限联动与停录保护 |
 | 转写与分人 | `capture/AsrMessages.ets`、`capture/SpeakerMessages.ets`、`capture/SpeakerAnalysis.ets` | 统一 UI 和 Worker 的消息格式。分人线程退出时交还转写结果，保留文字 |
 | 中断恢复 | `core/SegmentSpool.ets`、`core/SpoolRecovery.ets`、`core/SegmentStore.ets` | 管理临时录音、确认标记、WAV 与待转写任务。队列写入成功后再清理相应暂存 |
+| 转写队列 | `core/AsrQueue.ets`、`core/SegmentStore.ets`、`RecordView.transcribeNext` | 导入和重试会改变队首。环境分析、转写和分人完成时按任务 ID 与音频路径更新对应录音，成功写入目标队列后再清理来源记录 |
 | 环境与睡眠 | `core/EnvSound.ets`、`core/EnvSoundRules.ets`、`core/NightAuto.ets`、`workers/` | 保留鸿蒙现有分类、媒体过滤和监测路径。涉及规则变化时单独评估 |
 | 今天与记忆 | `features/timeline/` | 共用分组、分类、筛选计数和列表数据源。环境声定位和记忆页排序各自由页面管理 |
 | 录音设置 | `features/settings/`、`core/RecordingState.ets`、`core/AudioImport.ets` | 状态卡负责显示和发送操作，状态文件、选择的音频副本和队列交给各自的模块 |
