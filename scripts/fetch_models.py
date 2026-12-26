@@ -89,6 +89,7 @@ GROUPS: list[DownloadGroup] = [
                 "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
             ),
         ],
+        # The release archive includes "-int8" in its root directory. ModelTier uses the shorter local path.
         archives=[
             (
                 [
@@ -97,7 +98,7 @@ GROUPS: list[DownloadGroup] = [
                     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
                 ],
                 "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
-                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx",
+                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/model.int8.onnx",
                 TargetFile(
                     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.int8.onnx",
                     239233841,
@@ -111,7 +112,7 @@ GROUPS: list[DownloadGroup] = [
                     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
                 ],
                 "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
-                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tokens.txt",
+                "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17/tokens.txt",
                 TargetFile(
                     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tokens.txt",
                     315894,
@@ -357,9 +358,9 @@ def extract_archive_member(archive: Path, suffix: str, dest: Path, target: Targe
     """从 tar.bz2 / tar.gz 中流式取出以 suffix 结尾的成员，校验后落盘。"""
     suffix = suffix.replace("\\", "/").lstrip("/")
     try:
-        with tarfile.open(archive, mode="r:*") as tf:
+        with tarfile.open(archive, mode="r|*") as tf:
             matched = None
-            for member in tf.getmembers():
+            for member in tf:
                 name = member.name.replace("\\", "/").lstrip("./")
                 if name.endswith("/" + suffix) or name == suffix:
                     matched = member
