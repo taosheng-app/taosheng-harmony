@@ -9,6 +9,7 @@
     "pages/SettingsPage",
     "pages/SleepPage",
     "pages/LocationPage",
+    "pages/StoragePage",
     "pages/DataPage",
     "pages/PromptPage",
     "pages/ProviderPage",

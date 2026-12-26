@@ -3819,8 +3819,12 @@ export struct SettingsView {
         this.appearanceRow()
         LanguageRow()
         this.menuRow(SettingsGlyph.Cloud, SettingsTints.backup, $r('app.string.ui_backup'),
-          this.backupLine, false, () => {
+          this.backupLine, true, () => {
           this.page = 'backup';
+        })
+        this.menuRow(SettingsGlyph.Drive, SettingsTints.advanced, $r('app.string.ui_storage'),
+          $r('app.string.ui_store_caption'), false, () => {
+          router.pushUrl({ url: 'pages/StoragePage' });
         })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
@@ -7155,7 +7159,7 @@ export struct SettingsView {
             }.width('100%').padding({ top: 5, bottom: 5 })
           }, (e: BackupEntry) => `${e.name}_${e.at}`)
           if (this.backupHistory.length > 12) {
-            Text(`仅列最近 12 份，共 ${this.backupHistory.length} 份；更完整的加密/导出/删除可去「数据与存储」。`)
+            Text(`仅列最近 12 份，共 ${this.backupHistory.length} 份；更完整的加密/导出/删除可去「备份历史」。`)
               .fontSize(10).fontColor(AppColors.faint).width('100%')
           }
         }
@@ -7228,7 +7232,7 @@ export struct SettingsView {
         })
       Text('目录固定为 Resound-Memory / Resound-Backup，与涛声原版一致。')
         .fontSize(9).fontColor(AppColors.faint).width('100%').lineHeight(14)
-      Button('数据与存储（备份历史 / 加密 / 恢复）').height(34).fontSize(12).width('100%')
+      Button($r('app.string.ui_store_backup_hint')).height(34).fontSize(12).width('100%')
         .backgroundColor(AppColors.blueSoft).fontColor(AppColors.blue).borderRadius(17)
         .onClick(() => {
           router.pushUrl({ url: 'pages/DataPage' });

@@ -16,6 +16,7 @@
  * - Timeline（保留时间轴）：按真实时刻填静音，适合复核某个区间到底安静了多久。
  *   整天用 Timeline 会得到近 1GB 的文件，所以页面只在区间较短时允许。
  */
+import { FileUse } from './FileUse';
 import { common } from '@kit.AbilityKit';
 import { Want } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
@@ -479,6 +480,12 @@ export class AudioExport {
    * 转码失败不抛错：WAV 已经在盘上，退回 WAV 并说明原因，比给用户一个空结果强。
    */
   static async run(ctx: common.Context, req: AudioExportReq,
+    onProgress?: (done: number, total: number) => void,
+    onPhase?: (phase: string) => void): Promise<AudioExportResult> {
+    return FileUse.during<AudioExportResult>(() => AudioExport.runWithFiles(ctx, req, onProgress, onPhase));
+  }
+
+  private static async runWithFiles(ctx: common.Context, req: AudioExportReq,
     onProgress?: (done: number, total: number) => void,
     onPhase?: (phase: string) => void): Promise<AudioExportResult> {
     const wantM4a: boolean = req.format === AudioFormat.M4a;

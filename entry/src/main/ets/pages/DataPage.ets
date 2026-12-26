@@ -1,7 +1,6 @@
-/**
- * 数据与存储（P5 存储占用 + P1 备份历史/按日恢复）。
- * 一条原则：只让"可再生"的东西有删除按钮，转写/整理/备份连按钮都不给。
- */
+/* 备份历史、导出、加密及恢复。录音管理统一通过存储页进入。 */
+import { router } from '@kit.ArkUI';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { picker } from '@kit.CoreFileKit';
@@ -10,9 +9,6 @@ import { Nav } from '../common/Nav';
 import { Backup, BackupResult, ExportOutcome } from '../core/Backup';
 import { BackupEntry, BackupHistory, InspectResult, RestoreResult } from '../core/BackupHistory';
 import { RestorePending, RestoreStatus } from '../core/RestorePending';
-import { Storage, StorageUsage, UsageRow } from '../core/Storage';
-import { Retention, RETAIN_OPTIONS, TrimPlan } from '../core/Retention';
-import { Stars } from '../core/Stars';
 import { Nutstore } from '../core/Nutstore';
 import { Settings, AppFlags } from '../core/Settings';
 import { BackupCrypto } from '../core/BackupCrypto';
@@ -30,8 +26,6 @@ function pad2(n: number): string {
 @Entry
 @Component
 struct DataPage {
-  @State rows: UsageRow[] = [];
-  @State totalText: string = '';
   @State entries: BackupEntry[] = [];
   @State busy: boolean = false;
   @State msg: string = '';
@@ -78,24 +72,9 @@ struct DataPage {
   @State remoteReady: boolean = false;
   /** 备份历史一次只摊 6 条，避免越备越多把页面拉成一条长龙 */
   @State showAllBackups: boolean = false;
-  /** 原声保留策略：0 关；1/3/7/30 天。 */
-  @State retainDays: number = 0;
-  @State retainNote: string = '';
-  @State retainText: string = '';
-  @State retainAt: number = 0;
-  /** 这一卡里的就地反馈：说清"刚才这一下发生了什么"，不用去页面底部找。 */
-  @State retainMsg: string = '';
-  /** 标了重点的原声一直留着（对齐原版 originalKeepStarred，默认开）。 */
-  @State retainKeepStar: boolean = true;
-  /** 一共标了几个重点，用来解释这个开关管着什么。 */
-  @State starTotal: number = 0;
-  /** #263：占用统计在后台分片跑，期间给一句“正在统计…”，不再卡着页面等 */
-  @State scanning: boolean = false;
   /** 恢复口令错误（口令不对 / 缺口令）——对齐原版：留在口令区可重输 */
   @State restorePassErr: string = '';
   private static readonly PAGE: number = 6;
-  /** 统计请求序号：并发刷新时只认最后一次结果（清理后旧扫描结果不会盖回来） */
-  private usageSeq: number = 0;
 
   private visibleEntries(): BackupEntry[] {
     if (this.showAllBackups || this.entries.length <= DataPage.PAGE) {
@@ -144,9 +123,7 @@ struct DataPage {
   aboutToAppear(): void {
     this.backupPass = AppFlags.backupPassphrase;
     this.refreshRestoreStatus();
-    this.refreshUsage();
     this.refreshLocal();
-    this.refreshRetain();
     this.pullRemote();
   }
 
@@ -162,170 +139,6 @@ struct DataPage {
     } else {
       this.restoreStatusText = '';
     }
-  }
-
-  private refreshRetain(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    const p = Retention.load(ctx);
-    this.retainDays = p.days;
-    this.retainNote = p.lastNote;
-    this.retainText = p.lastText;
-    this.retainAt = p.lastAt;
-    this.retainKeepStar = p.keepStarred;
-    this.starTotal = Stars.load(ctx).length;
-  }
-
-  /** 关掉“重点原声一直留着”：确认后才生效，并立刻按新规则清一遍。 */
-  private toggleKeepStar(on: boolean): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (on) {
-      Retention.setKeepStarred(ctx, true);
-      this.refreshRetain();
-      this.retainMsg = '已开启：标了重点的原声以后不会再被自动清掉';
-      return;
-    }
-    const plan: TrimPlan = Retention.plan(ctx, this.retainDays, Date.now(), false);
-    AlertDialog.show({
-      title: '连重点原声也清？',
-      message: `关掉之后，标了重点的事所在的原声也会按保留时长清掉。\n` +
-        (plan.segs > 0 ? `按当前保留 ${this.retainDays} 天，会一起删 ${plan.segs} 段、` +
-          `约 ${Retention.human(plan.bytes)}。` : '现在没有到期的原声，暂时不会删东西。') +
-        `\n文字、待办、整理、夜间数据都不动。`,
-      autoCancel: true,
-      primaryButton: {
-        value: '还是留着',
-        action: () => {
-          this.retainKeepStar = true;
-        },
-      },
-      secondaryButton: {
-        value: '关掉并清理',
-        fontColor: AppColors.danger,
-        action: () => {
-          Retention.setKeepStarred(ctx, false);
-          const note: string = Retention.sweepNow(ctx, Date.now());
-          this.retainMsg = '已关掉：重点原声也会按保留时长清';
-          this.refreshRetain();
-          this.refreshUsage();
-          log('retain_keep_star_off', note);
-        },
-      },
-    });
-  }
-
-  /** 选一档：会删东西就先给预估，确认后才生效。 */
-  private pickRetain(days: number): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (days === this.retainDays) {
-      return;
-    }
-    if (days <= 0) {
-      Retention.setDays(ctx, 0);
-      this.refreshRetain();
-      this.retainMsg = '已关闭：以后不会再自动删原声';
-      return;
-    }
-    const plan: TrimPlan = Retention.plan(ctx, days, Date.now(), this.retainKeepStar);
-    const starBit: string = plan.starSegs > 0 ?
-      `\n已标重点的 ${plan.starSegs} 段、约 ${Retention.human(plan.starBytes)} 会留着。` : '';
-    const body: string = plan.days.length === 0 ?
-      `保留 ${days} 天：现在没有到期的原声，暂时不会删任何东西。` + starBit :
-      `保留 ${days} 天：会删掉 ${plan.days.length} 天里的 ${plan.segs} 段原声，` +
-      `释放约 ${Retention.human(plan.bytes)}。\n文字、待办、整理、夜间数据都不动。` + starBit +
-      (plan.kept !== '' ? `\n另有 ${plan.kept}，按规则保留。` : '');
-    AlertDialog.show({
-      title: '改保留时长',
-      message: body,
-      autoCancel: true,
-      primaryButton: {
-        value: '取消',
-        action: () => {
-        },
-      },
-      secondaryButton: {
-        value: plan.days.length === 0 ? '就这样' : '改并清理',
-        fontColor: plan.days.length === 0 ? AppColors.primary : AppColors.danger,
-        action: () => {
-          Retention.setDays(ctx, days);
-          if (plan.days.length > 0) {
-            const note: string = Retention.sweepNow(ctx, Date.now());
-            this.retainMsg = `已改为保留 ${days} 天，清掉 ${plan.segs} 段、约 ${Retention.human(plan.bytes)}`;
-            log('retain_apply', note);
-          } else {
-            this.retainMsg = `已改为保留 ${days} 天，这次没有到期的东西`;
-          }
-          this.refreshRetain();
-          this.refreshUsage();
-        },
-      },
-    });
-  }
-
-  private retainNow(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    const plan: TrimPlan = Retention.plan(ctx, this.retainDays, Date.now(), this.retainKeepStar);
-    if (plan.days.length === 0) {
-      this.retainMsg = plan.starSegs > 0 ?
-        `按保留 ${this.retainDays} 天算，到期的只剩重点原声，一段没删` :
-        `按保留 ${this.retainDays} 天算，现在没有到期的原声`;
-      return;
-    }
-    AlertDialog.show({
-      title: '现在清理一次',
-      message: `会删掉 ${plan.days.length} 天里的 ${plan.segs} 段原声，释放约 ${Retention.human(plan.bytes)}。` +
-        (plan.starSegs > 0 ? `\n已标重点的 ${plan.starSegs} 段、约 ${Retention.human(plan.starBytes)} 会留着。` : '') +
-        `\n文字、待办、整理、夜间数据都不动。`,
-      autoCancel: true,
-      primaryButton: {
-        value: '取消',
-        action: () => {
-        },
-      },
-      secondaryButton: {
-        value: '清理',
-        fontColor: AppColors.danger,
-        action: () => {
-          const note: string = Retention.sweepNow(ctx, Date.now());
-          this.retainMsg = `已清理 ${plan.segs} 段，释放约 ${Retention.human(plan.bytes)}`;
-          this.refreshRetain();
-          this.refreshUsage();
-          log('retain_now', note);
-        },
-      },
-    });
-  }
-
-  /**
-   * #263：占用统计改为“缓存秒开 + 后台分片刷新”。
-   * 以前 aboutToAppear 同步 Storage.scan + Storage.total（全树走 3 遍、10,300 次 stat）把 UI 线程按住 2.1~2.8 秒。
-   */
-  private refreshUsage(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (this.rows.length === 0) {
-      const cached: UsageRow[] = Storage.cached();
-      if (cached.length > 0) {
-        this.rows = cached;
-        this.totalText = Storage.human(Storage.cachedTotal());
-      }
-    }
-    if (this.rows.length === 0) {
-      this.scanning = true;
-    }
-    this.usageSeq++;
-    const seq: number = this.usageSeq;
-    Storage.scanAsync(ctx).then((u: StorageUsage) => {
-      if (seq !== this.usageSeq) {
-        return;
-      }
-      this.rows = u.rows;
-      this.totalText = Storage.human(u.total);
-      this.scanning = false;
-    }).catch((e: Error) => {
-      if (seq === this.usageSeq) {
-        this.scanning = false;
-      }
-      log('storage_scan_error', `${e}`);
-    });
   }
 
   private refreshLocal(): void {
@@ -387,7 +200,6 @@ struct DataPage {
       this.msg = `已全量备份 ${BackupHistory.human(r.bytes)} · 已上传坚果云`;
     }
     this.refreshLocal();
-    this.refreshUsage();
     log('data_backup', `${r.ok}:${r.bytes}`);
   }
 
@@ -566,7 +378,6 @@ struct DataPage {
       } else {
         this.restorePassErr = `恢复中止：${r.err}（数据未被改动）`;
       }
-      this.refreshUsage();
       this.refreshLocal();
       log('data_restore', `0:${r.err}:secret=${this.replaceSecrets ? 1 : 0}:pass=${supplied === '' ? 0 : 1}`);
       return;
@@ -594,7 +405,6 @@ struct DataPage {
     } else {
       this.msg = `已恢复 ${r.restored} 个文件（校验 ${r.verified} 个全通过）；恢复前已自动备份当前数据`;
     }
-    this.refreshUsage();
     this.refreshLocal();
     this.refreshRestoreStatus();
     log('data_restore', `${r.ok}:${r.needRestart ? 'staged' : r.restored}:secret=${this.replaceSecrets ? 1 : 0}:pass=${supplied === '' ? 0 : 1}`);
@@ -730,127 +540,6 @@ struct DataPage {
       this.msg = '已选中本机备份包，可点「恢复本机文件」。';
     } catch (e) {
       this.msg = `选择文件失败：${e}`;
-    }
-  }
-
-  private purge(row: UsageRow): void {
-    AlertDialog.show({
-      title: `清理${row.label}`,
-      message: `${row.hint}。\n本次将释放 ${Storage.human(row.bytes)}，不可撤销。`,
-      autoCancel: true,
-      primaryButton: {
-        value: '取消',
-        action: () => {
-        },
-      },
-      secondaryButton: {
-        value: '清理',
-        fontColor: AppColors.danger,
-        action: () => {
-          const ctx = getContext() as common.UIAbilityContext;
-          const freed: number = Storage.purge(ctx, row.key, row.bytes);
-          this.msg = `已清理 ${row.label}，释放 ${Storage.human(freed)}`;
-          this.refreshUsage();
-          log('data_purge', `${row.key}:${freed}`);
-        },
-      },
-    });
-  }
-
-  @Builder
-  usageCard() {
-    SectionCard({ title: '存储占用', hint: this.totalText === '' ? '正在统计…' : `合计 ${this.totalText}` }) {
-      if (this.rows.length === 0) {
-        Text(this.scanning ? '正在后台统计占用…' : '暂时读不到存储占用')
-          .fontSize(11).fontColor(AppColors.faint).width('100%').padding({ top: 6, bottom: 6 })
-      }
-      ForEach(this.rows, (r: UsageRow) => {
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text(r.label).fontSize(13).fontColor(AppColors.text)
-            Text(r.hint).fontSize(9).fontColor(AppColors.faint).maxLines(2)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Text(Storage.human(r.bytes)).fontSize(12).fontColor(AppColors.sub)
-          if (r.purgeable && r.bytes > 0) {
-            Button('清理').height(26).fontSize(10).padding({ left: 10, right: 10 })
-              .backgroundColor(AppColors.dangerSoft).fontColor(AppColors.danger).borderRadius(13)
-              .onClick(() => {
-                this.purge(r);
-              })
-          }
-        }.width('100%').padding({ top: 4, bottom: 4 })
-        Divider().color(AppColors.line)
-      }, (r: UsageRow) => `${r.key}|${r.bytes}`)
-      Text('这里只有音频段、导出副本、试听临时文件可以清；转写、整理、夜间数据、备份没有清理入口——' +
-        '要把原话连录音一起彻底删掉，用「设置 → 隐私 · 这段别记」或整理页事件卡上的「删」。')
-        .fontSize(9).fontColor(AppColors.faint).width('100%')
-    }
-  }
-
-  @Builder
-  retainCard() {
-    SectionCard({ title: '自动清理原声', hint: this.retainDays > 0 ? `保留 ${this.retainDays} 天` : '已关闭' }) {
-      Text('只删能再听的音频段；文字、待办、整理、夜间数据一个字都不动。' +
-        '还没转写完的那天、以及今天正在录的，一律不删。')
-        .fontSize(9).fontColor(AppColors.faint).width('100%').lineHeight(15)
-      Row({ space: 6 }) {
-        ForEach(RETAIN_OPTIONS, (d: number) => {
-          Text(d <= 0 ? '关' : `${d} 天`)
-            .fontSize(11)
-            .fontColor(this.retainDays === d ? Color.White : AppColors.sub)
-            .backgroundColor(this.retainDays === d ? AppColors.primary : AppColors.cardSoft)
-            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-            .borderRadius(12)
-            .onClick(() => {
-              this.pickRetain(d);
-            })
-        }, (d: number) => `retain_${d}`)
-      }.width('100%')
-      if (this.retainDays > 0) {
-        Row({ space: 8 }) {
-          Column({ space: 2 }) {
-            Text('标了重点的原声一直留着').fontSize(12).fontColor(AppColors.text)
-            Text(this.starTotal > 0 ?
-              `已标 ${this.starTotal} 处重点；在「记忆与待办 · 整理」里点 ☆ 就能标` :
-              `还没有标过重点；在「记忆与待办 · 整理」里点 ☆ 就能标`)
-              .fontSize(9).fontColor(AppColors.faint).lineHeight(14)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          // 自绘开关：视觉完全由 retainKeepStar 决定。用系统 Toggle 时，
-          // 用户拨动后若在确认框里选“还是留着”，state 值没变 → 开关不会跟着回弹，
-          // 会出现“看着是关的、实际还在保护”的假象（真机复现）。
-          Row() {
-            Row()
-              .width(22).height(22).borderRadius(11)
-              .backgroundColor(Color.White)
-          }
-          .width(46).height(28).borderRadius(14)
-          .backgroundColor(this.retainKeepStar ? AppColors.primary : '#CFCFCF')
-          .padding(3)
-          .justifyContent(this.retainKeepStar ? FlexAlign.End : FlexAlign.Start)
-          .onClick(() => {
-            this.toggleKeepStar(!this.retainKeepStar);
-          })
-        }.width('100%').alignItems(VerticalAlign.Center)
-      }
-      if (this.retainDays > 0) {
-        Row({ space: 8 }) {
-          Text(this.retainText === '' ? '还没跑过清理' :
-            `上次 ${Retention.whenOf(this.retainAt)}：${this.retainText}`)
-            .fontSize(9).fontColor(AppColors.faint).layoutWeight(1).maxLines(2)
-          Button('现在清理')
-            .height(26).fontSize(10).padding({ left: 10, right: 10 })
-            .backgroundColor(AppColors.dangerSoft).fontColor(AppColors.danger).borderRadius(13)
-            .onClick(() => {
-              this.retainNow();
-            })
-        }.width('100%')
-      }
-      if (this.retainMsg !== '') {
-        Text(this.retainMsg).fontSize(10).fontColor(AppColors.primary).width('100%').lineHeight(15)
-      }
-      Text('每天由后台到点自动执行一次，不依赖打开这个页面；会话整段录音不在这一档，' +
-        '仍用上面「会话整段录音」的清理按钮手动处理。')
-        .fontSize(9).fontColor(AppColors.faint).width('100%').lineHeight(15)
     }
   }
 
@@ -1088,16 +777,17 @@ struct DataPage {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: AppMetrics.gap }) {
         AppHeader({
-          title: '数据与存储',
-          subtitle: '看占用 · 清可再生数据 · 按日恢复备份',
+          title: UiLanguage.text($r('app.string.ui_backup')),
+          subtitle: UiLanguage.text($r('app.string.ui_store_backup_hint')),
           onBack: () => {
             Nav.backOrHome();
           },
         })
         Scroll() {
           Column({ space: AppMetrics.gap }) {
-            this.usageCard()
-            this.retainCard()
+            Text($r('app.string.ui_store_open')).fontSize(15).fontColor(AppColors.primary)
+              .width('100%').padding({ top: 12, bottom: 12 })
+              .onClick(() => { router.pushUrl({ url: 'pages/StoragePage' }); })
             this.backupCard()
           }.width('100%')
         }.layoutWeight(1).width('100%').scrollBar(BarState.Off)

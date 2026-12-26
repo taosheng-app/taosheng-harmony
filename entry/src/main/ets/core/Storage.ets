@@ -1,7 +1,5 @@
 /**
- * P5 存储占用：按类统计 filesDir 占用，并允许只清理「可再生的」那一类（音频、导出、试听临时文件）。
- * 第一性原理：数据分两类——不可再生的（转写、整理、待办、备份）和可再生的（音频段、导出副本）。
- * 清理只允许动可再生的那类，转写/整理/备份一律不给删按钮。
+ * 存储占用统计。删除统一由 StorageCleanup 逐项确认，原声删除后无法从原文还原。
  *
  * #263 性能重做（真机实测：旧实现 2.1~2.8 秒把 UI 线程按住，Vsync 超时 2.84s）：
  * 1) 一次遍历只 stat 一遍（旧实现每目录 dirSize+fileCount 各走一遍、total 再走一遍，10,300 个文件 stat 3 次）；
@@ -63,6 +61,7 @@ const DIRS: DirSpec[] = [
   { key: 'digest', label: '每日整理', hint: '事件、提取、待办来源，不可再生', purgeable: false },
   { key: 'sleep', label: '夜间数据', hint: '鼾声/咳嗽/梦话与切换日志，不可再生', purgeable: false },
   { key: 'location', label: '位置足迹', hint: '定位点、停留、地名缓存，不可再生', purgeable: false },
+  { key: 'before-restore', label: '安全副本', hint: '恢复前保留的副本及事务记录', purgeable: false },
   { key: 'backups', label: '本地备份包', hint: '整包 zip，保留最近 3 份', purgeable: false },
   { key: 'diary', label: '日回顾', hint: '每日一段自述式回顾', purgeable: false },
   { key: 'sleep-model', label: '夜间模型', hint: '鼾声/环境音模型文件，删了要重新下发', purgeable: false },
@@ -310,35 +309,6 @@ export class Storage {
     }
     const out: RawScan = { b: bytes, c: counts };
     return out;
-  }
-
-  /** 只允许清 purgeable 的目录；knownBytes 传页面已统计到的数字则直接释放它，不再扫一遍目录。返回释放的字节数。 */
-  static purge(ctx: common.Context, key: string, knownBytes: number = -1): number {
-    let spec: DirSpec | undefined = undefined;
-    for (let i = 0; i < DIRS.length; i++) {
-      if (DIRS[i].key === key) {
-        spec = DIRS[i];
-      }
-    }
-    if (spec === undefined || !spec.purgeable) {
-      log('storage_purge_block', key);
-      return 0;
-    }
-    const p: string = `${ctx.filesDir}/${key}`;
-    const before: number = knownBytes >= 0 ? knownBytes : 0;
-    try {
-      const t0: number = Date.now();
-      if (fileIo.accessSync(p)) {
-        fileIo.rmdirSync(p);
-      }
-      fileIo.mkdirSync(p, true);
-      log('storage_purge', `${key}:${before}:${Date.now() - t0}ms`);
-      return before;
-    } catch (e) {
-      const err = e as BusinessError;
-      log('storage_purge_error', `${key}:${err.code}`);
-      return 0;
-    }
   }
 
   static human(bytes: number): string {

@@ -10,6 +10,7 @@ import { LengthMetricsUnit } from '@kit.ArkUI';
  */
 
 export class SettingsGlyph {
+  static readonly Drive: string = 'M3 13l2.5-8A2 2 0 0 1 7.4 4h9.2a2 2 0 0 1 1.9 1L21 13 M3 13h18v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M6 16.5h1 M10 16.5h1';
   static readonly Mic: string = 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z M19 11a7 7 0 0 1-14 0 M12 18v3';
   static readonly Device: string = 'M9 3h6a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z M10 7h4';
   static readonly Lines: string = 'M4 6h16 M4 12h16 M4 18h10';

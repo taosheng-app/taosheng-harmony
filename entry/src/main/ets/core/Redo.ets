@@ -18,6 +18,7 @@
  *  - 原版 undo 恢复整张表；鸿蒙按行号账本恢复 digest + 原话，并把被清掉的条目状态逐条还原；
  *  - 原版选「录音段」按段删；鸿蒙一条原话一行、拆句共用一段 wav，按 base id（去掉 #n）分组处理。
  */
+import { FileUse } from './FileUse';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -456,6 +457,11 @@ export class Redo {
    */
   static async run(ctx: common.Context, day: string, picked: DigestEvent[], scope: string,
     onStage: (stage: string) => void, opts?: RedoOpts): Promise<RedoOutcome> {
+    return FileUse.during<RedoOutcome>(() => Redo.runWithFiles(ctx, day, picked, scope, onStage, opts));
+  }
+
+  private static async runWithFiles(ctx: common.Context, day: string, picked: DigestEvent[], scope: string,
+    onStage: (stage: string) => void, opts?: RedoOpts): Promise<RedoOutcome> {
     const asrSource: string = opts !== undefined && opts.asrSource !== undefined ? opts.asrSource : '';
     const llmProviderId: string = opts !== undefined && opts.llmProviderId !== undefined ? opts.llmProviderId : '';
     if (scope === REDO_MERGE) {
@@ -627,6 +633,11 @@ export class Redo {
    * 对齐原版 TranscribeOnly：转完按「旧行 → 新行号」重排事件与重点，不改事件内容。
    */
   static async retranscribeSegments(ctx: common.Context, day: string, baseIds: string[],
+    onStage: (stage: string) => void, asrSource: string = ''): Promise<RedoOutcome> {
+    return FileUse.during<RedoOutcome>(() => Redo.retranscribeSegmentsWithFiles(ctx, day, baseIds, onStage, asrSource));
+  }
+
+  private static async retranscribeSegmentsWithFiles(ctx: common.Context, day: string, baseIds: string[],
     onStage: (stage: string) => void, asrSource: string = ''): Promise<RedoOutcome> {
     const rows0: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
     const sel: TranscriptRow[] = [];

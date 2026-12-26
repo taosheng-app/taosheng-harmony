@@ -15,6 +15,7 @@
  *
  * 所有恢复机制文件都在 before-restore/ 下，该目录已被 BackupScope 整体排除，不会被备份递归。
  */
+import { FileUse } from './FileUse';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
@@ -283,6 +284,10 @@ export class RestorePending {
    * 无 pending 时只处理上次“应用中途被杀”的 applying journal；任何异常都不阻断正常启动。
    */
   static async applyAtStartup(ctx: common.Context): Promise<string> {
+    return FileUse.during<string>(() => RestorePending.applyAtStartupWithFiles(ctx));
+  }
+
+  private static async applyAtStartupWithFiles(ctx: common.Context): Promise<string> {
     try {
       const pj: string = RestorePending.pendingJson(ctx);
       if (!fileIo.accessSync(pj)) {

@@ -14,7 +14,7 @@
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { AtomicFile } from './AtomicFile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DigestEvent, DigestItem } from './Digest';
 import { MemoryStore } from './MemoryStore';
@@ -25,22 +25,6 @@ import { StarWatch } from './StarWatch';
 
 function log(k: string, v: string | number): void {
   hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-}
-
-function writeText(path: string, text: string): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, text);
-  fileIo.closeSync(f);
 }
 
 /** 预览：这一段里会删掉多少（原版 ForgetPreview 的段数 + 时长，鸿蒙另给事件/条目数方便确认）。 */
@@ -161,7 +145,7 @@ export class Privacy {
   }
 
   /** 按时间范围彻底删（两端都含）。返回删了什么，方便界面报数。 */
-  static deleteRange(ctx: common.Context, from: number, until: number): PrivacyResult {
+  static deleteRange(ctx: common.Context, from: number, until: number, includePending: boolean = true): PrivacyResult {
     let a: number = from;
     let b: number = until;
     if (a > b) {
@@ -191,7 +175,9 @@ export class Privacy {
       }
       Privacy.addInto(total, Privacy.eraseRows(ctx, day, rows, del, -1, a, b));
     }
-    total.parts += Privacy.dropPending(ctx, a, b);
+    if (includePending) {
+      total.parts += Privacy.dropPending(ctx, a, b);
+    }
     log('privacy_delete_range', `${a}~${b}:${total.parts}p/${total.lines}l/${total.events}e/${total.items}i/${total.marks}m/${total.stars}s`);
     return total;
   }
@@ -430,6 +416,13 @@ export class Privacy {
         delPaths.add(p);
       }
     }
+    // 原文写入失败时保留所有音频。未完成的请求不能计作已删除。
+    if (delIds.length > 0) {
+      if (!SegmentStore.spliceRows(ctx, day, delIds, [])) {
+        return emptyResult();
+      }
+      SegmentStore.markPrivacyDeleted(ctx, delBase);
+    }
     delPaths.forEach((p: string) => {
       try {
         if (fileIo.accessSync(p)) {
@@ -437,14 +430,9 @@ export class Privacy {
           out.parts++;
         }
       } catch (e) {
-        log('privacy_unlink_error', `${p}:${e}`);
+        log('privacy_unlink_error', 1);
       }
     });
-    // 2) 原话行：删行 + 墓碑（转写线程可能慢半拍才把同一段的结果写回来）
-    if (delIds.length > 0) {
-      SegmentStore.spliceRows(ctx, day, delIds, []);
-      SegmentStore.markPrivacyDeleted(ctx, delBase);
-    }
     // 3) 当天整理文件：事件整件命中删；跨区间的保留并按新行号重新编号；条目按 rowId 删
     const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
     if (dg !== undefined) {
@@ -619,7 +607,7 @@ export class Privacy {
       return undefined;
     }
     try {
-      return JSON.parse(readText(path)) as DigestFile;
+      return JSON.parse(AtomicFile.readText(path)) as DigestFile;
     } catch (e) {
       log('privacy_digest_read_error', `${day}:${e}`);
       return undefined;
@@ -629,7 +617,7 @@ export class Privacy {
   private static writeDigest(ctx: common.Context, day: string, dg: DigestFile): void {
     const path: string = `${ctx.filesDir}/digest/${day}.json`;
     try {
-      writeText(path, JSON.stringify(dg));
+      AtomicFile.writeText(path, JSON.stringify(dg));
     } catch (e) {
       log('privacy_digest_write_error', `${day}:${e}`);
     }

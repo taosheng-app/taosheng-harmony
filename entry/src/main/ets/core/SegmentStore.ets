@@ -6,7 +6,6 @@
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PlaybackStore } from './PlaybackStore';
 import { AudioPrep } from './AudioPrep';
@@ -455,12 +454,7 @@ export class SegmentStore {
       return [];
     }
     try {
-      const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const st = fileIo.statSync(path);
-      const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-      const raw: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+      const raw: string = AtomicFile.readText(path);
       const arr: string[] = JSON.parse(raw) as string[];
       return arr ? arr : [];
     } catch (e) {
@@ -551,17 +545,12 @@ export class SegmentStore {
     }
     try {
       const st = fileIo.statSync(path);
-      const sig: string = `${st.mtime}:${st.size}`;
+      const sig: string = `${st.ino}:${st.mtimeNs ?? st.mtime}:${st.size}`;
       const hit: TrCacheEntry | undefined = SegmentStore.trCache.get(day);
       if (hit !== undefined && hit.sig === sig) {
         return hit.rows.slice();
       }
-      const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-      const text: string = util.TextDecoder.create('utf-8')
-        .decodeToString(new Uint8Array(buf));
+      const text: string = AtomicFile.readText(path);
       const lines: string[] = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
         const s: string = lines[i].trim();
@@ -622,12 +611,7 @@ export class SegmentStore {
       return false;
     }
     try {
-      const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const st = fileIo.statSync(path);
-      const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-      const raw: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+      const raw: string = AtomicFile.readText(path);
       const lines: string[] = raw.split('\n');
       const out: string[] = [];
       let hit: boolean = false;
@@ -669,12 +653,7 @@ export class SegmentStore {
       return false;
     }
     try {
-      const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const st = fileIo.statSync(path);
-      const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-      const raw: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
+      const raw: string = AtomicFile.readText(path);
       const lines: string[] = raw.split('\n');
       const kept: Record<string, Object>[] = [];
       let at: number = -1;

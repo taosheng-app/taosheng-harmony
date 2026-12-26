@@ -5,6 +5,7 @@
  * /dav/Resound-Backup/（与涛声原版一致），测试包才用 /dav/Resound-Test-Backup/。
  * 音频段不进备份（与原版一致）。
  */
+import { FileUse } from './FileUse';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { zlib } from '@kit.BasicServicesKit';
@@ -117,6 +118,10 @@ export class Backup {
   private static historyDirKey: string = '';
 
   static async run(ctx: common.Context): Promise<BackupResult> {
+    return FileUse.during<BackupResult>(() => Backup.runWithFiles(ctx));
+  }
+
+  private static async runWithFiles(ctx: common.Context): Promise<BackupResult> {
     const out: BackupResult = {
       ok: false, localPath: '', remotePath: '', bytes: 0, files: 0, err: '', code: 0,
       incremental: false, saved: 0, unchanged: false,
@@ -298,6 +303,10 @@ export class Backup {
    * 临时文件放 cacheDir（不属于 filesDir 的“存储占用”口径，不污染统计）。
    */
   static async exportPackage(ctx: common.Context, uri: string): Promise<ExportOutcome> {
+    return FileUse.during<ExportOutcome>(() => Backup.exportPackageWithFiles(ctx, uri));
+  }
+
+  private static async exportPackageWithFiles(ctx: common.Context, uri: string): Promise<ExportOutcome> {
     const out: ExportOutcome = { ok: false, err: '', bytes: 0, encrypted: false };
     const work: string = `${ctx.cacheDir}/export-work`;
     const plainZip: string = `${ctx.cacheDir}/export-plain.zip`;
@@ -544,6 +553,10 @@ export class Backup {
    * 快照口令用本机当前备份口令（仅本机回滚用途）；当前无口令则明文落在应用私有目录。
    */
   static async localSnapshot(ctx: common.Context, pass: string): Promise<SnapshotResult> {
+    return FileUse.during<SnapshotResult>(() => Backup.localSnapshotWithFiles(ctx, pass));
+  }
+
+  private static async localSnapshotWithFiles(ctx: common.Context, pass: string): Promise<SnapshotResult> {
     const out: SnapshotResult = { ok: false, zipPath: '', files: 0, manifestSha: '', err: '' };
     const root: string = `${ctx.filesDir}/before-restore`;
     const stage: string = `${ctx.filesDir}/tmp-snapshot-stage`;
