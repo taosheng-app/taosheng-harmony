@@ -26,35 +26,48 @@ export async function enqueueImportedAudio(ctx: common.Context, uri: string): Pr
     throw new Error('导入 MP3/M4A/OGG 需要先切到自建服务（阿里百炼支持 m4a/ogg/wav，不支持 mp3）');
   }
   const dir: string = `${ctx.filesDir}/imports`;
-  if (!fileIo.accessSync(dir)) {
-    fileIo.mkdirSync(dir);
-  }
   const now: number = Date.now();
   const dest: string = `${dir}/import_${now}.${ext}`;
-  if (fileIo.accessSync(dest)) {
-    throw new Error('文件名冲突，请重试');
+  let source: fileIo.File;
+  try {
+    if (!fileIo.accessSync(dir)) {
+      fileIo.mkdirSync(dir);
+    }
+    if (fileIo.accessSync(dest)) {
+      throw new Error('import_path_in_use');
+    }
+    source = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+  } catch (e) {
+    throw new Error('无法打开所选录音或导入目录，请重新选择文件');
   }
-  const source: fileIo.File = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-  let saved: boolean = false;
   try {
     try {
       await fileIo.copyFile(source.fd, dest);
     } finally {
       fileIo.closeSync(source);
     }
-    const job: PendingJob = {
-      id: `imp_${now}`, path: dest, day: SegmentStore.dayOf(now), startMs: now,
-      attempts: 0, spkName: '', spkScore: 0, overlap: false, peakDb: 0,
-    };
-    // 复制期间录音仍可能新增片段，在最后一步读取并同步更新队列。
-    const pending: PendingJob[] = SegmentStore.loadPending(ctx);
-    saved = SegmentStore.savePending(ctx, [job].concat(pending));
-    if (!saved) {
-      throw new Error('未能保存转写队列，原文件已保留，请稍后重试');
-    }
-  } finally {
-    if (!saved && fileIo.accessSync(dest)) {
+  } catch (e) {
+    discardCopy(dest);
+    throw new Error('复制录音失败，请检查存储空间和文件访问权限');
+  }
+  const job: PendingJob = {
+    id: `imp_${now}`, path: dest, day: SegmentStore.dayOf(now), startMs: now,
+    attempts: 0, spkName: '', spkScore: 0, overlap: false, peakDb: 0,
+  };
+  // 复制期间录音仍可能新增片段，在最后一步读取并同步更新队列。
+  const pending: PendingJob[] = SegmentStore.loadPending(ctx);
+  if (!SegmentStore.savePending(ctx, [job].concat(pending))) {
+    discardCopy(dest);
+    throw new Error('未能保存转写队列，原文件已保留，请稍后重试');
+  }
+}
+
+function discardCopy(dest: string): void {
+  try {
+    if (fileIo.accessSync(dest)) {
       fileIo.unlinkSync(dest);
     }
+  } catch (e) {
+    throw new Error('导入未完成，应用内的副本清理失败，原文件仍保留');
   }
 }

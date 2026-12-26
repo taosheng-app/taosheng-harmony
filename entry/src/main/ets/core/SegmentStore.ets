@@ -744,10 +744,16 @@ export class SegmentStore {
 
   private static findSegmentPathNear(ctx: common.Context, startMs: number, tolMs: number): string {
     const dir: string = `${ctx.filesDir}/segments/${dayKey(startMs)}`;
-    if (!fileIo.accessSync(dir)) {
-      return '';
+    let names: string[];
+    try {
+      if (!fileIo.accessSync(dir)) {
+        return '';
+      }
+      names = fileIo.listFileSync(dir);
+    } catch (e) {
+      // 目录暂时不可读时跳过当前片段，避免把查找失败当作没有 WAV 而重复写入。
+      throw new Error('segment_directory_unreadable');
     }
-    const names: string[] = fileIo.listFileSync(dir);
     for (let i = 0; i < names.length; i++) {
       if (!names[i].endsWith('.wav')) {
         continue;
@@ -772,7 +778,13 @@ export class SegmentStore {
       const parts: string[] = name.substring(0, name.length - 4).split('_');
       const started: number = Number(parts[parts.length - 2]);
       const idx: string = parts[parts.length - 1];
-      if (!idx || fileIo.statSync(existingPath).size <= 44) {
+      let size: number;
+      try {
+        size = fileIo.statSync(existingPath).size;
+      } catch (e) {
+        throw new Error('existing_wav_unreadable');
+      }
+      if (idx === '' || size <= 44) {
         throw new Error('invalid_existing_wav');
       }
       const day: string = dayKey(started);

@@ -17,7 +17,12 @@ export class RecordingStateFile {
   }
 
   exists(): boolean {
-    return fileIo.accessSync(this.path) || fileIo.accessSync(`${this.path}.bak`);
+    try {
+      return fileIo.accessSync(this.path) || fileIo.accessSync(`${this.path}.bak`);
+    } catch (e) {
+      // 只有启动提示与诊断读取此标志。异常不能打断采集初始化。
+      return false;
+    }
   }
 
   read(): RecordingState | null {
@@ -49,10 +54,18 @@ export class RecordingStateFile {
   clear(): void {
     // 停录后旧备份也应失效，否则原子读可能将上次会话重新恢复出来。
     const paths: string[] = [`${this.path}.tmp`, `${this.path}.bak`, this.path];
+    let failed: boolean = false;
     for (let i = 0; i < paths.length; i++) {
-      if (fileIo.accessSync(paths[i])) {
-        fileIo.unlinkSync(paths[i]);
+      try {
+        if (fileIo.accessSync(paths[i])) {
+          fileIo.unlinkSync(paths[i]);
+        }
+      } catch (e) {
+        failed = true;
       }
+    }
+    if (failed) {
+      throw new Error('recording_state_cleanup_failed');
     }
   }
 }
