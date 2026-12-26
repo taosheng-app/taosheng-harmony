@@ -49,7 +49,8 @@ export struct ModelSetup {
     this.message = '';
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
     const rec: ProviderRec = {
-      id: Providers.addCustom(ctx).id, name: this.preset.name,
+      id: Providers.addCustom(ctx).id, name: this.preset.name, templateId: this.preset.id,
+      balanceUrl: this.preset.balanceUrl, balancePath: this.preset.balancePath,
       baseUrl: this.preset.baseUrl, model: this.preset.models[0], apiKey: this.keyText.trim(), enabled: true,
     };
     try {

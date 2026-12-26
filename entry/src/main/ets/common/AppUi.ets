@@ -146,8 +146,8 @@ export struct AppHeader {
 
 @Component
 export struct SectionCard {
-  @Prop title: string = '';
-  @Prop hint: string = '';
+  @Prop title: ResourceStr = '';
+  @Prop hint: ResourceStr = '';
   @Prop stacked: boolean = false;
   @Prop tone: string = 'plain';
   @BuilderParam content: () => void;

@@ -765,6 +765,7 @@ export class SkillEngine {
             'Content-Type': 'application/json'
           },
           extraData: JSON.stringify(body),
+          maxRedirects: 0,
           connectTimeout: 30000,
           readTimeout: 180000,
           expectDataType: http.HttpDataType.STRING

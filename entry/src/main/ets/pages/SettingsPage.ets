@@ -55,6 +55,7 @@ import { Skills, BUILTIN_SKILLS, BuiltinSkillDef, SkillDef, SkillFieldDef, Skill
 import { SkillDrafter, DraftTurn, DraftStep, SkillDraft } from '../core/SkillDrafter';
 import { SkillIcon, SkillTints } from '../common/SkillIcon';
 import { SkillEngine } from '../core/SkillEngine';
+import { ProviderCard } from '../features/settings/ProviderCard';
 import { Providers, ProviderRec } from '../core/Providers';
 import { Usage, UsageStats, UsageWindow, UsagePurpose } from '../core/Usage';
 import { Pause } from '../core/Pause';
@@ -367,18 +368,7 @@ export struct SettingsView {
   @State todoEvening: boolean = true;
   @State todoEveningHour: number = 21;
   @State modelSummary: string = '';
-  // #246 整理用的大模型卡片（主用/备用 1/2、内联编辑、自动换备用、用量）
-  @State pvRows: ProviderRec[] = [];
-  @State pvFailover: boolean = true;
-  @State pvLastSwitch: string = '';
-  @State pvEditId: string = '';
-  @State pvDraft: boolean = false;
-  @State pvName: string = '';
-  @State pvBaseUrl: string = '';
-  @State pvModel: string = '';
-  @State pvKey: string = '';
-  @State pvTestMsg: string = '';
-  @State pvTesting: boolean = false;
+  // 模型编辑与主备切换由 ProviderCard 负责。
   @State usageRange: number = 0;
   @State usageToday: UsageWindow = { tokens: 0, prompt: 0, completion: 0, calls: 0, purposes: [] };
   @State usageWeek: UsageWindow = { tokens: 0, prompt: 0, completion: 0, calls: 0, purposes: [] };
@@ -4970,11 +4960,8 @@ export struct SettingsView {
 
   private refreshModelUi(ctx: common.UIAbilityContext): void {
     Providers.load(ctx);
-    this.pvRows = Providers.ordered();
-    this.pvFailover = AppFlags.digestFailover;
     this.includeSituation = AppFlags.includeSituation;
     this.modelSummary = Digest.providerSummary();
-    this.pvLastSwitch = Providers.lastSwitchText();
     try {
       const st: UsageStats = Usage.stats(ctx, Date.now());
       this.usageToday = st.today;
@@ -4983,144 +4970,6 @@ export struct SettingsView {
       this.usageDaily30 = st.last30;
     } catch (e) {
     }
-  }
-
-  private pvIsPrimary(r: ProviderRec): boolean {
-    return this.pvRows.length > 0 && this.pvRows[0].id === r.id;
-  }
-
-  private pvModelLine(r: ProviderRec, idx: number): string {
-    if (!this.pvFailover) {
-      return r.model;
-    }
-    if (idx === 1) {
-      return `${r.model} · 备用 1`;
-    }
-    if (idx === 2) {
-      return `${r.model} · 备用 2`;
-    }
-    return r.model;
-  }
-
-  private pvFailoverHint(): string {
-    if (!this.pvFailover) {
-      return '已关闭：只用当前模型';
-    }
-    if (this.pvRows.length < 2) {
-      return '再添加一个服务商并填好密钥，就能当备用';
-    }
-    return '当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。';
-  }
-
-  private pvPick(ctx: common.UIAbilityContext, r: ProviderRec): void {
-    if (this.pvIsPrimary(r)) {
-      return;
-    }
-    if (!Providers.setPrimary(ctx, r.id)) {
-      this.msg = '切换失败，原模型仍生效';
-      return;
-    }
-    Digest.refreshProviders(ctx);
-    this.refreshModelUi(ctx);
-    this.msg = `已切换主用模型：${r.name}`;
-  }
-
-  private pvMoveUp(ctx: common.UIAbilityContext, r: ProviderRec): void {
-    if (Providers.moveUp(ctx, r.id)) {
-      Digest.refreshProviders(ctx);
-      this.refreshModelUi(ctx);
-      this.msg = `已上移备用模型：${r.name}`;
-    }
-  }
-
-  private pvOpenEdit(r: ProviderRec): void {
-    this.pvEditId = r.id;
-    this.pvDraft = false;
-    this.pvName = r.name;
-    this.pvBaseUrl = r.baseUrl;
-    this.pvModel = r.model;
-    this.pvKey = r.apiKey;
-    this.pvTestMsg = '';
-  }
-
-  private pvOpenAdd(ctx: common.UIAbilityContext): void {
-    this.pvEditId = Providers.addCustom(ctx).id;
-    this.pvDraft = true;
-    this.pvName = '';
-    this.pvBaseUrl = '';
-    this.pvModel = '';
-    this.pvKey = '';
-    this.pvTestMsg = '';
-  }
-
-  private pvCancelEdit(): void {
-    this.pvEditId = '';
-    this.pvDraft = false;
-    this.pvTestMsg = '';
-  }
-
-  private pvDraftRec(): ProviderRec {
-    const old: ProviderRec | undefined = Providers.byId(this.pvEditId);
-    return {
-      id: this.pvEditId, name: this.pvName, baseUrl: this.pvBaseUrl,
-      apiKey: this.pvKey, model: this.pvModel,
-      enabled: old !== undefined ? old.enabled : true,
-    };
-  }
-
-  private async pvTest(ctx: common.UIAbilityContext): Promise<void> {
-    const rec: ProviderRec = this.pvDraftRec();
-    if (rec.name.trim() === '' || rec.baseUrl.trim() === '' || rec.model.trim() === '' ||
-      rec.apiKey.trim() === '') {
-      this.pvTestMsg = '先把名称、接口地址、模型名和密钥填完整';
-      return;
-    }
-    this.pvTesting = true;
-    this.pvTestMsg = '正在测试连接…';
-    try {
-      const r = await Providers.test(rec);
-      this.pvTestMsg = r.ok ? `测连通成功：${r.msg}` : `测连通失败：${r.msg}`;
-    } catch (e) {
-      this.pvTestMsg = `测连通失败：${e}`;
-    }
-    this.pvTesting = false;
-  }
-
-  private pvSave(ctx: common.UIAbilityContext): void {
-    const rec: ProviderRec = this.pvDraftRec();
-    if (!Providers.upsert(ctx, rec)) {
-      this.pvTestMsg = Providers.readFailed ? '无法读取已保存的模型，请解锁后重试。原设置已保留。' :
-        '保存失败，请检查名称、接口地址、模型和密钥，并确认系统安全存储可用';
-      return;
-    }
-    Digest.refreshProviders(ctx);
-    this.refreshModelUi(ctx);
-    this.msg = this.pvDraft ? `已添加服务商：${rec.name.trim()}` : `已保存服务商：${rec.name.trim()}`;
-    this.pvCancelEdit();
-  }
-
-  private pvRemove(ctx: common.UIAbilityContext): void {
-    if (this.pvDraft) {
-      this.pvCancelEdit();
-      return;
-    }
-    const name: string = this.pvName;
-    if (Providers.remove(ctx, this.pvEditId)) {
-      Digest.refreshProviders(ctx);
-      this.refreshModelUi(ctx);
-      this.msg = `已删除服务商：${name}`;
-      this.pvCancelEdit();
-    } else {
-      this.pvTestMsg = '删除失败，原配置已保留';
-    }
-  }
-
-  private pvFailoverChange(ctx: common.UIAbilityContext, on: boolean): void {
-    Settings.saveDigestFailover(ctx, on);
-    this.pvFailover = on;
-    Digest.refreshProviders(ctx);
-    this.refreshModelUi(ctx);
-    this.msg = on ? '已开启自动换备用' : '已关闭自动换备用，只用当前模型';
   }
 
   private curUsage(): UsageWindow {
@@ -5154,72 +5003,6 @@ export struct SettingsView {
   private usagePct(p: UsagePurpose): number {
     const total: number = this.curUsage().tokens;
     return total > 0 ? Math.round(p.tokens * 100 / total) : 0;
-  }
-
-  @Builder
-  providerEditPanel() {
-    Column({ space: 8 }) {
-      Text(this.pvDraft ? '添加服务商' : `编辑 ${this.pvName}`)
-        .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.text).width('100%')
-      Text('名称').fontSize(10).fontColor(AppColors.sub).width('100%')
-      TextInput({ placeholder: '例如 MiniMax / 火山方舟', text: this.pvName })
-        .height(36).width('100%').fontSize(13).fontColor(AppColors.text)
-        .placeholderColor(AppColors.faint).backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.pvName = v;
-        })
-      Text('接口地址').fontSize(10).fontColor(AppColors.sub).width('100%')
-      TextInput({ placeholder: 'https://…/v1', text: this.pvBaseUrl })
-        .height(36).width('100%').fontSize(13).fontColor(AppColors.text)
-        .placeholderColor(AppColors.faint).backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.pvBaseUrl = v;
-        })
-      Text('模型名').fontSize(10).fontColor(AppColors.sub).width('100%')
-      TextInput({ placeholder: '模型 ID', text: this.pvModel })
-        .height(36).width('100%').fontSize(13).fontColor(AppColors.text)
-        .placeholderColor(AppColors.faint).backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.pvModel = v;
-        })
-      Text('API Key').fontSize(10).fontColor(AppColors.sub).width('100%')
-      TextInput({ placeholder: '只保存在本机应用私有目录', text: this.pvKey })
-        .height(36).width('100%').fontSize(13).type(InputType.Password)
-        .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-        .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.pvKey = v;
-        })
-      Row({ space: 8 }) {
-        Button(this.pvTesting ? '测试中…' : '测连通').height(34).layoutWeight(1).fontSize(12)
-          .enabled(!this.pvTesting).backgroundColor(AppColors.card).fontColor(AppColors.text)
-          .borderRadius(17).onClick(() => {
-            const ctx = getContext() as common.UIAbilityContext;
-            this.pvTest(ctx);
-          })
-        Button('取消').height(34).layoutWeight(1).fontSize(12)
-          .backgroundColor(AppColors.card).fontColor(AppColors.sub)
-          .borderRadius(17).onClick(() => {
-            this.pvCancelEdit();
-          })
-        Button('保存').height(34).layoutWeight(1).fontSize(12)
-          .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
-          .borderRadius(17).onClick(() => {
-            const ctx = getContext() as common.UIAbilityContext;
-            this.pvSave(ctx);
-          })
-      }.width('100%')
-      if (this.pvEditId !== '' && !this.pvDraft) {
-        Text('删除这个服务商').fontSize(11).fontColor(AppColors.danger).width('100%')
-          .onClick(() => {
-            const ctx = getContext() as common.UIAbilityContext;
-            this.pvRemove(ctx);
-          })
-      }
-      if (this.pvTestMsg !== '') {
-        Text(this.pvTestMsg).fontSize(10).fontColor(AppColors.sub).width('100%').lineHeight(16)
-      }
-    }.width('100%').padding(12).backgroundColor(AppColors.cardSoft).borderRadius(14)
   }
 
   @Builder
@@ -5286,78 +5069,11 @@ export struct SettingsView {
 
   @Builder
   modelPage() {
-    SectionCard({ title: '整理用的大模型', hint: '点一下切换；整理、问问、回顾都用当前这个，技能可以另选。', stacked: true }) {
-      if (this.pvRows.length === 0) {
-        Text('还没有可用的服务商，点下面“添加服务商”填一个。')
-          .fontSize(12).fontColor(AppColors.sub).width('100%')
-      }
-      ForEach(this.pvRows, (r: ProviderRec, idx: number) => {
-        Column({ space: 4 }) {
-          if (idx > 0) {
-            Divider().color(AppColors.line)
-          }
-          Row({ space: 8 }) {
-            Row({ space: 10 }) {
-              Text(this.pvIsPrimary(r) ? '●' : '○')
-                .fontSize(16).fontColor(this.pvIsPrimary(r) ? AppColors.primary : AppColors.faint)
-              Column({ space: 2 }) {
-                Text(r.name).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-                Text(this.pvModelLine(r, idx)).fontSize(10).fontColor(AppColors.sub)
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            }.layoutWeight(1).onClick(() => {
-              const ctx = getContext() as common.UIAbilityContext;
-              this.pvPick(ctx, r);
-            })
-            if (this.pvFailover && idx > 1) {
-              Text('上移').fontSize(11).fontColor(AppColors.primary)
-                .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-                .onClick(() => {
-                  const ctx = getContext() as common.UIAbilityContext;
-                  this.pvMoveUp(ctx, r);
-                })
-            }
-            Text('编辑').fontSize(11).fontColor(AppColors.primary)
-              .padding({ left: 6, right: 6, top: 4, bottom: 4 })
-              .onClick(() => {
-                this.pvOpenEdit(r);
-              })
-          }.width('100%').height(44)
-        }.width('100%')
-      }, (r: ProviderRec, idx: number) =>
-        `${r.id}-${idx}-${this.pvIsPrimary(r) ? 1 : 0}-${this.pvEditId === r.id ? 1 : 0}-${this.pvFailover ? 1 : 0}`)
-      if (this.pvEditId !== '') {
-        this.providerEditPanel()
-      }
-      Button('＋ 添加服务商').width('100%').height(36).fontSize(12)
-        .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(18)
-        .onClick(() => {
-          const ctx = getContext() as common.UIAbilityContext;
-          this.pvOpenAdd(ctx);
-        })
-      Divider().color(AppColors.line)
-      Row({ space: 10 }) {
-        // #246：提示文案随 pvFailover 变化，必须在这里直接读状态；@Builder 按值传参不会刷新。
-        Column({ space: 2 }) {
-          Text('出问题时自动换备用').fontSize(13).fontColor(AppColors.text).width('100%')
-          Text(this.pvFailoverHint()).fontSize(10).fontColor(AppColors.sub).width('100%').lineHeight(16)
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Toggle({ type: ToggleType.Switch, isOn: this.pvFailover })
-          .selectedColor(AppColors.primary)
-          .width(50).height(30)
-          .onChange((on: boolean) => {
-            if (on === this.pvFailover) {
-              return;
-            }
-            const ctx = getContext() as common.UIAbilityContext;
-            this.pvFailoverChange(ctx, on);
-          })
-      }.width('100%')
-      if (this.pvFailover && this.pvLastSwitch !== '') {
-        Text(this.pvLastSwitch).fontSize(10).fontColor(AppColors.amber).width('100%').lineHeight(16)
-      }
-      Text('密钥只保存在本机应用私有目录；备份设置时不包含 provider 密钥。')
-        .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-    }
+    ProviderCard({ onChanged: (): void => {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      this.refreshModelUi(ctx);
+      this.refreshMenuSummaries(ctx);
+    } })
 
     SectionCard({ title: '什么时候整理', hint: '把转写好的原话整理成一件件事。', stacked: true }) {
       Text('多久转写一次，另外设置 ›').fontSize(11).fontColor(AppColors.primary).width('100%')

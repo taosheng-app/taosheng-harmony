@@ -319,6 +319,7 @@ export class Providers {
     const clean: ProviderRec = {
       id: rec.id, name: rec.name.trim(), baseUrl: rec.baseUrl.trim(),
       apiKey: rec.apiKey.trim(), model: rec.model.trim(), enabled: rec.enabled,
+      templateId: rec.templateId, balanceUrl: rec.balanceUrl?.trim(), balancePath: rec.balancePath?.trim(),
     };
     if (clean.name === '' || clean.baseUrl === '' || clean.apiKey === '' || clean.model === '') {
       return false;
@@ -435,6 +436,7 @@ export class Providers {
           'Content-Type': 'application/json',
         },
         extraData: body,
+        maxRedirects: 0,
         connectTimeout: 15000,
         readTimeout: 45000,
         expectDataType: http.HttpDataType.STRING,

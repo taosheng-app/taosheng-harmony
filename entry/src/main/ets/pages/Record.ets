@@ -39,6 +39,7 @@ import { DigestRun } from '../core/DigestRun';
 import { DigestReadiness } from '../core/DigestReadiness';
 import { DigestSchedule, DigestHistory, DigestTicket } from '../core/DigestSchedule';
 import { SkillEngine } from '../core/SkillEngine';
+import { BalanceMonitor } from '../core/BalanceMonitor';
 import { Providers, ProviderRec } from '../core/Providers';
 import { Rhythm, DayRhythm } from '../core/Rhythm';
 import { Stars, StarRec } from '../core/Stars';
@@ -904,6 +905,7 @@ export struct RecordView {
       this.tickAutoDigest();
       // 白天的定时推送/备份/回顾也要有持续节拍：录音长时任务在后台还活着，1 分钟碰一次（内部 5 分钟节流）。
       Sched.beat(ctx);
+      BalanceMonitor.tick(ctx);
       // #242 技能定时调度：每分钟看一次，到点/当天错过的 Daily 技能补跑到现在。
       SkillEngine.runDue(ctx).catch((e: Error) => {
         log('skill_due_error', e.message);

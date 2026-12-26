@@ -1168,6 +1168,7 @@ export class Digest {
             'Content-Type': 'application/json',
           },
           extraData: JSON.stringify(body),
+          maxRedirects: 0,
           connectTimeout: 30000,
           readTimeout: 180000,
           expectDataType: http.HttpDataType.STRING,
@@ -1252,6 +1253,7 @@ export class Digest {
             'Content-Type': 'application/json',
           },
           extraData: JSON.stringify(body),
+          maxRedirects: 0,
           connectTimeout: 30000,
           // 带工具时模型要先想再调，比纯作答慢；给 180 秒（与 ask 一致）。
           readTimeout: 180000,
@@ -1585,6 +1587,7 @@ export class Digest {
         'Accept': 'text/event-stream',
       },
       extraData: JSON.stringify(body),
+      maxRedirects: 0,
       connectTimeout: 30000,
       readTimeout: Digest.STREAM_TOTAL_MS,
     }).then((code: number) => {
@@ -1626,6 +1629,7 @@ export class Digest {
           'Content-Type': 'application/json',
         },
         extraData: JSON.stringify(plain),
+        maxRedirects: 0,
         connectTimeout: 30000,
         readTimeout: (body.max_tokens ?? body.max_completion_tokens ?? 0) >= 32768 ? 600000 : 240000,
         expectDataType: http.HttpDataType.STRING,

@@ -12,6 +12,9 @@ export interface ProviderRec {
   model: string;
   enabled: boolean;
   keyRef?: string;
+  templateId?: string;
+  balanceUrl?: string;
+  balancePath?: string;
 }
 
 export interface ProvidersFile {
@@ -96,6 +99,9 @@ export class ProviderStorage {
     const seen: Set<string> = new Set();
     for (let row of data.items) {
       if (!row || typeof row.id !== 'string' || !row.id || seen.has(row.id) || typeof row.baseUrl !== 'string' ||
+        (row.templateId !== undefined && typeof row.templateId !== 'string') ||
+        (row.balanceUrl !== undefined && typeof row.balanceUrl !== 'string') ||
+        (row.balancePath !== undefined && typeof row.balancePath !== 'string') ||
         typeof row.name !== 'string' || typeof row.model !== 'string' || typeof row.apiKey !== 'string' ||
         (row.enabled !== undefined && typeof row.enabled !== 'boolean')) {
         throw new Error('invalid_provider_record');
@@ -120,6 +126,7 @@ export class ProviderStorage {
       for (let row of next.items) {
         const meta: ProviderRec = {
           id: row.id, name: row.name, baseUrl: row.baseUrl, model: row.model, enabled: row.enabled, apiKey: '',
+          templateId: row.templateId, balanceUrl: row.balanceUrl, balancePath: row.balancePath,
         };
         if (row.apiKey !== '') {
           const same: ProviderRec | undefined = previous.find((r: ProviderRec): boolean =>
@@ -143,6 +150,10 @@ export class ProviderStorage {
         release(ref);
       }
       throw new Error('provider_write_failed');
+    }
+    // 磁盘提交成功后才能发布新引用，避免失败时把未写入的凭据当成当前账号。
+    for (let i = 0; i < items.length; i++) {
+      next.items[i].keyRef = items[i].keyRef;
     }
     for (let row of previous) {
       if (row.keyRef && !keep.has(row.keyRef)) {

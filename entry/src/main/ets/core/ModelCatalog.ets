@@ -5,6 +5,8 @@ export interface ModelTemplate {
   baseUrl: string;
   models: string[];
   keyUrl: string;
+  balanceUrl?: string;
+  balancePath?: string;
 }
 
 export const MODEL_CATALOG: ModelTemplate[] = [
@@ -12,6 +14,7 @@ export const MODEL_CATALOG: ModelTemplate[] = [
     id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com',
     models: ['deepseek-flash', 'deepseek-v4-pro'],
     keyUrl: 'https://platform.deepseek.com/api_keys',
+    balanceUrl: 'https://api.deepseek.com/user/balance', balancePath: 'balance_infos.0.total_balance',
   },
   {
     id: 'siliconflow', name: '硅基流动 SiliconFlow', baseUrl: 'https://api.siliconflow.cn/v1',
@@ -22,6 +25,7 @@ export const MODEL_CATALOG: ModelTemplate[] = [
     id: 'kimi', name: '月之暗面 Kimi', baseUrl: 'https://api.moonshot.cn/v1',
     models: ['kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'],
     keyUrl: 'https://platform.kimi.com/console/api-keys',
+    balanceUrl: 'https://api.moonshot.cn/v1/users/me/balance', balancePath: 'data.available_balance',
   },
   {
     id: 'bigmodel', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
