@@ -40,15 +40,24 @@ check("L3 Record 日志不写原话片段",
       "text.substring(0, 8)" not in record.split("log('asr_junk_drop'", 1)[-1].split("\n", 1)[0] and
       "text.substring(0, 16)" not in record.split("log('diar_turn_row'", 1)[-1].split("\n", 1)[0] and
       "text.substring(0, 12)" not in record.split("log('silence15_probe'", 1)[-1].split("\n", 1)[0])
+# 多行模板字符串也必须检查，避免下一行又打出转写或姓名。
+diar_logs = re.findall(r"log\('diar_(?:turn_)?row',.*?\);", record, re.S)
+check("L3a 普通录音与按句转写日志不包含姓名或原文",
+      len(diar_logs) == 2 and all('text.length' in line and 'text.substring' not in line and
+                                  not re.search(r"spkName\s*[}:]", line) for line in diar_logs))
+search = (ETS / "pages" / "SearchPage.ets").read_text(encoding="utf-8")
+check("L3b 搜索和逆地理编码日志不含查询或地点",
+      "${this.query}" not in search.split("log('search_run'", 1)[-1].split(');', 1)[0] and
+      "log('location_geocode', hit.source);" in loc)
 check("L4 LocationStore 日志不写经纬度", "lat.toFixed(4)" not in loc.split("log('location_point'", 1)[-1].split("\n", 1)[0])
 check("L5 ThingsWatch 日志不写原话片段", "r.text.substring(0, 12)" not in things)
 
 check("B1 AppRestart 使用运行时 bundleName", "'app.resound.spike'" not in app_restart and "ctx.abilityInfo.bundleName" in app_restart)
-check("B2 BuildInfo 兜底包名为 app.resound.harmony", "'app.resound.harmony'" in build_info and "'app.resound.spike'" not in build_info)
+check("B2 BuildInfo 兜底包名为 app.resound.hmos", "'app.resound.hmos'" in build_info and "'app.resound.spike'" not in build_info)
 
 app_cfg = (ROOT / "AppScope" / "app.json5").read_text(encoding="utf-8")
 build_cfg = (ROOT / "build-profile.json5").read_text(encoding="utf-8")
-check("C1 社区版包名 app.resound.harmony", '"bundleName": "app.resound.harmony"' in app_cfg)
+check("C1 鸿蒙原生版包名 app.resound.hmos", '"bundleName": "app.resound.hmos"' in app_cfg)
 check("C2 仓库构建配置不含签名", '"signingConfigs": []' in build_cfg and "keyPassword" not in build_cfg)
 check("C3 仓库不包含真实 doc_ids_seed.json", not (ROOT / "entry/src/main/resources/rawfile/doc_ids_seed.json").exists())
 check("C4 仓库不包含未被引用的 Index/SleepRecorder",

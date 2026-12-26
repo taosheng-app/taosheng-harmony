@@ -310,7 +310,7 @@ export class Voiceprint {
     for (let i = 0; i < list.length; i++) {
       const s: number = Voiceprint.cosine(list[i], cen);
       if (s < 0.35) {
-        log('voiceprint_prune', `${name}:${i}:${s.toFixed(2)}`);
+        log('voiceprint_prune', `${i}:${s.toFixed(2)}`);
         drop.push(i);
       }
     }
@@ -322,7 +322,7 @@ export class Voiceprint {
       for (let i = drop.length - 1; i >= 0; i--) {
         Voiceprint.removeTemplateAt(idx, drop[i]);
       }
-      log('voiceprint_pruned_count', `${name}:${list.length}->${Voiceprint.vectors[idx].length}`);
+      log('voiceprint_pruned_count', `${list.length}->${Voiceprint.vectors[idx].length}`);
     }
   }
 
@@ -717,7 +717,7 @@ export class Voiceprint {
       const margin: number = r.score - r.secondScore;
       const accept: boolean = r.name !== '' && r.score >= th && margin >= minMargin;
       log('voiceprint_search',
-        `${accept ? r.name : 'unknown'}:${r.score.toFixed(3)}:m${margin.toFixed(3)}:th${th.toFixed(2)}:${durSec.toFixed(2)}s`);
+        `matched=${accept ? 1 : 0}:${r.score.toFixed(3)}:m${margin.toFixed(3)}:th${th.toFixed(2)}:${durSec.toFixed(2)}s`);
       return accept ? r : { name: '', score: r.score, second: r.second, secondScore: r.secondScore };
     } catch (e) {
       log('voiceprint_search_error', `${e}`);
@@ -898,12 +898,12 @@ export class Voiceprint {
           secondScore: topName === voteNames[best] ? topSecondScore : topScore,
         };
         log('voiceprint_windows',
-          `${out.name}:${out.score.toFixed(3)}:vote${Math.round(voteMs[best] / measured * 100)}%:${windows.length}win`);
+          `${out.score.toFixed(3)}:vote${Math.round(voteMs[best] / measured * 100)}%:${windows.length}win`);
         return out;
       }
     }
     log('voiceprint_windows_unknown',
-      `${topName === '' ? 'none' : topName}:${topScore.toFixed(3)}:${windows.length}win`);
+      `candidate=${topName === '' ? 0 : 1}:${topScore.toFixed(3)}:${windows.length}win`);
     return { name: '', score: topScore > 0 ? topScore : 0, second: topSecond, secondScore: topSecondScore };
   }
 
@@ -1052,13 +1052,13 @@ export class Voiceprint {
       }
       const pcm: Float32Array = Voiceprint.readWav(`${dir}/${name}`);
       if (pcm.length < SAMPLE_RATE) {
-        log('vp_self_short', `${name}:${pcm.length}`);
+        log('vp_self_short', `${pcm.length}`);
         continue;
       }
       const t0: number = Date.now();
       const r: VpBest = Voiceprint.bestMatch(pcm);
       const st: string = Voiceprint.multiStats(pcm);
-      log('vp_self', `${name}|${r.name}:${r.score.toFixed(3)}|${r.second}:${r.secondScore.toFixed(3)}|${pcm.length / SAMPLE_RATE}s|multi=${st}|${Date.now() - t0}ms`);
+      log('vp_self', `${r.score.toFixed(3)}|${r.secondScore.toFixed(3)}|${pcm.length / SAMPLE_RATE}s|multi=${st}|${Date.now() - t0}ms`);
       n++;
     }
     log('vp_self_done', n);
@@ -1130,8 +1130,8 @@ export class Voiceprint {
     const r: VpBest = Voiceprint.bestMatch(pcm);
     const idr: VpBest = Voiceprint.identify(pcm);
     const st: string = Voiceprint.multiStats(pcm);
-    log('vp_file', `${path}|${r.name}:${r.score.toFixed(3)}|${r.second}:${r.secondScore.toFixed(3)}` +
-      `|accept=${idr.name === '' ? 'unknown' : idr.name}|${(pcm.length / SAMPLE_RATE).toFixed(2)}s|multi=${st}`);
+    log('vp_file', `${r.score.toFixed(3)}|${r.secondScore.toFixed(3)}` +
+      `|accept=${idr.name === '' ? 0 : 1}|${(pcm.length / SAMPLE_RATE).toFixed(2)}s|multi=${st}`);
   }
 
   static today(): string {
@@ -1269,7 +1269,7 @@ export class Voiceprint {
     try {
       const list: Float32Array[] = Voiceprint.unitVectors(samples, 6);
       if (list.length === 0) {
-        log('voiceprint_enroll_empty', name);
+        log('voiceprint_enroll_empty', 1);
         return false;
       }
       // 一次录入只留一条覆盖整段 15s 的模板，不再把 3 个窗各存一条凑数量。
@@ -1288,7 +1288,7 @@ export class Voiceprint {
       // 已有模板时，新样本必须和本人模板对得上；明显不像的（助手/别人/噪声）拒收，
       // 避免 15 秒录音里混进一句“在呢”就把整个人的库带偏。
       if (all.length >= 3 && best < 0.20) {
-        log('voiceprint_enroll_reject', `${name}:${best.toFixed(3)}`);
+        log('voiceprint_enroll_reject', `${best.toFixed(3)}`);
         return false;
       }
       const now: number = Date.now();
@@ -1300,7 +1300,7 @@ export class Voiceprint {
         Voiceprint.seconds[idx] += samples.length / SAMPLE_RATE;
         Voiceprint.rebuildManager();
         Voiceprint.save(ctx);
-        log('voiceprint_enroll_replace', `${name}:${best.toFixed(3)}:${all.length}`);
+        log('voiceprint_enroll_replace', `${best.toFixed(3)}:${all.length}`);
         return true;
       }
       let evicted: number = 0;
@@ -1314,7 +1314,7 @@ export class Voiceprint {
           bestIdx = -1;
         }
         evicted++;
-        log('voiceprint_evict', `${name}:${victim}:${evicted}`);
+        log('voiceprint_evict', `${victim}:${evicted}`);
       }
       all.push(v);
       Voiceprint.sources[idx].push('enroll');
@@ -1322,7 +1322,7 @@ export class Voiceprint {
       Voiceprint.seconds[idx] += samples.length / SAMPLE_RATE;
       Voiceprint.rebuildManager();
       Voiceprint.save(ctx);
-      log('voiceprint_enroll', `${name}:1:${all.length}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
+      log('voiceprint_enroll', `1:${all.length}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
       return true;
     } catch (e) {
       log('voiceprint_enroll_error', `${e}`);
@@ -1351,7 +1351,7 @@ export class Voiceprint {
       const all: Float32Array[] = Voiceprint.vectors[idx];
       const v: Float32Array = Voiceprint.singleTemplate(samples);
       if (v.length === 0) {
-        log('voiceprint_template_weak', `${name}:${all.length}`);
+        log('voiceprint_template_weak', `${all.length}`);
         return `0:${all.length}:0`;
       }
       let best: number = -1;
@@ -1372,18 +1372,18 @@ export class Voiceprint {
         Voiceprint.createdAt[idx][bestIdx] = now;
         Voiceprint.rebuildManager();
         Voiceprint.save(ctx);
-        log('voiceprint_template_replace', `${name}:${top.toFixed(3)}:${all.length}`);
+        log('voiceprint_template_replace', `${top.toFixed(3)}:${all.length}`);
         return `0:${all.length}:${top.toFixed(3)}`;
       }
       if (!force && all.length >= 3 && best < 0.20) {
-        log('voiceprint_template_reject', `${name}:${top.toFixed(3)}`);
+        log('voiceprint_template_reject', `${top.toFixed(3)}`);
         return `0:${all.length}:${top.toFixed(3)}`;
       }
       if (!force) {
         // 非人工强制时做跨人冲突检查；人工标注是真值，不受此限。
         const oth: number = Voiceprint.bestOther(idx, v);
         if (oth > best && oth >= 0.35) {
-          log('voiceprint_cross_reject', `${name}:own${best.toFixed(3)}:oth${oth.toFixed(3)}`);
+          log('voiceprint_cross_reject', `own${best.toFixed(3)}:oth${oth.toFixed(3)}`);
           return `0:${all.length}:${top.toFixed(3)}`;
         }
       }
@@ -1398,7 +1398,7 @@ export class Voiceprint {
           bestIdx = -1;
         }
         evicted++;
-        log('voiceprint_evict', `${name}:${victim}:${evicted}`);
+        log('voiceprint_evict', `${victim}:${evicted}`);
       }
       all.push(v);
       Voiceprint.sources[idx].push(force ? 'line' : 'auto');
@@ -1407,7 +1407,7 @@ export class Voiceprint {
       Voiceprint.rebuildManager();
       Voiceprint.save(ctx);
       log('voiceprint_template',
-        `${name}:1:${all.length}:${top.toFixed(3)}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
+        `1:${all.length}:${top.toFixed(3)}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
       return `1:${all.length}:${top.toFixed(3)}`;
     } catch (e) {
       log('voiceprint_template_error', `${e}`);
@@ -1420,7 +1420,7 @@ export class Voiceprint {
    * 会话档案的自动质心只服务于当天聚类，不进声纹库，避免自我介绍/误判自我强化、越标越偏。
    */
   static addVectorTemplate(_ctx: common.Context, name: string, v: Float32Array): boolean {
-    log('voiceprint_vec_auto_ignored', `${name}:${v.length}`);
+    log('voiceprint_vec_auto_ignored', `${v.length}`);
     return false;
   }
 
@@ -1523,7 +1523,7 @@ export class Voiceprint {
       return '0:0';
     }
     if (vectors.length < 3) {
-      log('vp_rebuild_too_few', `${name}:${rows}:${vectors.length}`);
+      log('vp_rebuild_too_few', `${rows}:${vectors.length}`);
       return `${vectors.length}:${seconds.toFixed(1)}`;
     }
     const idx: number = Voiceprint.ensurePerson(name);
@@ -1543,7 +1543,7 @@ export class Voiceprint {
     // manager 没有 remove(name)，整库重建最干净。
     Voiceprint.rebuildManager();
     Voiceprint.save(ctx);
-    log('vp_rebuild_done', `${name}:${rows}:${Voiceprint.vectors[idx].length}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
+    log('vp_rebuild_done', `${rows}:${Voiceprint.vectors[idx].length}:${Voiceprint.seconds[idx].toFixed(1)}s:ev${evicted}`);
     return `${Voiceprint.vectors[idx].length}:${Voiceprint.seconds[idx].toFixed(1)}`;
   }
 
@@ -1612,7 +1612,7 @@ export class Voiceprint {
     const meta: PersonMeta | undefined = Voiceprint.people.find((x: PersonMeta) => x.name === name);
     const id: number = meta !== undefined ? meta.id : Voiceprint.nextPersonId();
     Voiceprint.save(ctx);
-    log('vp_add_person', `${id}:${idx}:${name}`);
+    log('vp_add_person', `${id}:${idx}`);
     return { ok: true, err: '' };
   }
 
@@ -1638,7 +1638,7 @@ export class Voiceprint {
     Voiceprint.rewriteSpeakerName(ctx, from, name);
     Voiceprint.rebuildManager();
     Voiceprint.save(ctx);
-    log('vp_rename', `${from}->${name}`);
+    log('vp_rename', 1);
     return { ok: true, err: '' };
   }
 
@@ -1664,7 +1664,7 @@ export class Voiceprint {
     Voiceprint.rewriteSpeakerName(ctx, name, '');
     Voiceprint.rebuildManager();
     Voiceprint.save(ctx);
-    log('vp_delete_person', name);
+    log('vp_delete_person', 1);
     return { ok: true, err: '' };
   }
 

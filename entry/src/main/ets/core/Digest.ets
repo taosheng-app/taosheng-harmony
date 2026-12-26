@@ -905,7 +905,7 @@ export class Digest {
       if (core === '' || text.indexOf(core) >= 0) {
         continue;
       }
-      log('digest_place_drop', `${e.from}-${e.to}:${rawPlace}:no-stay`);
+      log('digest_place_drop', `${e.from}-${e.to}:no-stay`);
       e.place = '';
     }
   }
@@ -1436,7 +1436,7 @@ export class Digest {
       log('digest_http', `${tag}:${provider.name}:${fr.status}:${ms}ms:${fr.sse ? 'sse' : 'plain'}:${fr.reasoningChars}r`);
       if (fr.status !== 200) {
         const errBody: string = fr.raw;
-        log('digest_error_body', `${provider.name}:${errBody.substring(0, 200)}`);
+        log('digest_error_body', `${provider.name}:chars=${errBody.length}`);
         const quota: boolean = fr.status === 429 || errBody.includes('用量上限') ||
           errBody.includes('rate_limit_error');
         return { ok: false, events: [], items: [], doneIds: [], failKind: quota ? 'quota' : 'http',
@@ -1472,7 +1472,7 @@ export class Digest {
       }
       log('digest_finish', `${tag}:${provider.name}:${finish}`);
       if (content === '') {
-        log('digest_empty_content', `${provider.name}:${fr.sse ? 'sse-empty' : fr.raw.substring(0, 200)}`);
+        log('digest_empty_content', `${provider.name}:sse=${fr.sse ? 1 : 0}:chars=${fr.raw.length}`);
         return fail;
       }
       if (finish === 'length') {

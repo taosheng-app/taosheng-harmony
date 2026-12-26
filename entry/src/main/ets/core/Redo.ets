@@ -513,7 +513,7 @@ export class Redo {
         }
         const res: AsrResult = await AsrRouter.transcribe(ctx, path, asrSource);
         if (!res.ok) {
-          log('redo_part_fail', `${g.base}:${res.err.substring(0, 40)}`);
+          log('redo_part_fail', `${g.base}:chars=${res.err.length}`);
           Redo.dropSnap(ctx);
           return fail(`第 ${i + 1} 段转写失败：${res.err.substring(0, 60)}`);
         }
@@ -655,7 +655,7 @@ export class Redo {
       }
       const res: AsrResult = await AsrRouter.transcribe(ctx, path, asrSource);
       if (!res.ok) {
-        log('raw_redo_fail', `${g.base}:${res.err.substring(0, 40)}`);
+        log('raw_redo_fail', `${g.base}:chars=${res.err.length}`);
         return fail(`第 ${i + 1} 段转写失败：${res.err.substring(0, 60)}`);
       }
       const fresh: TranscriptRow[] = Redo.buildRows(day, g.base, g.startMs, g.rows, res);

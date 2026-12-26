@@ -244,7 +244,7 @@ export class DigestRun {
     } else {
       DigestRun.lastError = error !== '' ? error : '整理失败';
       DigestRun.completion = '';
-      log('digest_track_fail', `${day}:${error.substring(0, 80)}`);
+      log('digest_track_fail', `${day}:chars=${error.length}`);
     }
     DigestRun.persist(ctx);
   }

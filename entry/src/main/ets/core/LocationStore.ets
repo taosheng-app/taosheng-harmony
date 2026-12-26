@@ -805,7 +805,7 @@ export class LocationStore {
     }
     LocationStore.dayCache = undefined;
     LocationStore.cacheDay = '';
-    log('location_manual', `${cleanName(name)}:${home ? 1 : 0}`);
+    log('location_manual', home ? 1 : 0);
   }
 
   static clearManual(ctx: common.Context, lat: number, lng: number): void {
@@ -944,7 +944,7 @@ export class LocationStore {
       try {
         hit = await LocationStore.amapGeocode(LocationStore.amapKey, LocationStore.amapBase, lat, lng);
       } catch (e) {
-        log('location_amap_error', `${key}:${e}`);
+        log('location_amap_error', 1);
       }
     }
     if (!hit) {
@@ -952,7 +952,7 @@ export class LocationStore {
         hit = await LocationStore.systemGeocode(lat, lng);
       } catch (e) {
         const err = e as BusinessError;
-        log('location_geocode_error', `${key}:${err.code}`);
+        log('location_geocode_error', err.code);
         return '';
       }
     }
@@ -976,14 +976,14 @@ export class LocationStore {
       });
     }
     LocationStore.saveNames();
-    log('location_geocode', `${key}:${hit.source}:${hit.name}`);
+    log('location_geocode', hit.source);
     return hit.name;
   }
 
   /** 交付自检：验证高德 Key 已加载，并用一个真实坐标跑一次逆地理。 */
   static async debugAmap(ctx: common.Context): Promise<string> {
     const name: string = await LocationStore.geocode(ctx, 22.1039051, 113.1946521);
-    log('location_amap_selftest', name === '' ? '(空)' : name);
+    log('location_amap_selftest', name === '' ? 0 : 1);
     return name;
   }
 

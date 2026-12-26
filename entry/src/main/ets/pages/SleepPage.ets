@@ -819,7 +819,7 @@ struct SleepPage {
             e.speaker = '';
             e.mine = false;
           }
-          log('sleep_talk_vp', `${e.startMs}:${best.name}:${best.score.toFixed(3)}`);
+          log('sleep_talk_vp', `${e.startMs}:${best.score.toFixed(3)}`);
         }
       }
       const res: AsrResult = await AsrRouter.transcribe(ctx, path);

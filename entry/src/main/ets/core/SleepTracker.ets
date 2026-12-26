@@ -390,7 +390,7 @@ export class SleepTracker implements PcmSink {
         if (e.mine) {
           this.onSelfTalk(dur);
         }
-        log('sleep_talk_self', `${feat.name}:${feat.score.toFixed(3)}:${dur}`);
+        log('sleep_talk_self', `${feat.score.toFixed(3)}:${dur}`);
       } else if ((e.aboveDb ?? 0) >= 15 && dur <= 4000) {
         // 外部音箱播报：相对背景 ≥15dB、单句不超过 4 秒、声纹不命中。
         e.label = 'media';
@@ -796,7 +796,7 @@ export class SleepTracker implements PcmSink {
           }
           e.speaker = feat.name;
           e.mine = feat.name === '我';
-          log('sleep_vp_event', `${session.id}:${e.startMs}:${feat.name}:${feat.score.toFixed(3)}:` +
+          log('sleep_vp_event', `${session.id}:${e.startMs}:${feat.score.toFixed(3)}:` +
             `period=${(e.periodicity ?? 0).toFixed(3)}`);
         } catch (e2) {
           log('sleep_vp_event_error', `${e2}`);

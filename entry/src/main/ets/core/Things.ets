@@ -635,7 +635,7 @@ export class Things {
       createdAt: row.createdAt, acceptedAt: now, aliases: row.aliases,
     };
     Things.save(ctx, f);
-    log('thing_accept', `${recordId}->${tid}:${row.name}:${row.action}`);
+    log('thing_accept', `${recordId}->${tid}:${row.action}`);
   }
 
   static ignore(ctx: common.Context, recordId: string): void {
@@ -755,7 +755,7 @@ export class Things {
       t.aliases = keep;
       t.updatedAt = Date.now();
       Things.save(ctx, f);
-      log('thing_rename', `${thingId}:${n}`);
+      log('thing_rename', thingId);
       return;
     }
   }
@@ -890,7 +890,7 @@ export class Things {
         continue;
       }
       if (r.name === row.name) {
-        log('thing_propose_dup_place', row.name);
+        log('thing_propose_dup_place', 1);
         return undefined;
       }
     }
@@ -924,7 +924,7 @@ export class Things {
       }
     }
     Things.save(ctx, f);
-    log('thing_propose', `${id}:${row.name}:${row.action}`);
+    log('thing_propose', `${id}:${row.action}`);
     return row;
   }
 

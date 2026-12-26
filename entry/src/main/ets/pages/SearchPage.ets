@@ -184,7 +184,7 @@ struct SearchPage {
       this.searching = false;
       this.rev++;
       const total: number = RecordSearch.total(out);
-      log('search_run', `${this.query}:${total}:${k === KIND_ALL ? 'all' : k}:r${this.rangeIdx}`);
+      log('search_run', `chars=${this.query.length}:${total}:${k === KIND_ALL ? 'all' : k}:r${this.rangeIdx}`);
       // 原版：有结果、且停住 1.5 秒才记一条，不记半截词。
       if (!more && total > 0) {
         if (this.keepTimer > 0) {

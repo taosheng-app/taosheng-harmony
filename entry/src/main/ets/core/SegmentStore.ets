@@ -492,7 +492,7 @@ export class SegmentStore {
     }
     // 手机自己在放语音助手/音乐时，麦克风听到的是外放，不是屋里的人。
     if (row.spkName !== '' && playbackKind !== '') {
-      log('transcript_external', `${row.id}:playback:${row.spkName}:${row.spkScore}`);
+      log('transcript_external', `${row.id}:playback:${row.spkScore}`);
       row.spkName = '外放';
       row.spkScore = 0;
       row.overlap = true;
@@ -500,7 +500,7 @@ export class SegmentStore {
       SegmentStore.looksAssistant(row.text)) {
       // 外放监测偶尔抓不到（例如助手走通话/私有通道）时，用助手固定应答兜底；
       // 只拦低置信度且句式高度像助手的话，避免误伤正常说话。
-      log('transcript_external', `${row.id}:phrase:${row.spkName}:${row.spkScore}`);
+      log('transcript_external', `${row.id}:phrase:${row.spkScore}`);
       row.spkName = '外放';
       row.spkScore = 0;
       row.overlap = true;

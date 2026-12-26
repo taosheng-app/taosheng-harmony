@@ -466,7 +466,7 @@ export class Providers {
       const code: number = err.code ? err.code : 0;
       const raw: string = err.message ? err.message : `${e}`;
       const low: string = raw.toLowerCase();
-      log('provider_test_error', `${rec.name}:${code}:${ms}:${raw}`);
+      log('provider_test_error', `${rec.name}:${code}:${ms}:chars=${raw.length}`);
       let hint: string = `连不上（${ms}ms）`;
       if (code === 2300006 || code === 2300007 || low.includes('resolve') ||
         low.includes('couldn\'t resolve')) {

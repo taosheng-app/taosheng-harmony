@@ -517,7 +517,7 @@ propose_change 只有四种 operation：item_status（配 status: Done/Accepted/
               const why: string = `${pe}`;
               const msg: string = why.indexOf('参数') >= 0 || why.indexOf('id') >= 0
                 ? INVALID_TOOL_ARGUMENTS : why;
-              log('ask_proposal_bad', `${msg.substring(0, 40)}`);
+              log('ask_proposal_bad', `chars=${msg.length}`);
               const bad: ChatTurn = {
                 role: 'tool', tool_call_id: c.id, content: `{"error":"${msg.replace('Error: ', '')}"}`,
               };
@@ -571,7 +571,7 @@ propose_change 只有四种 operation：item_status（配 status: Done/Accepted/
         const out: AskAnswer = await AskEngine.answer(ctx, question);
         return out;
       }
-      log('ask_tools_error', `${reason.substring(0, 60)}`);
+      log('ask_tools_error', `chars=${reason.length}`);
       throw e as Error;
     }
   }
@@ -611,7 +611,7 @@ propose_change 只有四种 operation：item_status（配 status: Done/Accepted/
     } catch (e) {
       const reason: string = `${e}`;
       Ask.patch(ctx, conv.id, pending.id, '', [], false, reason);
-      log('ask_failed', `${conv.id}:${reason}`);
+      log('ask_failed', `${conv.id}:chars=${reason.length}`);
       return pending;
     }
   }

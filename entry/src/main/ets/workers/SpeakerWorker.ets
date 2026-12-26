@@ -114,7 +114,7 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
         gName.push(as.name);
         gScore.push(Math.round(as.score * 1000) / 1000);
         log('diar_group', `${m.seq}:${layout.groups[g].tag}:${(gms / RATE).toFixed(1)}s:${as.id}:` +
-          `${as.name === '' ? '未知' : as.name}:${as.score.toFixed(3)}`);
+          `named=${as.name === '' ? 0 : 1}:${as.score.toFixed(3)}`);
       }
       if (n > 1 && layout.tags.length === n) {
         for (let i = 0; i < n; i++) {

@@ -159,7 +159,7 @@ export class SpeakerProfile {
         return pb - pa;
       });
       for (let i = 1; i < list.length; i++) {
-        log('spk_profile_resolve', `${day}:${list[i].id}:drop:${list[i].name}`);
+        log('spk_profile_resolve', `${day}:${list[i].id}:drop`);
         list[i].name = '';
         list[i].score = 0;
         dropped.push(list[i].id);
@@ -186,7 +186,7 @@ export class SpeakerProfile {
         aliases.set(r.id, keep.id);
         removed.push(r.id);
         log('spk_profile_merge',
-          `${day}:${r.id}->${keep.id}:${keep.name}:${r.score.toFixed(3)}`);
+          `${day}:${r.id}->${keep.id}:${r.score.toFixed(3)}`);
       } else {
         r.name = '';
         r.score = 0;
@@ -386,7 +386,7 @@ export class SpeakerProfile {
     out.score = row.score;
     log('spk_profile',
       `${day}:${row.id}:n${row.n}:${(row.ms / 1000).toFixed(1)}s:` +
-      `${row.name === '' ? '未知' : row.name}:${row.score.toFixed(3)}:sim${bestSim.toFixed(3)}:${out.fresh ? 1 : 0}`);
+      `named=${row.name === '' ? 0 : 1}:${row.score.toFixed(3)}:sim${bestSim.toFixed(3)}:${out.fresh ? 1 : 0}`);
     return out;
   }
 
@@ -450,7 +450,7 @@ export class SpeakerProfile {
       const margin: number = r.score - r.secondScore;
       // 每次都留诊断：判人要么命中要么说明为什么没命中，不能静默。
       log('spk_try',
-        `${row.day}:${row.id}:n${row.n}:${r.name === '' ? '-' : r.name}:` +
+        `${row.day}:${row.id}:n${row.n}:named=${r.name === '' ? 0 : 1}:` +
         `${r.score.toFixed(3)}:m${margin.toFixed(3)}:t${SpeakerProfile.tight(row).toFixed(3)}`);
       // 只有强证据能命名。弱证据（绝对分低、只靠相对领先）在 12-13 把一个混了电视声的档案
       // 认成了老婆，代价是整个下午的记忆被污染——错认比不认伤人，这条路直接删掉。
@@ -463,7 +463,7 @@ export class SpeakerProfile {
         row.peak = r.score > (row.peak === undefined ? 0 : row.peak) ? r.score : row.peak;
         if (isNew) {
           log('spk_profile_name',
-            `${row.day}:${row.id}:${row.name}:${r.score.toFixed(3)}:m${margin.toFixed(3)}:n${row.n}`);
+            `${row.day}:${row.id}:${r.score.toFixed(3)}:m${margin.toFixed(3)}:n${row.n}`);
         }
         if (sideEffects) {
           SpeakerProfile.exclude(row);
@@ -525,11 +525,11 @@ export class SpeakerProfile {
     }
     const tight: number = row.simSum === undefined ? 1 : row.simSum / row.n;
     if (tight < SpeakerProfile.PURE_SIM) {
-      log('spk_profile_seed_impure', `${row.day}:${row.id}:${row.name}:${tight.toFixed(3)}`);
+      log('spk_profile_seed_impure', `${row.day}:${row.id}:${tight.toFixed(3)}`);
       return;
     }
     row.seeded = true;
-    log('spk_profile_seed_skip', `${row.day}:${row.id}:${row.name}:auto_not_trusted`);
+    log('spk_profile_seed_skip', `${row.day}:${row.id}:auto_not_trusted`);
   }
 
   static save(ctx: common.Context): void {

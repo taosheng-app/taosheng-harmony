@@ -249,7 +249,7 @@ struct VoiceprintPage {
       ? `已录入 ${name}（${(total / 16000).toFixed(1)}s 样本）`
       : '录入失败：有效人声太短，换安静环境再试一次';
     this.refresh();
-    log('vp_enroll_result', `${name}:${ok ? 1 : 0}:${total}`);
+    log('vp_enroll_result', `${ok ? 1 : 0}:${total}`);
   }
 
   private saveNewPerson(): void {

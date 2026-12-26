@@ -4976,7 +4976,7 @@ export struct RecordView {
     } else {
       job.attempts += 1;
       Runtime.asrLastErr = res.err.length > 60 ? res.err.substring(0, 60) : res.err;
-      log('asr_upload_fail', `${job.id}:${job.attempts}:${res.err}`);
+      log('asr_upload_fail', `${job.id}:${job.attempts}:chars=${res.err.length}`);
       if (this.isNetError(res.err)) {
         // 没网（飞行模式/断网/DNS 失败）不是“这段坏了”：音频已经落盘，段留在队列首位
         // 退避重试，等网络回来按顺序补转。以前这种错误累计 5 次就写进 asr_failed 丢弃，
@@ -5099,8 +5099,8 @@ export struct RecordView {
         overlap: overlap,
         peakDb: job.peakDb !== undefined ? job.peakDb : 0,
       };
-      log('diar_row', `${row.id}:${row.spkTag}:${row.spkName === '' ? '未知' : row.spkName}:` +
-        `${row.spkScore}:${row.overlap === true ? 1 : 0}:${row.text.substring(0, 16)}`);
+      log('diar_row', `${row.id}:${row.spkTag}:named=${row.spkName === '' ? 0 : 1}:` +
+        `${row.spkScore}:${row.overlap === true ? 1 : 0}:chars=${row.text.length}`);
       rows.push(row);
     }
     // 卡 228：同人相邻短句出口兜底并回（对齐原版 ShortLines），再落盘。
@@ -5179,7 +5179,7 @@ export struct RecordView {
       const idr: VpBest = Voiceprint.identifyRanges(pcm, ranges);
       nameBySpk.set(sid, idr.name);
       scoreBySpk.set(sid, Math.round(idr.score * 1000) / 1000);
-      log('diar_turn_group', `${job.id}:S${sid}:${(v / SAMPLE_RATE_HZ).toFixed(1)}s:${idr.name === '' ? '未知' : idr.name}:${idr.score.toFixed(3)}`);
+      log('diar_turn_group', `${job.id}:S${sid}:${(v / SAMPLE_RATE_HZ).toFixed(1)}s:named=${idr.name === '' ? 0 : 1}:${idr.score.toFixed(3)}`);
     });
     const parts: string[] = [];
     const segs: AsrSegment[] = [];
@@ -5199,7 +5199,7 @@ export struct RecordView {
           txt = r.text;
           rowModel = AsrRouter.modelLabel(r);
         } else {
-          log('diar_turn_asr_fail', `${job.id}:${i}:${r.err}`);
+          log('diar_turn_asr_fail', `${job.id}:${i}:chars=${r.err.length}`);
         }
       } catch (e) {
         log('diar_turn_asr_err', `${job.id}:${i}:${(e as BusinessError).message}`);
@@ -5252,7 +5252,7 @@ export struct RecordView {
       if (this.textLen(joined[i].text) === 0) {
         continue;
       }
-      log('diar_turn_row', `${joined[i].id}:${joined[i].spkTag}:${joined[i].spkName === '' ? '未知' : joined[i].spkName}:${joined[i].spkScore}:chars=${joined[i].text.length}`);
+      log('diar_turn_row', `${joined[i].id}:${joined[i].spkTag}:named=${joined[i].spkName === '' ? 0 : 1}:${joined[i].spkScore}:chars=${joined[i].text.length}`);
       if (persist) {
         SegmentStore.appendTranscript(ctx, joined[i]);
       }
