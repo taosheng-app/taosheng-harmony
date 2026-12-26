@@ -10,7 +10,7 @@ import { common, Permissions } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { promptAction } from '@kit.ArkUI';
 import { MessageEvents, worker } from '@kit.ArkTS';
-import { allAllowed, requestPermissions } from './Permission';
+import { allAllowed, requestPermissions } from '../platform/Permission';
 import { Recorder, PcmSink } from '../core/Recorder';
 import { Voiceprint, PersonView, PersonOpResult } from '../core/Voiceprint';
 import { Diarize } from '../core/Diarize';

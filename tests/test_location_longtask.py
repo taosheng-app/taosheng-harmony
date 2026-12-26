@@ -24,31 +24,32 @@ def read(root, rel):
 
 def check_sources(label, root):
     record = read(root, "ets/pages/Record.ets")
+    task = read(root, "ets/capture/CaptureRuntime.ets")
     loc = read(root, "ets/core/LocationStore.ets")
     view = read(root, "ets/pages/LocationFootprintView.ets")
     module = read(root, "module.json5")
 
     # 1. 初始化阶段按位置设置+权限计算期望模式，带 location 长时任务失败时退回纯录音
-    assert "private desiredLongTaskModes(): string[]" in record, "缺 desiredLongTaskModes"
-    assert "AppFlags.locationOn && LocationStore.hasPermission()" in record
-    assert "return wantLoc ? ['audioRecording', 'location'] : ['audioRecording'];" in record
-    assert "private async startLongTask(): Promise<void>" in record
-    assert "backgroundTaskManager.startBackgroundRunning(ctx, modes, agent);" in record
-    assert "backgroundTaskManager.startBackgroundRunning(ctx, ['audioRecording'], agent);" in record
-    assert "this.longTaskModes = applied.join(',')" in record
-    assert "private resetLongTaskState(): void" in record
+    assert "private desiredLongTaskModes(): string[]" in task, "缺 desiredLongTaskModes"
+    assert "AppFlags.locationOn && LocationStore.hasPermission()" in task
+    assert "return wantLoc ? ['audioRecording', 'location'] : ['audioRecording'];" in task
+    assert "private async startLongTask(): Promise<void>" in task
+    assert "backgroundTaskManager.startBackgroundRunning(ctx, modes, agent);" in task
+    assert "backgroundTaskManager.startBackgroundRunning(ctx, ['audioRecording'], agent);" in task
+    assert "this.longTaskModes = applied.join(',')" in task
+    assert "resetLongTaskState(): void" in task
 
     # 2. 已在跑的长时任务可以热更新；失败停旧重建；有并发保护
-    assert "private longTaskBusy: boolean = false;" in record
-    assert "backgroundTaskManager.updateBackgroundRunning(ctx, want);" in record
-    assert "log('bg_update', 'ok');" in record
-    assert "log('bg_update_error'" in record
-    assert "backgroundTaskManager.stopBackgroundRunning(ctx);" in record
-    assert "log('bg_mode_rebuild', wantKey);" in record
-    assert "await this.startLongTask();" in record
+    assert "private longTaskBusy: boolean = false;" in task
+    assert "backgroundTaskManager.updateBackgroundRunning(ctx, want);" in task
+    assert "log('bg_update', 'ok');" in task
+    assert "log('bg_update_error'" in task
+    assert "backgroundTaskManager.stopBackgroundRunning(ctx);" in task
+    assert "log('bg_mode_rebuild', wantKey);" in task
+    assert "await this.startLongTask();" in task
     # update/rebuild 都在空闲保护内
-    sync_pos = record.index("private async syncLongTaskModes(): Promise<void>")
-    sync_body = record[sync_pos:record.index("private onLocationSeq(): void", sync_pos)]
+    sync_pos = task.index("async syncLongTaskModes(): Promise<void>")
+    sync_body = task[sync_pos:task.index("async stopLongTask(): Promise<void>", sync_pos)]
     assert "if (!this.longTaskOn || this.longTaskBusy)" in sync_body
     assert "if (wantKey === this.longTaskModes)" in sync_body
     assert "this.longTaskBusy = true;" in sync_body
@@ -57,10 +58,11 @@ def check_sources(label, root):
     # 3. AppStorage 通知 + Watch；看门狗兜底比较
     assert "@StorageProp('locationSeq') @Watch('onLocationSeq') locationSeq: number = 0;" in record
     assert "private onLocationSeq(): void" in record
-    assert "this.syncLongTaskModes().catch" in record
-    assert "else if (this.longTaskModes !== this.desiredLongTaskModes().join(','))" in record
-    assert "log('watchdog_bg_mode_sync'" in record
-    assert "this.resetLongTaskState();" in record
+    assert "this.capture.syncLongTaskModes().catch" in record
+    assert "this.capture.checkLongTask();" in record
+    assert "else if (this.longTaskModes !== this.desiredLongTaskModes().join(','))" in task
+    assert "log('watchdog_bg_mode_sync'" in task
+    assert "this.capture.resetLongTaskState();" in record
 
     # 4. 位置侧发通知：核心通知函数 + 开关/重试/启动/停止 全覆盖
     assert "static notifyChanged(): void" in loc
@@ -78,15 +80,15 @@ def check_sources(label, root):
     assert '"audioRecording"' in module and '"location"' in module
 
     # 6. 旧的“longTaskOn 就直接 return 且无模式跟踪”逻辑已不存在
-    req_pos = record.index("private async requestLongTask(): Promise<void>")
-    req_body = record[req_pos:record.index("private async syncLongTaskModes", req_pos)]
+    req_pos = task.index("async requestLongTask(): Promise<void>")
+    req_body = task[req_pos:task.index("async syncLongTaskModes", req_pos)]
     assert "if (this.longTaskOn || this.longTaskBusy)" in req_body
     assert "await this.startLongTask();" in req_body
     print(f"PASS {label}: 源码约束全部满足")
 
 
 class Sim:
-    """按 Record 修复后的算法模拟长时任务模式状态机。"""
+    """按 CaptureRuntime 的算法模拟长时任务模式状态机。"""
 
     def __init__(self, loc_on=False, perm=False, update_ok=True):
         self.loc_on = loc_on

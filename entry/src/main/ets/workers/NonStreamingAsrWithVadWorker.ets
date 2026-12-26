@@ -23,7 +23,7 @@ import {
 import { Context } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog, hidebug } from '@kit.PerformanceAnalysisKit';
-import { getOfflineModelConfig } from '../pages/NonStreamingAsrModels';
+import { getOfflineModelConfig } from '../core/NonStreamingAsrModels';
 // B8-COMPILE-PROBE（临时，仅用于取证环境音接口缺失，验证后立即删除）
 import {
   createAudioTagging,

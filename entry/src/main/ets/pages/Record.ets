@@ -6,11 +6,10 @@ import worker, { MessageEvents } from '@ohos.worker';
 import { router, promptAction, window } from '@kit.ArkUI';
 import { BusinessError, batteryInfo, power, pasteboard } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { Permissions, common, wantAgent, WantAgent } from '@kit.AbilityKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
+import { common } from '@kit.AbilityKit';
+import { CaptureActivity, CaptureRuntime } from '../capture/CaptureRuntime';
 import { sensor } from '@kit.SensorServiceKit';
-import { allAllowed, requestPermissions } from './Permission';
+import { log } from '../capture/CaptureLog';
 import { Recorder, PcmSink, SAMPLE_RATE_HZ } from '../core/Recorder';
 import { SessionStore } from '../core/SessionStore';
 import { SegmentStore, PendingJob, SegFile, TranscriptRow } from '../core/SegmentStore';
@@ -71,7 +70,7 @@ import { SleepAsr } from '../core/SleepAsr';
 import { CaptureMark } from '../core/CaptureMark';
 import { CrashLog, CrashEntry } from '../core/CrashLog';
 import { Diagnostics } from '../core/Diagnostics';
-import { LocationStore, LocationTracker } from '../core/LocationStore';
+import { LocationTracker } from '../core/LocationStore';
 import { PlaybackStore } from '../core/PlaybackStore';
 import { EnvSound, EnvHourSound, EnvSpan } from '../core/EnvSound';
 import { Situation } from '../core/Situation';
@@ -90,9 +89,6 @@ import { Marks, MarkRec, MARK_SRC_RECORDING } from '../core/Marks';
 import { DEFAULT_TIER, TIER_SENSE_VOICE, TIER_SMALL_ZH, tierMeta } from '../core/ModelTier';
 import { AppColors, AppMetrics, EmptyState, StatusPill } from '../common/AppUi';
 import { ThemeManager } from '../common/AppTheme';
-
-const DOMAIN: number = 0x0001;
-const TAG: string = 'TAOSHENG';
 
 /** 自动睡眠：时间窗默认按原版 SleepWindows 学习最近两周作息（记满 7 晚前 20:00–次日 12:00，
  *  可在设置里切到“自己设”）。
@@ -183,10 +179,6 @@ function dayDiff(last: string, today: string): number {
   const a: number = new Date(`${last}T00:00:00`).getTime();
   const b: number = new Date(`${today}T00:00:00`).getTime();
   return Math.round((b - a) / 86400000);
-}
-
-function log(k: string, v: string | number): void {
-  hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
 }
 
 interface InitMsg {
@@ -884,10 +876,13 @@ export struct RecordView {
   private spkSeq: number = 0;
   private spkWait: Map<number, (r: SpeakerResult) => void> = new Map<number, (r: SpeakerResult) => void>();
   private recorder: Recorder = new Recorder();
-  private keeperRecorder: Recorder = new Recorder();
-  private keeperOn: boolean = false;
-  /** 常驻采集启动的单飞锁：两条启动路径（aboutToAppear 定时器 / 开始录音）必须共用一次 init+start。 */
-  private keeperStarting: Promise<void> | undefined = undefined;
+  private capture: CaptureRuntime = new CaptureRuntime(
+    (): common.UIAbilityContext => getContext() as common.UIAbilityContext,
+    (): CaptureActivity => {
+      return { recording: this.recording, sleeping: this.sleeping, autoSleepOn: this.autoSleepOn };
+    },
+    (key: string, value: string | number): void => this.autoLog(key, value)
+  );
   private sleepTracker: SleepTracker = new SleepTracker();
   private remTimer: number = -1;
   /** 到点引擎的强提醒横幅：非空就说明有一条"该做了"正等着处理。 */
@@ -999,10 +994,6 @@ export struct RecordView {
   private stoppedSeen: boolean = false;
   private store: SessionStore = new SessionStore();
   private startMs: number = 0;
-  private longTaskOn: boolean = false;
-  /** 当前长时任务实际携带的模式（逗号分隔），与 desiredLongTaskModes() 比较后做热更新。 */
-  private longTaskModes: string = '';
-  private longTaskBusy: boolean = false;
   private pendingSelftest: boolean = false;
   private pendingAutoStart: boolean = false;
   private rmsAcc: number = 0;
@@ -1273,7 +1264,7 @@ export struct RecordView {
       this.checkCrashNotice();
     }, 900);
     setTimeout(() => {
-      this.startKeeper();
+      this.capture.startKeeper();
     }, 1500);
     // P9 自检：--ps crashprobe 1 时故意抛一次未捕获异常，验证崩溃落盘→首页提示条→诊断包 整条链路。
     // 只在显式带参数启动时触发，正常用户路径永远走不到。
@@ -1365,7 +1356,7 @@ export struct RecordView {
       return;
     }
     // 常驻采集时麦克风会话已经在跑，熄屏后不会再初始化；这里只触发一次“是否该自动进入”。
-    log('sleep_auto_hide', `${power.isActive() ? 1 : 0}:${this.sleeping ? 1 : 0}:${this.recording ? 1 : 0}:${this.keeperOn ? 1 : 0}`);
+    log('sleep_auto_hide', `${power.isActive() ? 1 : 0}:${this.sleeping ? 1 : 0}:${this.recording ? 1 : 0}:${this.capture.keeperActive ? 1 : 0}`);
     if (!this.autoSleepOn || this.sleeping || this.recording) {
       return;
     }
@@ -4280,11 +4271,11 @@ export struct RecordView {
     this.autoState = on ? `自动睡眠已开启；${this.nightWindowLabel} 熄屏静置后自动开始` : '';
     log('sleep_auto_toggle', on ? 1 : 0);
     if (on) {
-      this.startKeeper();
+      this.capture.startKeeper();
     } else {
-      this.stopKeeper();
+      this.capture.stopKeeper();
       if (!this.recording && !this.sleeping) {
-        this.stopLongTask();
+        this.capture.stopLongTask();
       }
     }
   }
@@ -4563,10 +4554,10 @@ export struct RecordView {
       clearInterval(this.digestTimer);
       this.digestTimer = -1;
     }
-    if (!this.sleeping && !this.recording && this.longTaskOn && !this.keeperOn) {
-      this.stopLongTask();
+    if (!this.sleeping && !this.recording && this.capture.backgroundActive && !this.capture.keeperActive) {
+      this.capture.stopLongTask();
     }
-    if (!this.sleeping && !this.recording && !this.keeperOn) {
+    if (!this.sleeping && !this.recording && !this.capture.keeperActive) {
       LocationTracker.stop();
     }
     PlaybackStore.stop();
@@ -4925,8 +4916,8 @@ export struct RecordView {
   /** 内存泄漏回归：--ps sleeptest <秒>。跑一段夜间监测后丢弃测试场并恢复常驻录音。 */
   private async runSleepLeakTest(sec: number): Promise<void> {
     try {
-      log('selftest_sleepleak_begin', `${sec}:${this.recording ? 1 : 0}:${this.keeperOn ? 1 : 0}`);
-      if (this.recording && !(this.keeperOn && this.keeperRecorder.isRunning())) {
+      log('selftest_sleepleak_begin', `${sec}:${this.recording ? 1 : 0}:${this.capture.keeperActive ? 1 : 0}`);
+      if (this.recording && !(this.capture.keeperActive && this.capture.keeperRunning())) {
         await this.stopRecording();
       }
       const ok: boolean = await this.startSleep(false);
@@ -4945,7 +4936,7 @@ export struct RecordView {
           if (!this.recording) {
             await this.startRecording();
           }
-          log('selftest_sleepleak_restore', `${this.recording ? 1 : 0}:${this.keeperOn ? 1 : 0}`);
+          log('selftest_sleepleak_restore', `${this.recording ? 1 : 0}:${this.capture.keeperActive ? 1 : 0}`);
         } catch (e) {
           log('selftest_sleepleak_restore_error', `${e}`);
         }
@@ -4957,19 +4948,19 @@ export struct RecordView {
 
   private async selfTestSleepSwitch(): Promise<void> {
     try {
-      log('selftest_switch_begin', `${this.recording ? 1 : 0}:${this.keeperOn ? 1 : 0}:` +
-        `${this.recordingShared ? 1 : 0}:${this.keeperRecorder.isRunning() ? 1 : 0}`);
+      log('selftest_switch_begin', `${this.recording ? 1 : 0}:${this.capture.keeperActive ? 1 : 0}:` +
+        `${this.recordingShared ? 1 : 0}:${this.capture.keeperRunning() ? 1 : 0}`);
       const ok: boolean = await this.enterSleepFromRecording('selftest');
       const cur: SleepSession | undefined = this.sleepTracker.current();
       log('selftest_switch_result', `${ok ? 1 : 0}:${this.sleeping ? 1 : 0}:` +
-        `${this.keeperRecorder.sinkCount()}:${cur !== undefined ? cur.id : ''}:` +
+        `${this.capture.sinkCount()}:${cur !== undefined ? cur.id : ''}:` +
         `rec=${this.recording ? 1 : 0}:state=${fileIo.accessSync(this.statePath) ? 1 : 0}`);
       this.autoLog('selftest_switch', `${ok ? 1 : 0}:${this.sleeping ? 1 : 0}:` +
-        `${this.keeperRecorder.sinkCount()}`);
+        `${this.capture.sinkCount()}`);
       if (ok) {
         // 立即收尾，别把测试睡眠当真睡眠留到第二天。
         await this.stopSleep(false, '自检结束');
-        log('selftest_switch_stopped', `${this.recording ? 1 : 0}:${this.keeperRecorder.isRunning() ? 1 : 0}`);
+        log('selftest_switch_stopped', `${this.recording ? 1 : 0}:${this.capture.keeperRunning() ? 1 : 0}`);
       }
     } catch (e) {
       log('selftest_switch_error', `${e}`);
@@ -6033,247 +6024,13 @@ export struct RecordView {
     log('backup_result', `${r.ok ? 1 : 0}:${r.bytes}:${r.code}`);
   }
 
-  private async ensureMic(): Promise<boolean> {
-    const permissions: Permissions[] = ['ohos.permission.MICROPHONE'];
-    let ok: boolean = await allAllowed(permissions);
-    if (!ok) {
-      ok = await requestPermissions(permissions);
-    }
-    log('mic_perm', ok ? 'granted' : 'denied');
-    return ok;
-  }
-
-  /** 长时任务应带模式：只有“记录全天位置”已开且已有定位权限时才附带 location。 */
-  private desiredLongTaskModes(): string[] {
-    const wantLoc: boolean = AppFlags.locationOn && LocationStore.hasPermission();
-    return wantLoc ? ['audioRecording', 'location'] : ['audioRecording'];
-  }
-
-  private resetLongTaskState(): void {
-    this.longTaskOn = false;
-    this.longTaskModes = '';
-  }
-
-  private async startLongTask(): Promise<void> {
-    try {
-      const ctx = getContext() as common.UIAbilityContext;
-      const info: wantAgent.WantAgentInfo = {
-        wants: [{ bundleName: ctx.abilityInfo.bundleName, abilityName: ctx.abilityInfo.name }],
-        actionType: wantAgent.OperationType.START_ABILITY,
-        requestCode: 1007,
-        actionFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG],
-      };
-      const agent: WantAgent = await wantAgent.getWantAgent(info);
-      const modes: string[] = this.desiredLongTaskModes();
-      let applied: string[] = modes;
-      let started: boolean = false;
-      try {
-        await backgroundTaskManager.startBackgroundRunning(ctx, modes, agent);
-        started = true;
-        log('bg_modes', modes.join(','));
-      } catch (e) {
-        const err = e as BusinessError;
-        log('bg_start_error', `${err.code}:${err.message}`);
-        // 位置长时任务失败时退回纯录音保活，不能因为定位拖掉录音。
-        if (modes.length > 1) {
-          try {
-            await backgroundTaskManager.startBackgroundRunning(ctx, ['audioRecording'], agent);
-            applied = ['audioRecording'];
-            started = true;
-            log('bg_modes', 'audioRecording');
-          } catch (e2) {
-            const err2 = e2 as BusinessError;
-            log('bg_start_error', `${err2.code}:${err2.message}`);
-          }
-        }
-      }
-      if (started) {
-        this.longTaskOn = true;
-        this.longTaskModes = applied.join(',');
-        log('bg_start', 'ok');
-      } else {
-        this.resetLongTaskState();
-      }
-    } catch (e) {
-      const err = e as BusinessError;
-      log('bg_start_error', `${err.code}:${err.message}`);
-      this.resetLongTaskState();
-    }
-  }
-
-  private async requestLongTask(): Promise<void> {
-    if (this.longTaskOn || this.longTaskBusy) {
-      return;
-    }
-    this.longTaskBusy = true;
-    try {
-      await this.startLongTask();
-    } finally {
-      this.longTaskBusy = false;
-    }
-  }
-
-  /**
-   * 已在运行的长时任务按最新位置设置热更新模式：
-   * updateBackgroundRunning 原地更新（不打断录音）；系统不支持/失败时再停掉重建，
-   * 重建仍失败则看门狗下一轮继续重试。这样“先开录音、后开全天位置”也能在锁屏后继续拿到定位。
-   */
-  private async syncLongTaskModes(): Promise<void> {
-    if (!this.longTaskOn || this.longTaskBusy) {
-      return;
-    }
-    const want: string[] = this.desiredLongTaskModes();
-    const wantKey: string = want.join(',');
-    if (wantKey === this.longTaskModes) {
-      return;
-    }
-    this.longTaskBusy = true;
-    try {
-      const ctx = getContext() as common.UIAbilityContext;
-      try {
-        await backgroundTaskManager.updateBackgroundRunning(ctx, want);
-        this.longTaskModes = wantKey;
-        log('bg_update', 'ok');
-        log('bg_modes', wantKey);
-        return;
-      } catch (e) {
-        const err = e as BusinessError;
-        log('bg_update_error', `${err.code}:${err.message}`);
-      }
-      try {
-        await backgroundTaskManager.stopBackgroundRunning(ctx);
-      } catch (e2) {
-        const err2 = e2 as BusinessError;
-        log('bg_stop_error', `${err2.code}:${err2.message}`);
-      }
-      this.resetLongTaskState();
-      log('bg_mode_rebuild', wantKey);
-      await this.startLongTask();
-    } finally {
-      this.longTaskBusy = false;
-    }
-  }
-
   private onLocationSeq(): void {
-    this.syncLongTaskModes().catch((e: Error) => {
+    this.capture.syncLongTaskModes().catch((e: Error) => {
       log('bg_sync_error', e.message);
     });
     // 位置开关/家/地名变化后，首页事件卡的 📍 位置行跟着刷新。
     if (this.active) {
       this.refreshToday();
-    }
-  }
-
-  private async stopLongTask(): Promise<void> {
-    if (!this.longTaskOn) {
-      return;
-    }
-    try {
-      const ctx = getContext() as common.UIAbilityContext;
-      await backgroundTaskManager.stopBackgroundRunning(ctx);
-      log('bg_stop', 'ok');
-    } catch (e) {
-      const err = e as BusinessError;
-      log('bg_stop_error', `${err.code}:${err.message}`);
-    }
-    this.resetLongTaskState();
-  }
-
-  /**
-   * 常驻采集：一次授权后保持一路 16k PCM 的 AudioCapturer 会话，
-   * 夜间只把 sink 切给 SleepTracker，不再在锁屏后新建麦克风。
-   */
-  /**
-   * 常驻采集是麦克风的唯一 owner：普通录音和夜间监测都是挂在它上面的消费者。
-   * 单飞（in-flight Promise）+ 以 capturer 真实状态为准，避免两条启动路径并发
-   * init/start 同一个 capturer 触发 6800301 illegal state，也不能因为一半失败
-   * 就把已经在跑的采集标记成未运行。
-   */
-  private async startKeeper(): Promise<void> {
-    if (Quiet.active(Date.now()) !== null) {
-      // 停录时段内常驻采集也不该起来：否则“不录音”只停了一半，麦克风仍在占着。
-      log('quiet_keeper_skip', 1);
-      return;
-    }
-    if (this.sleeping || !this.autoSleepOn) {
-      return;
-    }
-    if (this.keeperRecorder.isRunning()) {
-      if (!this.keeperOn) {
-        this.keeperOn = true;
-        log('sleep_keeper_recover', 1);
-        this.autoLog('keeper_recover', 1);
-      }
-      return;
-    }
-    const inflight: Promise<void> | undefined = this.keeperStarting;
-    if (inflight !== undefined) {
-      await inflight;
-      return;
-    }
-    this.keeperStarting = this.openKeeper();
-    try {
-      await this.keeperStarting;
-    } finally {
-      this.keeperStarting = undefined;
-    }
-  }
-
-  private async openKeeper(): Promise<void> {
-    const ctx = getContext() as common.UIAbilityContext;
-    const granted: boolean = await this.ensureMic();
-    if (!granted) {
-      log('sleep_keeper_denied', 1);
-      return;
-    }
-    await this.requestLongTask();
-    try {
-      if (!this.keeperRecorder.isRunning()) {
-        await this.keeperRecorder.init();
-        await this.keeperRecorder.start();
-      }
-      this.keeperOn = true;
-      CaptureMark.markActive(ctx, 'keeper');
-      log('sleep_keeper_start', 1);
-      this.autoLog('keeper_start', 1);
-      LocationTracker.start(ctx).catch((e: Error) => {
-        log('location_keeper_start_error', e.message);
-      });
-    } catch (e) {
-      if (this.keeperRecorder.isRunning()) {
-        // 另一条路径已经把它拉起来了：以现实为准，不当失败处理。
-        this.keeperOn = true;
-        log('sleep_keeper_recover', `${e}`);
-        this.autoLog('keeper_recover', `${e}`);
-        return;
-      }
-      log('sleep_keeper_error', `${e}`);
-      this.autoLog('keeper_error', `${e}`);
-      this.keeperOn = false;
-      await this.stopLongTask();
-    }
-  }
-
-  private async stopKeeper(): Promise<void> {
-    if (!this.keeperOn) {
-      return;
-    }
-    // 普通录音或睡眠检测还在用这一路采集时不能拔掉，否则它们会一起断。
-    if (this.recording || this.sleeping) {
-      log('sleep_keeper_busy', `${this.recording ? 1 : 0}:${this.sleeping ? 1 : 0}`);
-      return;
-    }
-    this.keeperOn = false;
-    try {
-      await this.keeperRecorder.release();
-    } catch (e) {
-      log('sleep_keeper_stop_error', `${e}`);
-    }
-    log('sleep_keeper_stop', 1);
-    this.autoLog('keeper_stop', 1);
-    if (!this.recording && !this.sleeping) {
-      LocationTracker.stop();
-      CaptureMark.markClean(getContext() as common.UIAbilityContext);
     }
   }
 
@@ -6375,7 +6132,7 @@ export struct RecordView {
       this.status = '模型未就绪，请稍后';
       return;
     }
-    const granted: boolean = await this.ensureMic();
+    const granted: boolean = await this.capture.ensureMic();
     if (!granted) {
       this.status = '麦克风权限被拒绝';
       return;
@@ -6386,7 +6143,7 @@ export struct RecordView {
       // 顺序固定为“先起唯一 owner（常驻采集），再让录音挂上去”，避免两条启动路径
       // 各自 new Recorder 抢同一支麦克风，抢输的一路报 illegal state 后整夜不可切换。
       if (this.autoSleepOn) {
-        await this.startKeeper();
+        await this.capture.startKeeper();
       }
       this.stoppedSeen = false;
       this.segments = [];
@@ -6411,12 +6168,11 @@ export struct RecordView {
         }
       }
       this.store.open(ctx, this.tier, Runtime.numThreads);
-      const sharedRecorder: boolean = this.keeperRecorder.isRunning();
-      if (sharedRecorder) {
-        this.recorder = this.keeperRecorder;
+      const sharedRecorder: Recorder | undefined = this.capture.sharedRecorder();
+      if (sharedRecorder !== undefined) {
+        this.recorder = sharedRecorder;
         this.recordingShared = true;
       } else {
-        this.keeperOn = false;
         this.recorder = new Recorder();
         this.recordingShared = false;
         await this.recorder.init();
@@ -6435,7 +6191,7 @@ export struct RecordView {
       } else {
         await this.recorder.start(sink);
       }
-      await this.requestLongTask();
+      await this.capture.requestLongTask();
       this.startMs = Date.now();
       this.lastPcmAt = this.startMs;
       this.lastVoiceAt = this.startMs;
@@ -6712,14 +6468,14 @@ export struct RecordView {
     // 常驻采集已持有 AudioCapturer 会话时，熄屏后直接挂夜间分析即可；
     // 没有常驻会话才需要亮屏准备（旧路径，仅作为保底）。
     if (screenOn) {
-      if (this.keeperOn) {
+      if (this.capture.keeperActive) {
         this.autoState = '自动睡眠待机：熄屏后自动进入';
         return;
       }
       if (!allowLight) {
         return;
       }
-    } else if (!this.keeperOn) {
+    } else if (!this.capture.keeperActive) {
       this.autoState = '自动睡眠待机：请点亮屏幕完成准备';
       return;
     }
@@ -6731,13 +6487,13 @@ export struct RecordView {
     const charging: boolean = this.isCharging();
     const blocked: string = this.sleepGate(Date.now(), charging);
     if (blocked !== '') {
-      this.autoGateLog(blocked, `${blocked}:screen=${screenOn ? 1 : 0}:keeper=${this.keeperOn ? 1 : 0}:` +
+      this.autoGateLog(blocked, `${blocked}:screen=${screenOn ? 1 : 0}:keeper=${this.capture.keeperActive ? 1 : 0}:` +
         `charging=${charging ? 1 : 0}`);
       return;
     }
     this.autoGateLog('', '');
     this.autoStarting = true;
-    this.autoLog('start_try', `screen=${screenOn ? 1 : 0}:keeper=${this.keeperOn ? 1 : 0}:` +
+    this.autoLog('start_try', `screen=${screenOn ? 1 : 0}:keeper=${this.capture.keeperActive ? 1 : 0}:` +
       `charging=${charging ? 1 : 0}`);
     const ok: boolean = await this.startSleep(true);
     if (ok) {
@@ -6759,7 +6515,7 @@ export struct RecordView {
         this.autoState = `自动睡眠暂定：${this.autoClock()} 已自动开始`;
         this.sleepStatus = '自动睡眠已开始：识别鼾声 / 咳嗽 / 梦话';
       }
-      log('sleep_auto_arm', `${this.isCharging() ? 'charging' : 'battery'}:${screenOn ? 1 : 0}:${this.keeperOn ? 1 : 0}:${this.sleepTracker.current()?.id ?? ''}`);
+      log('sleep_auto_arm', `${this.isCharging() ? 'charging' : 'battery'}:${screenOn ? 1 : 0}:${this.capture.keeperActive ? 1 : 0}:${this.sleepTracker.current()?.id ?? ''}`);
     } else {
       this.autoStarting = false;
       this.autoState = '自动睡眠准备失败';
@@ -6995,13 +6751,13 @@ export struct RecordView {
       if (this.recording) {
         await this.stopRecording();
       }
-      if (this.keeperOn) {
-        await this.stopKeeper();
+      if (this.capture.keeperActive) {
+        await this.capture.stopKeeper();
       }
       // stopSleep / stopRecording 收尾时会把常驻采集重新拉起来（它们各自有 1 秒后的
       // startKeeper），所以停完必须再看一眼：只停一次 = 停录了却还在占麦克风。
-      if (this.keeperOn) {
-        await this.stopKeeper();
+      if (this.capture.keeperActive) {
+        await this.capture.stopKeeper();
         log('quiet_keeper_restop', 1);
       }
       this.status = `${this.quietText} · ${Quiet.clock(w.endsAt)} 结束`;
@@ -7037,7 +6793,7 @@ export struct RecordView {
           await this.startRecording();
         } else if (this.autoSleepOn) {
           // 模型还没就绪也要把常驻采集恢复上，别让"到点恢复"停在半路
-          await this.startKeeper();
+          await this.capture.startKeeper();
         }
       }
       return false;
@@ -7080,7 +6836,7 @@ export struct RecordView {
       this.autoLogSeq += 1;
       if (this.autoLogSeq % 6 === 0) {
         this.autoLog('tick', `screen=${screenOn ? 1 : 0}:charging=${charging ? 1 : 0}:minute=${minute}:` +
-          `sleeping=${this.sleeping ? 1 : 0}:keeper=${this.keeperOn ? 1 : 0}:recording=${this.recording ? 1 : 0}:` +
+          `sleeping=${this.sleeping ? 1 : 0}:keeper=${this.capture.keeperActive ? 1 : 0}:recording=${this.recording ? 1 : 0}:` +
           `confirmed=${this.autoConfirmed ? 1 : 0}:suppress=${this.autoSuppressUntil}`);
       }
       if (screenOn) {
@@ -7365,12 +7121,12 @@ export struct RecordView {
         this.autoState = '';
         return;
       }
-      if (screenOn || this.keeperOn) {
-        this.autoState = this.keeperOn ? '自动睡眠待机：常驻麦克风已就绪，熄屏后自动进入…' : '自动睡眠待机：正在准备…';
+      if (screenOn || this.capture.keeperActive) {
+        this.autoState = this.capture.keeperActive ? '自动睡眠待机：常驻麦克风已就绪，熄屏后自动进入…' : '自动睡眠待机：正在准备…';
         // 亮屏时不尝试进入（判定会直接挡在 screen 这道门），也不打 enter 日志——
         // 那条日志以前每 10 秒刷一次，看着像“又进了一次睡眠”，把真事件淹了。
         if (!screenOn) {
-          log('sleep_auto_enter', `${charging ? 'charging' : 'battery'}:0:${this.keeperOn ? 1 : 0}`);
+          log('sleep_auto_enter', `${charging ? 'charging' : 'battery'}:0:${this.capture.keeperActive ? 1 : 0}`);
           this.tryAutoStart();
         }
         return;
@@ -7495,25 +7251,21 @@ export struct RecordView {
       // 用户手动开始夜间监测：算一次交互，别让「安静计时」把刚点的操作当成已入睡。
       this.autoLastUserAt = Date.now();
     }
-    if (this.keeperOn && !this.keeperRecorder.isRunning()) {
-      this.keeperOn = false;
-    }
-    const shared: Recorder | undefined = (this.keeperOn && this.keeperRecorder.isRunning())
-      ? this.keeperRecorder : undefined;
+    const shared: Recorder | undefined = this.capture.keeperActive ? this.capture.sharedRecorder() : undefined;
     if (this.recording && shared === undefined) {
       this.status = '普通录音未走常驻采集，先停止再开睡眠监测';
       return false;
     }
-    const granted: boolean = await this.ensureMic();
+    const granted: boolean = await this.capture.ensureMic();
     if (!granted) {
       this.status = '麦克风权限被拒绝';
       return false;
     }
     const ctx = getContext() as common.UIAbilityContext;
     SleepStore.root(ctx);
-    this.autoLog('sleep_start', `auto=${auto ? 1 : 0}:keeper=${this.keeperOn ? 1 : 0}:` +
+    this.autoLog('sleep_start', `auto=${auto ? 1 : 0}:keeper=${this.capture.keeperActive ? 1 : 0}:` +
       `screen=${power.isActive() ? 1 : 0}:charging=${this.isCharging() ? 1 : 0}:recording=${this.recording ? 1 : 0}`);
-    await this.requestLongTask();
+    await this.capture.requestLongTask();
     // 没有普通录音时，夜间检测只需要 VAD + 音频分类，先卸掉白天 ASR 省内存；
     // 手动并行（用户在录音中直接点睡眠）时不能卸，否则会破坏那一路的实时转写。
     if (!this.recording) {
@@ -7533,7 +7285,7 @@ export struct RecordView {
     if (!ok) {
       this.sleepStatus = auto ? '自动睡眠启动失败' : '夜间监测启动失败';
       if (shared === undefined) {
-        await this.stopLongTask();
+        await this.capture.stopLongTask();
       } else {
         shared.removeSink(this.sleepTracker);
       }
@@ -7603,7 +7355,7 @@ export struct RecordView {
       await this.stopRecording();
     }
     const ctx = getContext() as common.UIAbilityContext;
-    const sharedKeeper: boolean = this.keeperOn && this.keeperRecorder.isRunning();
+    const sharedKeeper: boolean = this.capture.keeperActive && this.capture.keeperRunning();
     const s: SleepSession | undefined = await this.sleepTracker.stop(ctx,
       wasAuto ? this.morningWakeAt : 0);
     this.autoLog('stop', `discard=${discard ? 1 : 0}:reason=${reason}:id=${s?.id ?? ''}:` +
@@ -7612,7 +7364,7 @@ export struct RecordView {
       // SleepTracker.stop() 已从共享采集上摘掉自己；常驻采集和普通录音继续。
       log('sleep_capture_shared_detach', 1);
     } else if (!this.recording) {
-      await this.stopLongTask();
+      await this.capture.stopLongTask();
     }
     if (discard) {
       if (s !== undefined) {
@@ -7683,13 +7435,13 @@ export struct RecordView {
     // #190：新结束的一夜立即成为作息学习样本（原版 Flow 在 Ready 后重算自动窗口）。
     NightAuto.refresh(ctx);
     this.nightWindowLabel = NightAuto.currentLabel();
-    if (this.autoSleepOn && !this.keeperOn) {
+    if (this.autoSleepOn && !this.capture.keeperActive) {
       setTimeout(() => {
-        this.startKeeper();
+        this.capture.startKeeper();
       }, 1000);
-    } else if (!this.autoSleepOn && this.keeperOn && !this.recording) {
-      await this.stopKeeper();
-      await this.stopLongTask();
+    } else if (!this.autoSleepOn && this.capture.keeperActive && !this.recording) {
+      await this.capture.stopKeeper();
+      await this.capture.stopLongTask();
     }
     if (!this.recording) {
       this.createWorker();
@@ -7743,16 +7495,16 @@ export struct RecordView {
       const msg: CtrlMsg = { msgType: 'stop' };
       this.workerInstance.postMessage(msg);
     }
-    if (!this.keeperOn && !this.sleeping) {
-      await this.stopLongTask();
+    if (!this.capture.keeperActive && !this.sleeping) {
+      await this.capture.stopLongTask();
     }
-    if (this.autoSleepOn && !this.keeperOn) {
+    if (this.autoSleepOn && !this.capture.keeperActive) {
       setTimeout(() => {
-        this.startKeeper();
+        this.capture.startKeeper();
       }, 1000);
-    } else if (!this.autoSleepOn && this.keeperOn && !this.sleeping) {
-      await this.stopKeeper();
-      await this.stopLongTask();
+    } else if (!this.autoSleepOn && this.capture.keeperActive && !this.sleeping) {
+      await this.capture.stopKeeper();
+      await this.capture.stopLongTask();
     }
     const samples: number = stopped.totalSamples();
     if (!this.stoppedSeen) {
@@ -7869,7 +7621,7 @@ export struct RecordView {
       charging: charging,
       mode: this.mode,
       watchdog: this.watchdogCount,
-      bg: this.longTaskOn,
+      bg: this.capture.backgroundActive,
       screen: screenOn,
       pmode: pmode,
     } as HeartbeatRow);
@@ -7877,9 +7629,9 @@ export struct RecordView {
       const path: string = `${ctx.filesDir}/heartbeats.jsonl`;
       AtomicFile.appendLine(path, row);
       log('hb_seq', this.hbSeq);
-      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · 后台任务${this.longTaskOn ? '在' : '缺'} · 看门狗${this.watchdogCount}`;
+      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · 后台任务${this.capture.backgroundActive ? '在' : '缺'} · 看门狗${this.watchdogCount}`;
       log('hb_samples', this.recorder.totalSamples());
-      log('hb_bg', this.longTaskOn ? 1 : 0);
+      log('hb_bg', this.capture.backgroundActive ? 1 : 0);
     } catch (e) {
       const err = e as BusinessError;
       log('hb_error', `${err.code}:${err.message}`);
@@ -7893,20 +7645,11 @@ export struct RecordView {
     const idleMs: number = Date.now() - this.lastPcmAt;
     if (Runtime.bgTaskLost) {
       Runtime.bgTaskLost = false;
-      this.resetLongTaskState();
+      this.capture.resetLongTaskState();
       log('watchdog_bg_lost', 1);
       this.autoLog('watchdog_bg_lost', 1);
     }
-    if (!this.longTaskOn) {
-      log('watchdog_bg_missing', 1);
-      this.requestLongTask();
-    } else if (this.longTaskModes !== this.desiredLongTaskModes().join(',')) {
-      // 兜底：位置开关/系统授权变化没有触发 AppStorage 通知时，也在下一轮看门狗同步模式。
-      log('watchdog_bg_mode_sync', `${this.longTaskModes}->${this.desiredLongTaskModes().join(',')}`);
-      this.syncLongTaskModes().catch((e: Error) => {
-        log('bg_sync_error', e.message);
-      });
-    }
+    this.capture.checkLongTask();
     if (idleMs > 12000) {
       this.watchdogCount += 1;
       log('watchdog_mic_stall_ms', idleMs);

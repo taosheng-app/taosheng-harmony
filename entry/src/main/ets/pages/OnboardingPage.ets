@@ -11,7 +11,7 @@ import { notificationManager } from '@kit.NotificationKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppColors, AppMetrics } from '../common/AppUi';
 import { ShellNav } from '../common/ShellNav';
-import { allAllowed, requestPermissions } from './Permission';
+import { allAllowed, requestPermissions } from '../platform/Permission';
 import { AppFlags, Settings } from '../core/Settings';
 import { Runtime } from '../core/Runtime';
 

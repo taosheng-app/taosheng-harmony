@@ -59,7 +59,7 @@ import { PendingJob, SegmentStore } from '../core/SegmentStore';
 import { ACT_START, Widget } from '../core/Widget';
 import { emptyHealthReport, factsText, healthReport, HealthInputs, HealthIssue, HealthReport,
   HealthSeverity, STALE_PENDING_MS } from '../core/SettingsHealth';
-import { allAllowed, requestPermissions } from './Permission';
+import { allAllowed, requestPermissions } from '../platform/Permission';
 import {
   EnvSound, ENV_MODEL_DOWNLOADING, ENV_MODEL_FAILED, ENV_MODEL_READY,
 } from '../core/EnvSound';
