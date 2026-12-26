@@ -13,6 +13,7 @@
  *   4) 句子继承所属档案的名字，重叠句也给名字（重叠只标记，不再等于“无名”）。
  * 档案落盘 profiles.json，标注页按档案名回显，历史行不用重写转写文件。
  */
+import { AtomicFile } from './AtomicFile';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -75,6 +76,7 @@ export class SpeakerProfile {
   static loaded: boolean = false;
   /** 上次读/写 profiles.json 的 mtime+size：别的 worker 重算后用它发现并重载，避免旧内存覆盖新结果。 */
   static loadedStamp: string = '';
+  private static readFailed: boolean = false;
   /** 回灌模板时写盘要用；只有 load 过才可能发生回灌。 */
   static ctx: common.Context | undefined = undefined;
   /**
@@ -244,6 +246,7 @@ export class SpeakerProfile {
       return;
     }
     SpeakerProfile.loaded = true;
+    SpeakerProfile.readFailed = false;
     SpeakerProfile.ctx = ctx;
     const p: string = SpeakerProfile.path(ctx);
     SpeakerProfile.rows = [];
@@ -255,11 +258,18 @@ export class SpeakerProfile {
     try {
       const text: string = fileIo.readTextSync(p);
       const pf: ProfileFile = JSON.parse(text) as ProfileFile;
-      const rows: ProfileRow[] = pf.rows === undefined ? [] : pf.rows;
+      if (!pf || !Array.isArray(pf.rows) || SpeakerProfile.stampOf(p) !== SpeakerProfile.loadedStamp) {
+        throw new Error('invalid_profile_file');
+      }
+      const rows: ProfileRow[] = pf.rows;
       const keep: ProfileRow[] = [];
       const cutoff: number = Date.now() - SpeakerProfile.KEEP_DAYS * 86400000;
       for (let i = 0; i < rows.length; i++) {
         const r: ProfileRow = rows[i];
+        if (!r || typeof r.day !== 'string' || typeof r.id !== 'string' || !Array.isArray(r.cen) ||
+          !Number.isFinite(r.t1)) {
+          throw new Error('invalid_speaker_profile');
+        }
         if (r.t1 >= cutoff && r.cen !== undefined && r.cen.length > 0) {
           keep.push(r);
         }
@@ -267,14 +277,15 @@ export class SpeakerProfile {
       SpeakerProfile.rows = keep;
       log('spk_profile_load', `${keep.length}`);
     } catch (e) {
-      log('spk_profile_load_error', `${e}`);
+      SpeakerProfile.readFailed = true;
+      log('spk_profile_load_error', 1);
     }
   }
 
   private static stampOf(path: string): string {
     try {
       const st: fileIo.Stat = fileIo.statSync(path);
-      return `${st.mtime}:${st.size}`;
+      return `${st.ino}:${st.mtime}:${st.size}`;
     } catch (e) {
       return '';
     }
@@ -284,7 +295,7 @@ export class SpeakerProfile {
   static reloadIfChanged(ctx: common.Context): void {
     const p: string = SpeakerProfile.path(ctx);
     const cur: string = SpeakerProfile.stampOf(p);
-    if (cur !== SpeakerProfile.loadedStamp) {
+    if (SpeakerProfile.readFailed || cur !== SpeakerProfile.loadedStamp) {
       SpeakerProfile.load(ctx, true);
       log('spk_profile_reload', `${SpeakerProfile.rows.length}`);
     }
@@ -532,26 +543,42 @@ export class SpeakerProfile {
     log('spk_profile_seed_skip', `${row.day}:${row.id}:auto_not_trusted`);
   }
 
-  static save(ctx: common.Context): void {
+  /** 多个 worker 可能同时判人。锁只覆盖最后的比较和替换，不在采样或推理时持有。 */
+  static save(ctx: common.Context): boolean {
+    if (!SpeakerProfile.loaded || SpeakerProfile.readFailed) {
+      return false;
+    }
+    let guard: fileIo.File | undefined = undefined;
     try {
       const dir: string = `${ctx.filesDir}/voiceprint`;
       if (!fileIo.accessSync(dir)) {
         fileIo.mkdirSync(dir, true);
       }
-      const pf: ProfileFile = { rows: SpeakerProfile.rows };
       const dst: string = SpeakerProfile.path(ctx);
-      const tmp: string = `${dst}.tmp${Date.now()}${Math.floor(Math.random() * 1000000)}`;
-      const f: fileIo.File = fileIo.openSync(tmp,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      try {
-        fileIo.writeSync(f.fd, JSON.stringify(pf));
-      } finally {
-        fileIo.closeSync(f);
+      guard = fileIo.openSync(dst + '.lock', fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
+      guard.tryLock(true);
+      if (SpeakerProfile.stampOf(dst) !== SpeakerProfile.loadedStamp) {
+        SpeakerProfile.readFailed = true;
+        return false;
       }
+      const pf: ProfileFile = { rows: SpeakerProfile.rows };
+      const tmp: string = dst + '.writing';
+      AtomicFile.writeText(tmp, JSON.stringify(pf));
       fileIo.renameSync(tmp, dst);
       SpeakerProfile.loadedStamp = SpeakerProfile.stampOf(dst);
+      return true;
     } catch (e) {
-      log('spk_profile_save_error', `${e}`);
+      SpeakerProfile.readFailed = true;
+      log('spk_profile_save_error', 1);
+      return false;
+    } finally {
+      if (guard) {
+        try {
+          fileIo.closeSync(guard);
+        } catch (e) {
+          log('spk_profile_lock_close', 1);
+        }
+      }
     }
   }
 }

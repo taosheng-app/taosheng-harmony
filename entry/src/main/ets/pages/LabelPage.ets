@@ -2,6 +2,7 @@
  * 转写标注页：把一条转写的说话人标成「我 / 老婆 / 新名字」，
  * 标注的同时把该段声纹并入这个人的模板库 —— 标得越多，认人越准。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -541,7 +542,6 @@ struct LabelPage {
   /** 页面内提示 + toast。鸿蒙这台机器上 toast 经常不弹，页面内文字才是用户真正能看见的反馈。 */
   private say(t: string): void {
     this.result = t;
-    log('label_say', t);
     promptAction.showToast({ message: t });
   }
 
@@ -555,7 +555,6 @@ struct LabelPage {
       this.say('这段原声已不在了，没法入库');
       return;
     }
-    // 人工标注就是真值：多人重叠段也按你标的人入库（force=true），否则这段永远标不动。
     // 多人重叠段默认不标（2026-12-17 用户定案）：两人的声音混在一段里，标了会互相串音。
     // 但必须明确告诉他为什么，不能像以前那样静默失败。
     if (name !== '' && it.overlap) {
@@ -580,9 +579,9 @@ struct LabelPage {
       if (res.reason === 'write_fail') {
         this.say('标注写入失败，请再试一次');
       } else if (res.reason === 'short') {
-        this.say('这段没入库（样本太短或取不到原声），看 hilog label_seg_*');
+        this.say(UiLanguage.text($r('app.string.ui_line_short')));
       } else {
-        this.say('这段没入库（取不到原声或多人重叠），看 hilog label_*');
+        this.say(UiLanguage.text($r('app.string.ui_line_mixed')));
       }
       return;
     }
@@ -701,7 +700,7 @@ struct LabelPage {
             .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(21)
             // 按钮永远可点：缺什么就在点击时明确告诉你缺什么，不做灰按钮（灰按钮＝看起来是坏的）。
             .onClick(() => {
-              log('label_save_new_tap', `${this.newName.length}:${this.selected}`);
+              log('label_save_new_tap', this.newName.length);
               if (this.newName.trim() === '') {
                 this.tip = '先在上面输入一个新名字，再点「存为新人」';
                 promptAction.showToast({ message: this.tip });

@@ -16,6 +16,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Voiceprint } from './Voiceprint';
 import { SpeakerProfile, ProfileAssign, ProfileName, ProfileRow } from './SpeakerProfile';
 import { TranscriptRow } from './SegmentStore';
+import { SpeakerBatch, speakerBatch } from './SpeakerUpdates';
 import { Attribution } from './Attribution';
 import { MediaRange } from './MediaGuard';
 import { dumpChunked } from './HilogDump';
@@ -113,7 +114,7 @@ export class Rejudge {
     return Number.isNaN(v) ? 0 : v;
   }
 
-  static run(ctx: Context, days: number = 1): RejudgeStat {
+  static run(ctx: Context, days: number, emit: (result: SpeakerBatch) => void): RejudgeStat {
     const t0: number = Date.now();
     const span: number = days >= 1 && days <= 30 ? days : 1;
     const out: RejudgeStat = { ok: false, segs: 0, rows: 0, named: 0, ms: 0, err: '' };
@@ -138,7 +139,7 @@ export class Rejudge {
       if (!fileIo.accessSync(p)) {
         continue;
       }
-      const st: RejudgeStat = Rejudge.runDay(ctx, day);
+      const st: RejudgeStat = Rejudge.runDay(ctx, day, emit);
       out.segs += st.segs;
       out.rows += st.rows;
       out.named += st.named;
@@ -153,7 +154,7 @@ export class Rejudge {
       }
       Rejudge.flushProgress(ctx);
     }
-    out.ok = anyOk;
+    out.ok = anyOk && out.err === '';
     out.ms = Date.now() - t0;
     Rejudge.prog.phase = out.ok ? 'done' : 'error';
     Rejudge.prog.stage = 'done';
@@ -171,7 +172,8 @@ export class Rejudge {
     const out: string[] = [];
     const p2: (n: number) => string = (n: number) => n < 10 ? `0${n}` : `${n}`;
     for (let off = 0; off < span; off++) {
-      const d: Date = new Date(Date.now() - off * 86400000);
+      const d: Date = new Date();
+      d.setDate(d.getDate() - off);
       out.push(`${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`);
     }
     return out;
@@ -179,10 +181,10 @@ export class Rejudge {
 
   /** 人工标注（spkManual=true）的行是 ground truth，重算时原样保留，不参与判人、不被清名。 */
   private static manualOf(r: TranscriptRow): boolean {
-    return r.spkManual === true;
+    return r.spkManual === true || r.spkNotMe === true;
   }
 
-  private static runDay(ctx: Context, day: string): RejudgeStat {
+  private static runDay(ctx: Context, day: string, emit: (result: SpeakerBatch) => void): RejudgeStat {
     const t0: number = Date.now();
     const out: RejudgeStat = { ok: false, segs: 0, rows: 0, named: 0, ms: 0, err: '' };
     const path: string = `${ctx.filesDir}/transcripts/${day}.jsonl`;
@@ -205,7 +207,11 @@ export class Rejudge {
         if (s === '') {
           continue;
         }
-        rows.push(JSON.parse(s) as TranscriptRow);
+        const r: TranscriptRow = JSON.parse(s) as TranscriptRow;
+        if (!r || !r.id || typeof r.id !== 'string') {
+          throw new Error('invalid_transcript');
+        }
+        rows.push(r);
       }
     } catch (e) {
       out.err = `read:${e}`;
@@ -228,7 +234,7 @@ export class Rejudge {
       // 当天已有会话档案：只按当前声纹库重评档案身份并回写名字，不重提音频、不重聚类。
       // 既保留已经稳定的diar/档案结构，也避免重算 2 分钟期间新录音并发写 profile/transcript。
       log('rejudge_rescore_start', `${day}:${rows.length}:${dayProfiles}`);
-      return Rejudge.rescoreDay(ctx, day, path, rows, t0);
+      return Rejudge.rescoreDay(ctx, day, emit, rows, t0);
     }
     // 从头算：清掉当天既有档案（含被污染的整条链），让新门槛重新决定谁能被命名。
     SpeakerProfile.rows = SpeakerProfile.rows.filter((r) => r.day !== day);
@@ -425,20 +431,14 @@ export class Rejudge {
     }
     log('rejudge_cover', `${rows.length}:${uncovered}:${cleared}`);
 
-    // 写回（先备份）。只动 spkName/spkScore/spkProfile，文字与时间一律不碰。
+    // 分日提交到主线程，避免后台计算期间的新增转写和人工标注丢失。
     Rejudge.prog.stage = 'write';
     Rejudge.flushProgress(ctx);
     try {
-      fileIo.copyFileSync(path, `${path}.rejudge.bak`);
-      const w: fileIo.File = fileIo.openSync(path,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      const outLines: string[] = [];
-      for (let i = 0; i < rows.length; i++) {
-        outLines.push(JSON.stringify(rows[i]));
+      if (!SpeakerProfile.save(ctx)) {
+        throw new Error('profile_changed');
       }
-      fileIo.writeSync(w.fd, `${outLines.join('\n')}\n`);
-      fileIo.closeSync(w);
-      SpeakerProfile.save(ctx);
+      emit(speakerBatch(day, rows));
       out.ok = true;
     } catch (e) {
       out.err = `write:${e}`;
@@ -452,7 +452,7 @@ export class Rejudge {
   }
 
   /** 快速重认：当天已有档案时，只用当前声纹库重评档案名字并回写行，不重提音频。 */
-  private static rescoreDay(ctx: Context, day: string, path: string,
+  private static rescoreDay(ctx: Context, day: string, emit: (result: SpeakerBatch) => void,
     rows: TranscriptRow[], t0: number): RejudgeStat {
     const out: RejudgeStat = { ok: false, segs: 0, rows: 0, named: 0, ms: 0, err: '' };
     try {
@@ -487,16 +487,10 @@ export class Rejudge {
       }
       Rejudge.prog.stage = 'write';
       Rejudge.flushProgress(ctx);
-      fileIo.copyFileSync(path, `${path}.rejudge.bak`);
-      const w: fileIo.File = fileIo.openSync(path,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      const outLines: string[] = [];
-      for (let i = 0; i < rows.length; i++) {
-        outLines.push(JSON.stringify(rows[i]));
+      if (!SpeakerProfile.save(ctx)) {
+        throw new Error('profile_changed');
       }
-      fileIo.writeSync(w.fd, `${outLines.join('\n')}\n`);
-      fileIo.closeSync(w);
-      SpeakerProfile.save(ctx);
+      emit(speakerBatch(day, rows));
       out.ok = true;
       out.rows = rows.length;
       out.named = named;

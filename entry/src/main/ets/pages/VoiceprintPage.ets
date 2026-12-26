@@ -9,7 +9,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { common, Permissions } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { promptAction } from '@kit.ArkUI';
-import { MessageEvents, worker } from '@kit.ArkTS';
+import { SpeakerReview } from '../capture/SpeakerReview';
 import { allAllowed, requestPermissions } from '../platform/Permission';
 import { Recorder, PcmSink } from '../core/Recorder';
 import { Voiceprint, PersonView, PersonOpResult } from '../core/Voiceprint';
@@ -66,12 +66,11 @@ struct VoiceprintPage {
   @State renameName: string = '';
   @State confirmKind: string = '';
   @State rejudgeDays: number = 1;
-  @State rejudging: boolean = false;
-  @State rejudgeResult: string = '';
+  @StorageProp('speakerReviewing') rejudging: boolean = false;
+  @StorageProp('speakerReviewResult') rejudgeResult: string = '';
   private recorder: Recorder = new Recorder();
   private chunks: Float32Array[] = [];
   private sink: VpSink | undefined = undefined;
-  private rjWorker: worker.ThreadWorker | undefined = undefined;
 
   private avatarColor(p: PersonView): ResourceColor {
     if (p.me) {
@@ -101,34 +100,7 @@ struct VoiceprintPage {
 
   /** 重新认一遍：days 取 1 / 7 / 30；人工标过的行内核会原样保留。 */
   private startRejudge(): void {
-    if (this.rejudging) {
-      return;
-    }
-    const ctx = getContext() as common.UIAbilityContext;
-    this.rejudging = true;
-    this.rejudgeResult = `正在按当前声纹重认最近 ${this.rejudgeDays} 天的原话…`;
-    const w: worker.ThreadWorker = new worker.ThreadWorker('entry/ets/workers/SpeakerWorker.ets', {
-      name: 'taosheng-rejudge',
-    });
-    this.rjWorker = w;
-    w.onmessage = (e: MessageEvents) => {
-      const m = e.data as Record<string, Object>;
-      const type: string = `${m.msgType}`;
-      if (type === 'ready') {
-        w.postMessage({ msgType: 'rejudge', days: this.rejudgeDays });
-        return;
-      }
-      if (type === 'rejudged') {
-        const ok: boolean = m.ok === true;
-        this.rejudgeResult = ok
-          ? `重认完成：${m.rows} 行，认名 ${m.named} 行，用时 ${Math.round(Number(m.ms) / 1000)}s`
-          : `重认失败：${m.err}`;
-        this.rejudging = false;
-        w.terminate();
-        this.rjWorker = undefined;
-      }
-    };
-    w.postMessage({ msgType: 'init', context: ctx });
+    SpeakerReview.start(getContext(this) as common.UIAbilityContext, this.rejudgeDays);
   }
 
   aboutToAppear(): void {
@@ -398,13 +370,13 @@ struct VoiceprintPage {
         this.PersonDetail(this.selected() as PersonView)
       }
 
-      SectionCard({ title: '重新认一遍', hint: '只改说话人，不动文字与音频；人工标过的保留' }) {
+      SectionCard({ title: $r('app.string.ui_speaker_again'), hint: '只改说话人，不动文字与音频；人工标过的保留' }) {
         Row({ space: 8 }) {
           this.DayChip('今天', 1)
           this.DayChip('7 天', 7)
           this.DayChip('30 天', 30)
         }.width('100%')
-        Button(this.rejudging ? '重认中…' : '重新认一遍')
+        Button(this.rejudging ? $r('app.string.ui_speaker_loading') : $r('app.string.ui_speaker_again'))
           .width('100%').height(44).fontSize(14)
           .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(22)
           .enabled(!this.rejudging && !this.busy)

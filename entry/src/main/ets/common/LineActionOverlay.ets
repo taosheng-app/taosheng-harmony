@@ -4,6 +4,7 @@
  * 用法：父页面维护当前选中的 rowId/text/canPlay 状态，打开时挂载本组件；关闭回调清状态。
  * 子面板复用同一个底部面板：修改文字、加入热词、这是谁。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { AppColors } from './AppUi';
@@ -37,6 +38,8 @@ export struct LineActionOverlay {
   @State assignBusy: boolean = false;
   @State assignErr: string = '';
   @State people: string[] = [];
+  @State groupSize: number = 1;
+  @State onlyThis: boolean = false;
 
   aboutToAppear(): void {
     this.panel = 'menu';
@@ -65,6 +68,12 @@ export struct LineActionOverlay {
 
   private openAssign(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
+    this.groupSize = LineActions.groupSize(ctx, this.day, this.rowId);
+    if (this.groupSize <= 0) {
+      promptAction.showToast({ message: $r('app.string.ui_line_unavailable') });
+      return;
+    }
+    this.onlyThis = false;
     this.people = LineActions.peopleNames(ctx);
     this.assignDraft = '';
     this.assignErr = '';
@@ -95,12 +104,11 @@ export struct LineActionOverlay {
   private async doCopy(): Promise<void> {
     const ok: boolean = await LineActions.copyText(this.sourceText);
     if (!ok) {
-      promptAction.showToast({ message: '复制失败' });
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_copy_failed')) });
       return;
     }
-    const id: string = this.rowId;
     this.onDismiss();
-    promptAction.showToast({ message: '已复制这段原话' });
+    promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_copied')) });
   }
 
   private saveEdit(): void {
@@ -121,15 +129,15 @@ export struct LineActionOverlay {
     const res: EditLineOutcome = LineActions.saveText(ctx, this.day, this.rowId, this.sourceText, next);
     this.editSaving = false;
     if (!res.ok) {
-      this.editErr = '没改成，请再试一次';
-      promptAction.showToast({ message: '没改成，请再试一次' });
+      this.editErr = UiLanguage.text($r('app.string.ui_line_edit_failed'));
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_edit_failed')) });
       return;
     }
     const id: string = this.rowId;
     this.onDismiss();
     this.onChanged(id);
     promptAction.showToast({
-      message: res.marked > 0 ? '已保存，可在事件详情重新整理' : '原话已修改，之后整理会用新的文字'
+      message: res.marked > 0 ? UiLanguage.text($r('app.string.ui_line_edit_redo')) : UiLanguage.text($r('app.string.ui_line_edit_future'))
     });
   }
 
@@ -140,11 +148,11 @@ export struct LineActionOverlay {
     const ctx = getContext(this) as common.UIAbilityContext;
     const res: HotwordOutcome = LineActions.addHotword(ctx, this.hotwordDraft);
     if (!res.ok) {
-      this.hotwordErr = res.reason === 'exists' ? '已经在热词里' : '没保存成功，再试一次';
+      this.hotwordErr = res.reason === 'exists' ? UiLanguage.text($r('app.string.ui_line_hotword_exists')) : UiLanguage.text($r('app.string.ui_line_save_failed'));
       return;
     }
     this.onDismiss();
-    promptAction.showToast({ message: `已加入热词：${res.word}` });
+    promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_hotword_added'), [res.word]) });
   }
 
   private pickPerson(p: string): void {
@@ -169,10 +177,10 @@ export struct LineActionOverlay {
     this.assignBusy = true;
     this.assignErr = '';
     const ctx = getContext(this) as common.UIAbilityContext;
-    const err: string = LineActions.assignPerson(ctx, this.day, this.rowId, name);
+    const err: string = LineActions.assignPerson(ctx, this.day, this.rowId, name, this.onlyThis);
     this.assignBusy = false;
     if (err !== '') {
-      this.assignErr = '没保存成功，再试一次';
+      this.assignErr = UiLanguage.text($r('app.string.ui_line_save_failed'));
       return;
     }
     const id: string = this.rowId;
@@ -185,12 +193,14 @@ export struct LineActionOverlay {
       return;
     }
     const ctx = getContext(this) as common.UIAbilityContext;
-    const ok: boolean = LineActions.clearIdentity(ctx, this.day, this.rowId);
+    const ok: boolean = LineActions.clearIdentity(ctx, this.day, this.rowId, this.onlyThis);
+    if (!ok) {
+      this.assignErr = UiLanguage.text($r('app.string.ui_line_save_failed'));
+      return;
+    }
     const id: string = this.rowId;
     this.onDismiss();
-    if (ok) {
-      this.onChanged(id);
-    }
+    this.onChanged(id);
   }
 
   private doMarkMe(): void {
@@ -200,9 +210,9 @@ export struct LineActionOverlay {
     this.onDismiss();
     if (ok) {
       this.onChanged(id);
-      promptAction.showToast({ message: '已记下，正在学习你的声音' });
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_me_done')) });
     } else {
-      promptAction.showToast({ message: '没保存成功，再试一次' });
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_save_failed')) });
     }
   }
 
@@ -213,9 +223,9 @@ export struct LineActionOverlay {
     this.onDismiss();
     if (ok) {
       this.onChanged(id);
-      promptAction.showToast({ message: '已记下，这段不再标成你' });
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_notme_done')) });
     } else {
-      promptAction.showToast({ message: '没保存成功，再试一次' });
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_line_save_failed')) });
     }
   }
 
@@ -227,11 +237,11 @@ export struct LineActionOverlay {
   }
 
   @Builder
-  subHeader(title: string, hint: string) {
+  subHeader(title: ResourceStr, hint: ResourceStr) {
     Row({ space: 8 }) {
       Text(title).fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).layoutWeight(1)
       if (this.panel !== 'edit' && this.panel !== 'assign' && this.panel !== 'hotword') {
-        Text('取消').fontSize(13).fontColor(AppColors.sub)
+        Text($r('app.string.ui_cancel')).fontSize(13).fontColor(AppColors.sub)
           .padding({ left: 10, right: 4, top: 6, bottom: 6 })
           .onClick(() => {
             this.finish();
@@ -245,7 +255,7 @@ export struct LineActionOverlay {
   }
 
   @Builder
-  menuItem(label: string, key: string) {
+  menuItem(label: ResourceStr, key: string) {
     Row() {
       Text(label).fontSize(16).fontColor(AppColors.text).layoutWeight(1)
     }
@@ -260,29 +270,29 @@ export struct LineActionOverlay {
   menuView() {
     Column() {
       if (this.variant === 'raw') {
-        this.menuItem('复制这段', 'copy')
-        this.menuItem('修改文字', 'edit')
+        this.menuItem($r('app.string.ui_line_copy'), 'copy')
+        this.menuItem($r('app.string.ui_line_edit'), 'edit')
         if (this.canPlay) {
-          this.menuItem('从这里播放', 'play')
+          this.menuItem($r('app.string.ui_line_play'), 'play')
         }
-        this.menuItem('加入热词', 'hotword')
-        this.menuItem('是我说的', 'me')
+        this.menuItem($r('app.string.ui_line_hotword'), 'hotword')
+        this.menuItem($r('app.string.ui_line_me'), 'me')
         if (this.showNotMe) {
-          this.menuItem('不是我说的', 'notme')
+          this.menuItem($r('app.string.ui_line_notme'), 'notme')
         }
-        this.menuItem('是谁说的…', 'assign')
+        this.menuItem($r('app.string.ui_line_who'), 'assign')
       } else {
-        this.menuItem('复制这段', 'copy')
-        this.menuItem('修改文字', 'edit')
+        this.menuItem($r('app.string.ui_line_copy'), 'copy')
+        this.menuItem($r('app.string.ui_line_edit'), 'edit')
         if (this.canPlay) {
-          this.menuItem('从这里播放', 'play')
+          this.menuItem($r('app.string.ui_line_play'), 'play')
         }
-        this.menuItem('加入热词', 'hotword')
-        this.menuItem('这是谁 / 输入名字', 'assign')
-        this.menuItem('这是我', 'me')
-        this.menuItem('不是我', 'notme')
+        this.menuItem($r('app.string.ui_line_hotword'), 'hotword')
+        this.menuItem($r('app.string.ui_line_assign'), 'assign')
+        this.menuItem($r('app.string.ui_line_this_me'), 'me')
+        this.menuItem($r('app.string.ui_line_this_notme'), 'notme')
       }
-      Text('取消').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
+      Text($r('app.string.ui_cancel')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
         .width('100%').height(48).textAlign(TextAlign.Center)
         .margin({ top: 8 }).backgroundColor(AppColors.cardSoft).borderRadius(18)
         .onClick(() => {
@@ -294,8 +304,8 @@ export struct LineActionOverlay {
   @Builder
   editView() {
     Column({ space: 0 }) {
-      this.subHeader('修改文字', '改完之后，已整理的事件不会自动变')
-      TextArea({ text: this.editDraft, placeholder: '原话文字' })
+      this.subHeader($r('app.string.ui_line_edit'), $r('app.string.ui_line_no_auto'))
+      TextArea({ text: this.editDraft, placeholder: $r('app.string.ui_line_text') })
         .fontSize(15).fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .backgroundColor(AppColors.cardSoft)
         .border({ width: 1, color: AppColors.line })
@@ -308,7 +318,7 @@ export struct LineActionOverlay {
           .width('100%').padding({ top: 8 })
       }
       Row({ space: 10 }) {
-        Button('取消').height(44).fontSize(15).fontWeight(FontWeight.Medium)
+        Button($r('app.string.ui_cancel')).height(44).fontSize(15).fontWeight(FontWeight.Medium)
           .backgroundColor(AppColors.card).fontColor(AppColors.sub).borderRadius(22).layoutWeight(1)
           .enabled(!this.editSaving)
           .onClick(() => {
@@ -316,7 +326,7 @@ export struct LineActionOverlay {
               this.onDismiss();
             }
           })
-        Button(this.editSaving ? '保存中…' : '保存').height(44).fontSize(15).fontWeight(FontWeight.Medium)
+        Button(this.editSaving ? $r('app.string.ui_saving') : $r('app.string.ui_save')).height(44).fontSize(15).fontWeight(FontWeight.Medium)
           .backgroundColor(this.editDraft.trim() !== '' && !this.editSaving ? AppColors.primary : AppColors.cardSoft)
           .fontColor(this.editDraft.trim() !== '' && !this.editSaving ? AppColors.onAccent : AppColors.faint)
           .borderRadius(22).layoutWeight(1)
@@ -331,8 +341,8 @@ export struct LineActionOverlay {
   @Builder
   hotwordView() {
     Column({ space: 0 }) {
-      this.subHeader('加入热词', '删到只剩想加的词，如人名、地名、专有名词')
-      TextInput({ text: this.hotwordDraft, placeholder: '要加的词' })
+      this.subHeader($r('app.string.ui_line_hotword'), $r('app.string.ui_line_trim'))
+      TextInput({ text: this.hotwordDraft, placeholder: $r('app.string.ui_line_word') })
         .fontSize(15).fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .backgroundColor(AppColors.cardSoft)
         .border({ width: 1, color: AppColors.line })
@@ -340,7 +350,7 @@ export struct LineActionOverlay {
         .onChange((v: string) => {
           this.hotwordDraft = v.substring(0, 30);
         })
-      Text('以后转写会优先认这个词，整理时也会按它纠正同音字')
+      Text($r('app.string.ui_line_help'))
         .fontSize(12).fontColor(AppColors.faint).lineHeight(18)
         .width('100%').padding({ top: 8, bottom: 4 })
       if (this.hotwordErr !== '') {
@@ -348,12 +358,12 @@ export struct LineActionOverlay {
           .width('100%').padding({ top: 4 })
       }
       Row({ space: 10 }) {
-        Button('取消').height(44).fontSize(15).fontWeight(FontWeight.Medium)
+        Button($r('app.string.ui_cancel')).height(44).fontSize(15).fontWeight(FontWeight.Medium)
           .backgroundColor(AppColors.card).fontColor(AppColors.sub).borderRadius(22).layoutWeight(1)
           .onClick(() => {
             this.onDismiss();
           })
-        Button(this.hotwordDraft.trim() !== '' && LineActions.hotwordExists(this.hotwordDraft) ? '已经在热词里' : '加入')
+        Button(this.hotwordDraft.trim() !== '' && LineActions.hotwordExists(this.hotwordDraft) ? $r('app.string.ui_line_hotword_exists') : $r('app.string.ui_line_add'))
           .height(44).fontSize(15).fontWeight(FontWeight.Medium)
           .backgroundColor(LineActions.hotwordCanAdd(this.hotwordDraft) ? AppColors.primary : AppColors.cardSoft)
           .fontColor(LineActions.hotwordCanAdd(this.hotwordDraft) ? AppColors.onAccent : AppColors.faint)
@@ -367,22 +377,37 @@ export struct LineActionOverlay {
   }
 
   @Builder
+  scopeOption(label: ResourceStr, onlyThis: boolean) {
+    Text(label).layoutWeight(1).constraintSize({ minHeight: 36 }).fontSize(14)
+      .textAlign(TextAlign.Center).borderRadius(16).fontWeight(FontWeight.Medium)
+      .fontColor(this.onlyThis === onlyThis ? AppColors.primary : AppColors.sub)
+      .backgroundColor(this.onlyThis === onlyThis ? AppColors.card : Color.Transparent)
+      .enabled(!this.assignBusy).onClick(() => { this.onlyThis = onlyThis; })
+  }
+
+  @Builder
   assignView() {
     Column({ space: 0 }) {
-      this.subHeader(this.variant === 'raw' ? '这句是谁说的？' : '这是谁说的？',
-        this.variant === 'raw' ? '同一小段录音里，这个人说的其他话会一起改。'
-          : '选一个人，或输入新名字。会从还在的录音里学习这个人的声音。')
+      this.subHeader(this.variant === 'raw' ? $r('app.string.ui_line_which') : $r('app.string.ui_line_speaker'),
+        this.groupSize <= 1 ? $r('app.string.ui_line_people_hint') :
+          this.onlyThis ? $r('app.string.ui_line_single_hint') : $r('app.string.ui_line_group_hint'))
+      if (this.groupSize > 1) {
+        Row() {
+          this.scopeOption(UiLanguage.text($r('app.string.ui_line_group'), [this.groupSize.toString()]), false)
+          this.scopeOption($r('app.string.ui_line_single'), true)
+        }.padding(3).width('100%').borderRadius(18).backgroundColor(AppColors.fill).margin({ bottom: 14 })
+      }
       if (this.people.length > 0) {
         Flex({ wrap: FlexWrap.Wrap }) {
           ForEach(this.people, (p: string) => {
             Row({ space: 6 }) {
-              Text(p.substring(0, 1))
+              Text(p === '我' ? UiLanguage.text($r('app.string.ui_speaker_me')).substring(0, 1) : p.substring(0, 1))
                 .fontSize(12).fontWeight(FontWeight.Medium)
                 .fontColor(this.assignDraft.trim() === p ? AppColors.primary : AppColors.sub)
                 .width(26).height(26).textAlign(TextAlign.Center)
                 .backgroundColor(this.assignDraft.trim() === p ? AppColors.card : AppColors.cardSoft)
                 .borderRadius(13)
-              Text(p)
+              Text(p === '我' ? $r('app.string.ui_speaker_me') : p)
                 .fontSize(14).fontWeight(FontWeight.Medium)
                 .fontColor(this.assignDraft.trim() === p ? AppColors.onAccent : AppColors.text)
             }
@@ -398,7 +423,7 @@ export struct LineActionOverlay {
         }.width('100%').padding({ bottom: 4 })
       }
       TextInput({ text: this.assignDraft,
-        placeholder: this.variant === 'raw' ? '没有的话，输入新名字' : '或输入新名字' })
+        placeholder: this.variant === 'raw' ? $r('app.string.ui_line_name') : $r('app.string.ui_line_new_name') })
         .fontSize(15).fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .backgroundColor(AppColors.cardSoft)
         .border({ width: 1, color: AppColors.line })
@@ -412,8 +437,10 @@ export struct LineActionOverlay {
         Text(this.assignErr).fontSize(12).fontColor(AppColors.danger)
           .width('100%').padding({ top: 8 })
       }
-      Button(this.assignBusy ? '正在保存…'
-        : (this.variant === 'raw' ? '保存' : `就是${this.assignDraft.trim() !== '' ? this.assignDraft.trim() : '他/她'}`))
+      Button(this.assignBusy ? $r('app.string.ui_saving') :
+        this.variant === 'raw' || !this.assignDraft.trim() ? $r('app.string.ui_save') :
+          UiLanguage.text($r('app.string.ui_line_confirm'), [this.assignDraft.trim() === '我' ?
+            UiLanguage.text($r('app.string.ui_speaker_me')) : this.assignDraft.trim()]))
         .width('100%').height(44).fontSize(15).fontWeight(FontWeight.Medium)
         .backgroundColor(this.assignDraft.trim() !== '' && !this.assignBusy ? AppColors.primary : AppColors.cardSoft)
         .fontColor(this.assignDraft.trim() !== '' && !this.assignBusy ? AppColors.onAccent : AppColors.faint)
@@ -422,7 +449,7 @@ export struct LineActionOverlay {
         .onClick(() => {
           this.assignPerson();
         })
-      Button(this.variant === 'raw' ? '不知道是谁' : '不确定，先标成未知')
+      Button(this.variant === 'raw' ? $r('app.string.ui_line_unknown') : $r('app.string.ui_line_unsure'))
         .width('100%').height(44).fontSize(15).fontWeight(FontWeight.Medium)
         .backgroundColor(AppColors.card).fontColor(AppColors.sub).borderRadius(22).margin({ top: 8 })
         .enabled(!this.assignBusy)
@@ -442,15 +469,19 @@ export struct LineActionOverlay {
         })
       Column() {
         this.handleBar()
-        if (this.panel === 'edit') {
-          this.editView()
-        } else if (this.panel === 'hotword') {
-          this.hotwordView()
-        } else if (this.panel === 'assign') {
-          this.assignView()
-        } else {
-          this.menuView()
-        }
+        Scroll() {
+          Column() {
+            if (this.panel === 'edit') {
+              this.editView()
+            } else if (this.panel === 'hotword') {
+              this.hotwordView()
+            } else if (this.panel === 'assign') {
+              this.assignView()
+            } else {
+              this.menuView()
+            }
+          }.width('100%')
+        }.width('100%').constraintSize({ maxHeight: '75%' }).scrollBar(BarState.Off)
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 4, bottom: 28 + this.bottomInset })

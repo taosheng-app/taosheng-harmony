@@ -19,6 +19,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { Diarize, DiarLayout, DiarTurn } from '../core/Diarize';
 import { Voiceprint } from '../core/Voiceprint';
 import { SpeakerProfile, ProfileAssign } from '../core/SpeakerProfile';
+import { SpeakerBatch } from '../core/SpeakerUpdates';
 import { Rejudge, RejudgeStat } from '../core/Rejudge';
 import { AsrSegment } from '../core/CloudAsr';
 
@@ -202,7 +203,7 @@ workerPort.onmessage = (e: MessageEvents) => {
     const days: number = m.days !== undefined && Number(m.days) > 0 ? Number(m.days) : 1;
     if (ctxRef !== undefined) {
       try {
-        const st: RejudgeStat = Rejudge.run(ctxRef, days);
+        const st: RejudgeStat = Rejudge.run(ctxRef, days, (batch: SpeakerBatch) => workerPort.postMessage(batch));
         log('rejudge_ack', `${days}d:${st.ok ? 1 : 0}:${st.named}:${st.err}`);
         workerPort.postMessage({ msgType: 'rejudged', ok: st.ok, days: days, named: st.named,
           rows: st.rows, segs: st.segs, ms: st.ms, err: st.err });

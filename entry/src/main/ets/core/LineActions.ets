@@ -115,7 +115,8 @@ export class LineActions {
    * 用现有分段音频尽量入声纹模板；即使原声不在，也一定把说话人名字写进原话。
    * 返回空串成功，否则为失败文案。
    */
-  static assignPerson(ctx: common.Context, day: string, rowId: string, rawName: string): string {
+  static assignPerson(ctx: common.Context, day: string, rowId: string, rawName: string,
+    onlyThis: boolean = false): string {
     const name: string = rawName.trim();
     if (name === '') {
       return '请填写名字';
@@ -134,39 +135,36 @@ export class LineActions {
         }
       }
     } catch (e) {
-      log('line_assign_vp_error', `${e}`);
+      log('line_assign_vp_error', 1);
     }
-    try {
-      // 有原声且条件满足时照常学习声纹；学习失败不影响人工说话人落盘。
-      Labels.mark(ctx, day, rowId, name);
-    } catch (e) {
-      log('line_assign_mark_error', `${e}`);
-    }
-    const ok: boolean = Labels.setSpeakerManual(ctx, day, rowId, name);
-    if (!ok) {
+    const result = Labels.mark(ctx, day, rowId, name, -1, -1, false, onlyThis, true);
+    if (!result.ok) {
       return '没保存成功，再试一次';
     }
-    log('line_assign', `${rowId}:${name}`);
     return '';
   }
 
   static markMe(ctx: common.Context, day: string, rowId: string): boolean {
     const err: string = LineActions.assignPerson(ctx, day, rowId, '我');
     if (err !== '') {
-      log('line_mark_me_fail', `${rowId}:${err}`);
+      log('line_mark_me_fail', 1);
       return false;
     }
     return true;
   }
 
   static markNotMe(ctx: common.Context, day: string, rowId: string): boolean {
-    const ok: boolean = Labels.markNotMe(ctx, day, rowId);
+    const ok: boolean = Labels.clearIdentity(ctx, day, rowId, false, true);
     log('line_mark_not_me', `${rowId}:${ok ? 1 : 0}`);
     return ok;
   }
 
-  static clearIdentity(ctx: common.Context, day: string, rowId: string): boolean {
-    const ok: boolean = Labels.clearIdentity(ctx, day, rowId);
+  static groupSize(ctx: common.Context, day: string, rowId: string): number {
+    return Labels.groupSize(ctx, day, rowId);
+  }
+
+  static clearIdentity(ctx: common.Context, day: string, rowId: string, onlyThis: boolean = false): boolean {
+    const ok: boolean = Labels.clearIdentity(ctx, day, rowId, onlyThis);
     log('line_clear_identity', `${rowId}:${ok ? 1 : 0}`);
     return ok;
   }

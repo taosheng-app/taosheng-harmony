@@ -371,7 +371,7 @@ export class Voiceprint {
         for (let k = drop.length - 1; k >= 0; k--) {
           Voiceprint.removeTemplateAt(i, drop[k]);
         }
-        log('voiceprint_cross_prune', `${Voiceprint.names[i]}:${list.length}->${Voiceprint.vectors[i].length}`);
+        log('voiceprint_cross_prune', `${i}:${list.length}->${Voiceprint.vectors[i].length}`);
       }
     }
   }
@@ -444,7 +444,7 @@ export class Voiceprint {
       totalLow += low;
       totalCross += cross;
       totalRedun += keep.length - newVectors.length;
-      log('voiceprint_legacy_trim', `${Voiceprint.names[i]}:${n}->${newVectors.length}:low${low}:cross${cross}`);
+      log('voiceprint_legacy_trim', `${i}:${n}->${newVectors.length}:low${low}:cross${cross}`);
     }
     if (totalBefore !== totalAfter) {
       log('voiceprint_legacy_clean',
