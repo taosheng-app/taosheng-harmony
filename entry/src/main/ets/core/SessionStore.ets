@@ -167,4 +167,3 @@ export class SessionStore {
     return this.sampleCount / SAMPLE_RATE;
   }
 }
-

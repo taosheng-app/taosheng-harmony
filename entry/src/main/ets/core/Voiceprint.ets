@@ -1930,4 +1930,3 @@ export class Voiceprint {
     log('voiceprint_saved', Voiceprint.names.length);
   }
 }
-

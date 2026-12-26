@@ -5718,7 +5718,7 @@ export struct SettingsView {
     }
   }
 
-  
+
   /**
    * 基础技能详情（对齐原版 corePage）：
    * 时间线整理/每日回顾/问问都能点进来；每日回顾带自动回顾设置，三者都可改自己的提示词。
@@ -6478,7 +6478,7 @@ export struct SettingsView {
     }
   }
 
-  
+
   @Builder
   reviewPage() {
     SectionCard({ title: '每日回顾', hint: '每天到点写一篇回顾，推送时一起带上' }) {
@@ -7028,7 +7028,7 @@ export struct SettingsView {
           }
         }
 
-        this.timingOption('只手动推', '不自动推，只在「立即执行一次」里推', 
+        this.timingOption('只手动推', '不自动推，只在「立即执行一次」里推',
           this.timingOf(this.psTimingDetail).type === 'manual', true, () => {
             this.setTimingType(this.psTimingDetail, 'manual');
           })

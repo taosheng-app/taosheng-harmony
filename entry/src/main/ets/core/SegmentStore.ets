@@ -855,4 +855,3 @@ export class SegmentStore {
     return dayKey(ms);
   }
 }
-

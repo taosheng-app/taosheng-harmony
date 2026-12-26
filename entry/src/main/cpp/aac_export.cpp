@@ -569,5 +569,3 @@ extern "C" __attribute__((constructor)) void RegistTaoAacModule()
 {
     napi_module_register(&g_module);
 }
-
-

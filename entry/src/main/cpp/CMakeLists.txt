@@ -31,5 +31,3 @@ target_link_libraries(taoaac PUBLIC
     sherpa_c_api
     onnxruntime
 )
-
-

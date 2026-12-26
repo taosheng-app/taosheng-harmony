@@ -9216,4 +9216,3 @@ struct MemoryPage {
     .backgroundColor(AppColors.bg)
   }
 }
-

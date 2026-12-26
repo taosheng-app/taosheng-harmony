@@ -117,5 +117,3 @@ export class Runtime {
   /** #256 调试钩子：--ps npuflags f16,extreme,par 覆盖本次 NPU 加载选项（f16=允许FP16推理；extreme=性能模式；par=并行加载 7 段 OM），空=默认。 */
   static npuFlags: string = '';
 }
-
-

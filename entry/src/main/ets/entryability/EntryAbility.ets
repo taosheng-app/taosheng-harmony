@@ -561,4 +561,3 @@ export default class EntryAbility extends UIAbility {
     log('bg.state', 'background');
   }
 }
-

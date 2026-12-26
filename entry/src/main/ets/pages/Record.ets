@@ -10406,10 +10406,3 @@ struct RecordPage {
     .backgroundColor(AppColors.bg)
   }
 }
-
-
-
-
-
-
-

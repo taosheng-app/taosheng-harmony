@@ -235,4 +235,3 @@ struct SessionsPage {
     .backgroundColor(AppColors.bg)
   }
 }
-
