@@ -142,18 +142,9 @@ function wavBytes(i16: Int16Array): ArrayBuffer {
   return out;
 }
 
-interface FailedRecord {
-  id: string;
-  attempts: number;
+export interface FailedRecord extends PendingJob {
   err: string;
   at: number;
-  path: string;
-  day: string;
-  startMs: number;
-  spkName: string;
-  spkScore: number;
-  overlap: boolean;
-  peakDb: number;
 }
 
 export interface SegSpan {
@@ -727,18 +718,20 @@ export class SegmentStore {
     }
   }
 
-  static appendFailed(ctx: common.Context, job: PendingJob, err: string): void {
+  static appendFailed(ctx: common.Context, job: PendingJob, err: string): boolean {
     const path: string = `${ctx.filesDir}/asr_failed.jsonl`;
     // #247 写全任务字段，失败重试才能找回原音频；旧行只有 id/attempts/err/at，读取方自动忽略无 path 的。
     const rec: FailedRecord = {
       id: job.id, attempts: job.attempts, err: err, at: Date.now(),
-      path: job.path, day: job.day, startMs: job.startMs, spkName: job.spkName,
+      path: job.path, day: job.day, startMs: job.startMs, spkName: job.spkName, night: job.night,
       spkScore: job.spkScore, overlap: job.overlap === true, peakDb: job.peakDb !== undefined ? job.peakDb : 0,
     };
     try {
       AtomicFile.appendLine(path, JSON.stringify(rec));
+      return true;
     } catch (e) {
-      log('asr_failed_save_error', `${e}`);
+      log('asr_failed_save_error', 'retry');
+      return false;
     }
   }
 

@@ -31,7 +31,7 @@ import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT } from '../core/AsrSchedule';
 import { AsrUsage } from '../core/AsrUsage';
-import { AsrQueue, FailedRow } from '../core/AsrQueue';
+import { AsrQueue } from '../core/AsrQueue';
 import { Digest, DigestEvent, DigestItem, DigestResult } from '../core/Digest';
 import { DigestRun } from '../core/DigestRun';
 import { DigestReadiness } from '../core/DigestReadiness';
@@ -890,8 +890,8 @@ export struct RecordView {
       this.pumpUploads();
     }, 15000);
     // #247 设置页/首页通过同一条真实队列触发：现在转写 / 重试失败 / 忽略 / 导入后重载。
-    Runtime.asrHook = (action: string) => {
-      this.handleAsrHook(action);
+    Runtime.asrHook = (action: string): boolean => {
+      return this.handleAsrHook(action);
     };
     Runtime.asrRunning = false;
     Runtime.asrStatusText = this.asrStatus;
@@ -4565,48 +4565,46 @@ export struct RecordView {
   }
 
   /** #247 转写队列手动动作：设置页状态卡按钮与首页快捷入口都走这里（与自动链路同一队列）。 */
-  private handleAsrHook(action: string): void {
+  private handleAsrHook(action: string): boolean {
     const ctx = getContext() as common.UIAbilityContext;
     if (action === 'ignore') {
-      AsrQueue.clearFailed(ctx);
+      if (!AsrQueue.clearFailed(ctx)) {
+        return false;
+      }
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
       this.asrStatus = '已忽略没转成功的录音';
       Runtime.asrStatusText = this.asrStatus;
-      return;
+      return true;
     }
     if (action === 'retry') {
-      const jobs: PendingJob[] = AsrQueue.takeFailedAsJobs(ctx);
-      if (jobs.length > 0) {
-        const merged: PendingJob[] = jobs.concat(this.pending);
-        this.pending = merged;
-        this.pendingCount = this.pending.length;
-        SegmentStore.savePending(ctx, this.pending);
-        this.asrLastErr = '';
-        Runtime.asrLastErr = '';
+      try {
+        this.pending = AsrQueue.retryFailed(ctx, this.pending);
+      } catch (e) {
+        return false;
       }
-      Runtime.asrForceRunOnce = true;
-      Settings.saveAsrNextFlush(ctx, 0);
-      this.pumpUploads();
-      return;
+      this.asrLastErr = '';
+      Runtime.asrLastErr = '';
+    } else if (action === 'reload') {
+      const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
+      if (!SegmentStore.pendingReadable(ctx)) {
+        return false;
+      }
+      this.pending = jobs;
     }
-    if (action === 'reload') {
-      this.pending = SegmentStore.loadPending(ctx);
-      this.pendingCount = this.pending.length;
-      Runtime.asrForceRunOnce = true;
-      Settings.saveAsrNextFlush(ctx, 0);
-      this.pumpUploads();
-      return;
-    }
-    // now：立刻转写（清掉非实时排期，一次性跳过定时/WiFi 门控）。
+    this.pendingCount = this.pending.length;
+    // 手动操作沿用「现在转写」的一次性排期设置。
     Runtime.asrForceRunOnce = true;
     Settings.saveAsrNextFlush(ctx, 0);
     this.pumpUploads();
+    return true;
   }
 
   private async pumpUploads(ignoreIntervalWait: boolean = false): Promise<void> {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (this.uploading || this.pending.length === 0) {
+    if (this.uploading) {
+      return;
+    }
+    if (this.pending.length === 0) {
       Runtime.asrRunning = false;
       Runtime.asrStatusText = this.asrStatus;
       return;
@@ -4617,40 +4615,61 @@ export struct RecordView {
     Runtime.asrLastErr = '';
     Runtime.asrRunDone = 0;
     Runtime.asrRunTotal = this.pending.length;
+    try {
+      await this.transcribeNext(getContext() as common.UIAbilityContext, ignoreIntervalWait);
+    } catch (e) {
+      // 分析、转写或落盘抛错都不能让队列永远停在「正在转写」。
+      this.asrStatus = e instanceof Error && e.message === 'pending_save_failed'
+        ? '转写队列未能保存，请检查存储空间' : '转写中断，稍后重试';
+      this.asrLastErr = this.asrStatus;
+      Runtime.asrLastErr = this.asrLastErr;
+      Runtime.asrRunning = false;
+      log('asr_queue_interrupted', 1);
+    } finally {
+      this.uploading = false;
+      Runtime.asrStatusText = this.asrStatus;
+      this.syncHeroProgress();
+    }
+  }
+
+  private saveAsrQueue(ctx: common.UIAbilityContext): void {
+    this.pendingCount = this.pending.length;
+    if (!SegmentStore.savePending(ctx, this.pending)) {
+      throw new Error('pending_save_failed');
+    }
+  }
+
+  private async transcribeNext(ctx: common.UIAbilityContext, ignoreIntervalWait: boolean): Promise<void> {
     // #239 环境声音：转写前逐段判定（不影响正常说话；只有开关打开且模型就绪才分析）。
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
-      const pre = await EnvSound.beforeTranscribe(ctx, this.pending[0]);
+      const checking: PendingJob = this.pending[0];
+      const pre = await EnvSound.beforeTranscribe(ctx, checking);
       if (pre.skip) {
-        const skippedJob: PendingJob = this.pending.shift() as PendingJob;
+        AsrQueue.remove(this.pending, checking);
         this.asrLastErr = '';
         this.asrStatus = `已跳过转写：${pre.reason !== '' ? pre.reason : '疑似影视'}`;
-        log('env_skip_transcribe', `${skippedJob.id}:${pre.verdict}:${pre.reason}:${pre.tags.join('+')}`);
-        this.pendingCount = this.pending.length;
-        SegmentStore.savePending(ctx, this.pending);
+        log('env_skip_transcribe', `${checking.id}:${pre.verdict}:${pre.reason}:${pre.tags.join('+')}`);
+        this.saveAsrQueue(ctx);
         this.syncHeroProgress();
         continue;
       }
-      break;
+      // 仅对刚完成环境分析的录音继续转写。新插入的录音需要自己的判定。
+      if (AsrQueue.indexOf(this.pending, checking) === 0) {
+        break;
+      }
     }
     if (this.pending.length === 0) {
-      this.uploading = false;
-      this.asrStatus = `已跳过转写：${this.asrStatus.replace('已跳过转写：', '')}`;
       Runtime.asrRunning = false;
-      Runtime.asrStatusText = this.asrStatus;
-      this.syncHeroProgress();
       return;
     }
     if (!AsrRouter.ready(ctx)) {
-      this.uploading = false;
       Runtime.asrRunning = false;
-      Runtime.asrStatusText = this.asrStatus;
       return;
     }
     // #244 P1「什么时候转」：只在 WiFi 下转写 / 非实时按间隔成批转写。暂停时录音段留在 pending 队列。
     const gate: string = AsrSchedule.gate(Date.now(), ignoreIntervalWait);
     if (gate !== ASR_GATE_OK) {
-      this.uploading = false;
       if (gate === ASR_GATE_WAIT) {
         this.asrStatus = `还没到转写时间（每 ${AppFlags.asrIntervalMin} 分钟一次）`;
         const left: number = Math.max(1000, AppFlags.asrNextFlushAt - Date.now());
@@ -4665,8 +4684,6 @@ export struct RecordView {
       }
       log('asr_gate_hold', `${gate}:${this.pending.length}`);
       Runtime.asrRunning = false;
-      Runtime.asrStatusText = this.asrStatus;
-      this.syncHeroProgress();
       return;
     }
     const job: PendingJob = this.pending[0];
@@ -4674,11 +4691,17 @@ export struct RecordView {
     log('asr_upload_start', job.id);
     const res: AsrResult = await AsrRouter.transcribe(ctx, job.path, undefined, job.startMs);
     log('asr_done_src', `${job.id}:${res.source}:${res.ok ? 1 : 0}:${res.elapsedMs}ms:${res.segments.length}seg`);
+    const index: number = AsrQueue.indexOf(this.pending, job);
+    if (index < 0) {
+      // 用户已移除这条任务，忽略迟到的结果。
+      Runtime.asrRunning = false;
+      return;
+    }
     if (res.ok) {
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
       await this.writeSegmentResult(ctx, job, res, true);
-      this.pending.shift();
+      AsrQueue.remove(this.pending, job);
       const audioSec: number = res.durationMs / 1000;
       const speed: number = audioSec > 0 && res.elapsedMs > 0 ? audioSec / (res.elapsedMs / 1000) : 0;
       this.asrStatus = `已转写 ${res.segments.length} 句 / ${res.elapsedMs}ms` +
@@ -4697,9 +4720,10 @@ export struct RecordView {
       }
       log('asr_upload_ok', `${job.id}:${res.segments.length}:${res.elapsedMs}:${speed.toFixed(2)}`);
     } else {
-      job.attempts += 1;
+      const failed: PendingJob = this.pending[index];
+      failed.attempts += 1;
       Runtime.asrLastErr = res.err.length > 60 ? res.err.substring(0, 60) : res.err;
-      log('asr_upload_fail', `${job.id}:${job.attempts}:chars=${res.err.length}`);
+      log('asr_upload_fail', `${job.id}:${failed.attempts}:chars=${res.err.length}`);
       if (this.isNetError(res.err)) {
         // 没网（飞行模式/断网/DNS 失败）不是“这段坏了”：音频已经落盘，段留在队列首位
         // 退避重试，等网络回来按顺序补转。以前这种错误累计 5 次就写进 asr_failed 丢弃，
@@ -4707,29 +4731,27 @@ export struct RecordView {
         this.asrStatus = '当前离线：转写排队稍后补（音频已保存）';
         this.asrLastErr = '当前离线';
         Runtime.asrLastErr = '当前离线';
-        this.pendingCount = this.pending.length;
-        SegmentStore.savePending(ctx, this.pending);
-        this.uploading = false;
+        this.saveAsrQueue(ctx);
         Runtime.asrRunning = false;
-        Runtime.asrStatusText = this.asrStatus;
-        this.syncHeroProgress();
         setTimeout(() => {
           this.pumpUploads();
         }, 60 * 1000);
         return;
       }
-      this.asrStatus = `转写失败(${job.attempts})：${res.err.substring(0, 60)}`;
+      this.asrStatus = `转写失败(${failed.attempts})：${res.err.substring(0, 60)}`;
       this.asrLastErr = res.err.length > 40 ? res.err.substring(0, 40) : res.err;
-      if (job.attempts >= 5) {
-        SegmentStore.appendFailed(ctx, job, res.err);
-        this.pending.shift();
+      if (failed.attempts >= 5) {
+        if (!SegmentStore.appendFailed(ctx, failed, res.err)) {
+          this.asrStatus = '无法写入失败记录，录音仍在转写队列';
+          Runtime.asrRunning = false;
+          this.saveAsrQueue(ctx);
+          return;
+        }
+        AsrQueue.remove(this.pending, failed);
         this.asrStatus = '该段转写失败已跳过（可手动重试）';
       }
     }
-    this.pendingCount = this.pending.length;
-    SegmentStore.savePending(ctx, this.pending);
-    this.uploading = false;
-    this.syncHeroProgress();
+    this.saveAsrQueue(ctx);
     if (this.pending.length > 0) {
       setTimeout(() => {
         this.pumpUploads();
@@ -4740,7 +4762,6 @@ export struct RecordView {
       Runtime.asrRunning = false;
       Runtime.asrRunDone = 0;
       Runtime.asrRunTotal = 0;
-      Runtime.asrStatusText = this.asrStatus;
     }
   }
 

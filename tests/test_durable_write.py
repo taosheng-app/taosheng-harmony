@@ -214,6 +214,19 @@ check('保存 WAV+pending 成功才 ack；savePending 失败保留 .pcm', 'const
 check('保存段先 SegmentStore.save 再 savePending 再 ack',
       osa.find('SegmentStore.save(ctx, boosted, epoch, m.index)') < osa.find('const pendingSaved: boolean') <
       osa.find('if (pendingSaved) {') < osa.find('this.spoolAck(ctx, spoolId);', osa.find('if (pendingSaved) {')))
+# 导入、重试可以在 await 期间插入队首，磁盘重载后的对象引用也会变化。
+queue = read(os.path.join(SRC, 'core', 'AsrQueue.ets'))
+pump = block(record, 'private async pumpUploads(', 'private async writeSegmentResult(')
+retry = block(queue, 'static retryFailed(', 'static title(')
+check('环境声判定和转写完成只移除原任务，保留中途插入的录音',
+      'item.id === job.id && item.path === job.path' in queue and 'this.pending.shift()' not in pump and
+      'AsrQueue.remove(this.pending, checking)' in pump and 'AsrQueue.remove(this.pending, job)' in pump)
+check('失败记录写入成功才从待转写队列移除，重试时顺序相反',
+      0 < pump.find('if (!SegmentStore.appendFailed(') < pump.find('AsrQueue.remove(this.pending, failed)') and
+      0 < retry.find('if (!SegmentStore.savePending(') < retry.find('AsrQueue.clearFailed(ctx)'))
+check('重试保留夜间标记和暂时无权读取的录音，处理异常后释放队列',
+      'night: job.night' in af and 'night: r.night === true' in retry and 'unavailable.push(' in retry and
+      0 < pump.find('finally {') < pump.find('this.uploading = false;'))
 init_pos = record.find('this.pending = SegmentStore.loadPending(ctx);')
 rec_init_pos = record.find('SegmentStore.recoverSpool(ctx);')
 check('Record 初始化：先 recoverSpool 再 loadPending', rec_init_pos > 0 and init_pos > rec_init_pos)

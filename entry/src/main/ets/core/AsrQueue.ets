@@ -1,27 +1,13 @@
 /**
  * #247 转写队列状态与失败重试（对齐原版 TranscriptScreen QueueCard）：
- *  - pending 队列在 SegmentStore.pending（Record 内存持有）；
+ *  - 待转写队列由 Record 持有，SegmentStore 保存到 asr_pending.json；
  *  - failed 队列在 files/asr_failed.jsonl（#247 起 appendFailed 写全量任务字段，旧行缺 path 忽略）；
  *  - 状态标题/详情按原版顺序：未就绪 → 正在转写 → 有 N 段没转成功 → 还有 N 段等着转 → 都转完了。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
-import { PendingJob } from './SegmentStore';
-
-export interface FailedRow {
-  id: string;
-  attempts: number;
-  err: string;
-  at: number;
-  path?: string;
-  day?: string;
-  startMs?: number;
-  spkName?: string;
-  spkScore?: number;
-  overlap?: boolean;
-  peakDb?: number;
-}
+import { AtomicFile } from './AtomicFile';
+import { FailedRecord, PendingJob, SegmentStore } from './SegmentStore';
 
 export interface QueueState {
   pending: number;
@@ -31,13 +17,6 @@ export interface QueueState {
   lastErr: string;
   runDone: number;
   runTotal: number;
-}
-
-function dayKey(ms: number): string {
-  const d: Date = new Date(ms);
-  const m: number = d.getMonth() + 1;
-  const da: number = d.getDate();
-  return `${d.getFullYear()}-${m < 10 ? '0' : ''}${m}-${da < 10 ? '0' : ''}${da}`;
 }
 
 function clock(ms: number): string {
@@ -52,103 +31,112 @@ export class AsrQueue {
     return `${ctx.filesDir}/asr_failed.jsonl`;
   }
 
-  static loadFailed(ctx: common.Context): FailedRow[] {
-    const out: FailedRow[] = [];
-    try {
-      const path: string = AsrQueue.path(ctx);
-      if (!fileIo.accessSync(path)) {
-        return out;
-      }
-      const st: fileIo.Stat = fileIo.statSync(path);
-      if (st.size <= 0) {
-        return out;
-      }
-      const buf: ArrayBuffer = new ArrayBuffer(st.size);
-      const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-      const n: number = fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-      const text: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf.slice(0, n)));
-      const lines: string[] = text.split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const line: string = lines[i].trim();
-        if (line === '') {
-          continue;
-        }
-        try {
-          const r: FailedRow = JSON.parse(line) as FailedRow;
-          // 旧版失败行没有音频路径，已无法重试，不计入状态卡也不参与重试。
-          if (r !== null && r !== undefined && r.id !== undefined && r.path !== undefined && r.path !== '') {
-            out.push(r);
-          }
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-    }
-    return out;
+  // 导入和重试会把录音插在队首，磁盘重载还会创建新对象。异步返回后按原任务定位。
+  static indexOf(pending: PendingJob[], job: PendingJob): number {
+    return pending.findIndex((item: PendingJob): boolean => item.id === job.id && item.path === job.path);
   }
 
-  static countFailed(ctx: common.Context): number {
-    return AsrQueue.loadFailed(ctx).length;
-  }
-
-  static saveFailed(ctx: common.Context, rows: FailedRow[]): void {
-    try {
-      const path: string = AsrQueue.path(ctx);
-      if (rows.length === 0) {
-        if (fileIo.accessSync(path)) {
-          fileIo.unlinkSync(path);
-        }
-        return;
-      }
-      const lines: string[] = [];
-      for (let i = 0; i < rows.length; i++) {
-        lines.push(JSON.stringify(rows[i]));
-      }
-      const f: fileIo.File = fileIo.openSync(path,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, `${lines.join('\n')}\n`);
-      fileIo.closeSync(f);
-    } catch (e) {
+  static remove(pending: PendingJob[], job: PendingJob): void {
+    const index: number = AsrQueue.indexOf(pending, job);
+    if (index >= 0) {
+      pending.splice(index, 1);
     }
   }
 
-  /** 清空失败队列（原版「忽略」）。 */
-  static clearFailed(ctx: common.Context): void {
-    AsrQueue.saveFailed(ctx, []);
-  }
-
-  /** 把失败记录还原成待转写任务（只保留音频仍在的；attempts 归零），并清空失败队列。 */
-  static takeFailedAsJobs(ctx: common.Context): PendingJob[] {
-    const rows: FailedRow[] = AsrQueue.loadFailed(ctx);
-    const jobs: PendingJob[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r: FailedRow = rows[i];
-      const p: string = r.path !== undefined ? r.path : '';
-      if (p === '') {
+  private static readFailed(ctx: common.Context): FailedRecord[] {
+    const rows: FailedRecord[] = [];
+    const lines: string[] = AtomicFile.readText(AsrQueue.path(ctx)).split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim() === '') {
         continue;
       }
       try {
-        if (!fileIo.accessSync(p)) {
-          continue;
+        const row: FailedRecord = JSON.parse(lines[i]) as FailedRecord;
+        // 旧版失败行没有音频路径，无法重试。单条损坏不能遮掉之后的有效行。
+        if (row !== null && typeof row.id === 'string' && typeof row.path === 'string' && row.path !== '') {
+          rows.push(row);
         }
       } catch (e) {
         continue;
       }
+    }
+    return rows;
+  }
+
+  static countFailed(ctx: common.Context): number {
+    try {
+      return AsrQueue.readFailed(ctx).length;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  static clearFailed(ctx: common.Context): boolean {
+    try {
+      const path: string = AsrQueue.path(ctx);
+      if (fileIo.accessSync(path)) {
+        fileIo.unlinkSync(path);
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 先保存待转写队列，再清理失败记录。两步之间中断后再次点击重试也只入队一次。 */
+  static retryFailed(ctx: common.Context, pending: PendingJob[]): PendingJob[] {
+    const rows: FailedRecord[] = AsrQueue.readFailed(ctx);
+    const jobs: PendingJob[] = [];
+    const unavailable: string[] = [];
+    const known: Set<string> = new Set<string>(pending.map((job: PendingJob): string => job.path));
+    for (let i = 0; i < rows.length; i++) {
+      const r: FailedRecord = rows[i];
+      const p: string = r.path;
+      if (known.has(p)) {
+        continue;
+      }
+      let accessible: boolean = false;
+      try {
+        accessible = fileIo.accessSync(p);
+      } catch (e) {
+        // 暂时无权读取这段录音，保留失败记录供稍后重试。
+      }
+      if (!accessible) {
+        unavailable.push(JSON.stringify(r));
+        continue;
+      }
+      known.add(p);
       jobs.push({
         id: r.id,
         path: p,
-        day: r.day !== undefined && r.day !== '' ? r.day : dayKey(r.at),
+        day: r.day !== undefined && r.day !== '' ? r.day : SegmentStore.dayOf(r.at),
         startMs: r.startMs !== undefined ? r.startMs : r.at,
         attempts: 0,
         spkName: r.spkName !== undefined ? r.spkName : '',
         spkScore: r.spkScore !== undefined ? r.spkScore : 0,
         overlap: r.overlap === true,
         peakDb: r.peakDb !== undefined ? r.peakDb : 0,
+        night: r.night === true,
       });
     }
-    AsrQueue.clearFailed(ctx);
-    return jobs;
+    if (unavailable.length === rows.length) {
+      throw new Error('no_retryable_jobs');
+    }
+    const merged: PendingJob[] = jobs.concat(pending);
+    if (!SegmentStore.savePending(ctx, merged)) {
+      throw new Error('pending_save_failed');
+    }
+    // 不可访问的文件仍在失败列表。若清理失败，以已经保存的待转写队列为准。
+    if (unavailable.length === 0) {
+      AsrQueue.clearFailed(ctx);
+    } else {
+      try {
+        AtomicFile.writeText(AsrQueue.path(ctx), unavailable.join('\n') + '\n');
+      } catch (e) {
+        return merged;
+      }
+    }
+    return merged;
   }
 
   /** 原版 QueueCard 标题：未就绪 / 正在转写… / 有 N 段没转成功 / 还有 N 段等着转 / 都转完了。 */

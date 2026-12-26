@@ -93,7 +93,7 @@ export class Runtime {
   /** 事件详情点“问问”带入的问题；AskView 激活时消费一次并自动发送（对齐原版 ask.askAbout）。 */
   static askPrefill: string = '';
   /** #247 转写队列控制回调（Record 持有内存 pending 队列，设置页通过它触发同一条真实链路）。 */
-  static asrHook: ((action: string) => void) | null = null;
+  static asrHook: ((action: string) => boolean) | null = null;
   /** #247 手动「现在转写 / 重试」一次性跳过定时与 WiFi 门控。 */
   static asrForceRunOnce: boolean = false;
   /** #247 设置页/首页读取的转写运行态镜像（由 Record 在 pumpUploads 中维护）。 */

@@ -1654,16 +1654,20 @@ export struct SettingsView {
       promptAction.showToast({ message: '录音服务还没准备好', duration: 1600 });
       return;
     }
-    Runtime.asrHook('retry');
+    if (!Runtime.asrHook('retry')) {
+      promptAction.showToast({ message: '未能加入转写队列，请检查录音文件和存储空间', duration: 2000 });
+      return;
+    }
     this.asrUiLastErr = '';
     this.asrUiDetail = '正在重试没转成功的录音…';
   }
 
   private tapAsrIgnore(): void {
-    if (Runtime.asrHook === null) {
-      AsrQueue.clearFailed(getContext() as common.UIAbilityContext);
-    } else {
-      Runtime.asrHook('ignore');
+    const cleared: boolean = Runtime.asrHook === null
+      ? AsrQueue.clearFailed(getContext() as common.UIAbilityContext) : Runtime.asrHook('ignore');
+    if (!cleared) {
+      promptAction.showToast({ message: '未能清空失败记录，请稍后重试', duration: 1600 });
+      return;
     }
     this.asrUiFailed = AsrQueue.countFailed(getContext() as common.UIAbilityContext);
     promptAction.showToast({ message: '已忽略没转成功的录音', duration: 1600 });
@@ -1687,10 +1691,8 @@ export struct SettingsView {
         return;
       }
       await enqueueImportedAudio(ctx, urls[0]);
-      if (Runtime.asrHook !== null) {
-        Runtime.asrHook('reload');
-      }
-      this.asrImportMsg = '已导入 1 段录音，正在排队转写';
+      const ready: boolean = Runtime.asrHook !== null && Runtime.asrHook('reload');
+      this.asrImportMsg = ready ? '已导入 1 段录音，正在排队转写' : '录音已保存，请重新打开应用加载转写队列';
       this.refreshAsrUi();
     } catch (e) {
       const be: Error = e as Error;
