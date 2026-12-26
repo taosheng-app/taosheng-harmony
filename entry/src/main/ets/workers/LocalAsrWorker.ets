@@ -51,6 +51,7 @@ interface PauseChunk {
 }
 
 interface ChunkResult {
+  lang: string;
   start: number;
   end: number;
   text: string;
@@ -559,7 +560,7 @@ function runNpu(wav: WavData, jobId: number): RunOut {
     }
     if (txt !== '') {
       parts.push(txt);
-      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt });
+      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt, lang: clang });
     }
     log('local_asr_npu_chunk', `${jobId}:${ci + 1}/${chunks.length}:${(ch.start / SAMPLE_RATE).toFixed(1)}-${(ch.end / SAMPLE_RATE).toFixed(1)}s:${Date.now() - ct0}ms:${txt.length}chars:ov=${ch.overlap}`);
   }
@@ -588,7 +589,7 @@ function runCpu(rec: OfflineRecognizer, wav: WavData, jobId: number): RunOut {
     }
     if (txt !== '') {
       parts.push(txt);
-      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt });
+      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt, lang: result.lang || '' });
     }
     log('local_asr_chunk', `${jobId}:${ci + 1}/${chunks.length}:${(ch.start / SAMPLE_RATE).toFixed(1)}-${(ch.end / SAMPLE_RATE).toFixed(1)}s:${Date.now() - ct0}ms:${txt.length}chars:ov=${ch.overlap}`);
   }

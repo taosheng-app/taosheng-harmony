@@ -75,7 +75,7 @@ export async function checkAsr(ctx: common.Context, source: string): Promise<Asr
   try {
     let result: AsrResult;
     if (source === ASR_LOCAL) {
-      result = await LocalAsr.transcribe(ctx, tmp);
+      result = await LocalAsr.transcribe(ctx, tmp, { selfTest: true });
     } else if (source === ASR_DOUBAO) {
       result = await DoubaoAsr.transcribe(ctx, tmp, false);
     } else {

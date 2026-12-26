@@ -40,7 +40,7 @@ export struct GuideCard {
 }
 
 @Builder
-export function guideHeading(title: string, description: string) {
+export function guideHeading(title: ResourceStr, description: ResourceStr) {
   Column({ space: 8 }) {
     Text(title).fontSize(20).lineHeight(26).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
     Text(description).fontSize(15).lineHeight(21).fontColor(AppColors.sub)
@@ -48,7 +48,7 @@ export function guideHeading(title: string, description: string) {
 }
 
 @Builder
-export function guideReason(icon: string, title: string, description: string) {
+export function guideReason(icon: string, title: ResourceStr, description: ResourceStr) {
   Row({ space: 14 }) {
     Text(icon).fontSize(16).lineHeight(22)
     Column({ space: 2 }) {

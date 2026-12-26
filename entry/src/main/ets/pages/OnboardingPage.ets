@@ -2,6 +2,8 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { AppColors } from '../common/AppUi';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { LanguageRow } from '../i18n/LanguageRow';
 import { SheetAction } from '../common/SheetAction';
 import { GuideCard, guideHeading, GuideLayout, guideReason } from '../onboarding/GuideLayout';
 import { ModelSetup } from '../onboarding/ModelSetup';
@@ -22,7 +24,7 @@ export struct OnboardingPage {
   @State denied: boolean = false;
   @State notifOk: boolean = false;
   @State notifAsked: boolean = false;
-  @State message: string = '';
+  @State message: ResourceStr = '';
   @StorageProp('recordRunning') running: boolean = false;
 
   aboutToAppear(): void {
@@ -80,14 +82,14 @@ export struct OnboardingPage {
         this.notifOk = await this.enableNotifications(ctx);
         this.notifAsked = true;
         if (!this.notifOk) {
-          this.message = '通知尚未开启，待办提醒可能无法送达。稍后也可以在系统设置中开启。';
+          this.message = $r('app.string.ui_guide_notify_disabled');
           return;
         }
       }
       this.go(2);
     } catch (e) {
       this.denied = !allAllowed(MIC);
-      this.message = this.denied ? '' : '权限状态暂时不可用，请重试。';
+      this.message = this.denied ? '' : $r('app.string.ui_guide_permissions_unavailable');
     } finally {
       this.busy = false;
     }
@@ -99,7 +101,7 @@ export struct OnboardingPage {
     }
     this.busy = true;
     this.notifOk = await this.enableNotifications(getContext(this) as common.UIAbilityContext);
-    this.message = this.notifOk ? '' : '请到系统设置的“通知与状态栏”里允许涛声发送通知。';
+    this.message = this.notifOk ? '' : $r('app.string.ui_guide_allow_notif');
     this.busy = false;
   }
 
@@ -112,11 +114,11 @@ export struct OnboardingPage {
           .animation({ duration: 180 })
       }, (n: number): string => n.toString())
     }.justifyContent(FlexAlign.Center).width('100%').margin({ top: 16 })
-    .accessibilityText('第 ' + Math.min(this.step, 4) + ' 步，共 4 步')
+    .accessibilityText(UiLanguage.text($r('app.string.ui_guide_step'), [Math.min(this.step, 4).toString()]))
   }
 
   @Builder
-  welcomeLine(icon: string, label: string) {
+  welcomeLine(icon: string, label: ResourceStr) {
     Row({ space: 12 }) {
       Text(icon).fontSize(16).lineHeight(22)
       Text(label).fontSize(15).lineHeight(21).layoutWeight(1).fontColor(AppColors.sub)
@@ -125,24 +127,24 @@ export struct OnboardingPage {
 
   @Builder
   welcome() {
-    Blank().height(48)
+    LanguageRow({ compact: true })
     Row({ space: 5 }) {
       ForEach([14, 26, 38, 22, 32, 16], (h: number) => {
         Text('').width(5).height(h).borderRadius(3).backgroundColor(Color.White)
       }, (h: number): string => h.toString())
     }.width(84).height(84).borderRadius(24).justifyContent(FlexAlign.Center).backgroundColor(AppColors.primary)
-    Text('涛声').fontSize(34).fontWeight(FontWeight.Bold).fontColor(AppColors.text).margin({ top: 28 })
-    Text('全天听你说的话，整理成一件件事和待办。').fontSize(16).lineHeight(22)
+    Text($r('app.string.ui_app_title')).fontSize(34).fontWeight(FontWeight.Bold).fontColor(AppColors.text).margin({ top: 28 })
+    Text($r('app.string.ui_guide_intro')).fontSize(16).lineHeight(22)
       .fontWeight(FontWeight.Medium).fontColor(AppColors.text).margin({ top: 10, bottom: 28 })
-    this.welcomeLine('🎙', '有人说话才录，没人说话不录')
-    this.welcomeLine('🔒', '默认在本机转写，录音留在手机里')
-    this.welcomeLine('✨', '自动整理成事件、待办和每日回顾')
+    this.welcomeLine('🎙', $r('app.string.ui_guide_speech_only'))
+    this.welcomeLine('🔒', $r('app.string.ui_guide_private'))
+    this.welcomeLine('✨', $r('app.string.ui_guide_auto_digest'))
   }
 
   @Builder
   welcomeActions() {
-    SheetAction({ label: '开始', run: (): void => this.go(1) })
-    Text('换手机了？从备份恢复').fontSize(13).lineHeight(18).fontColor(AppColors.primary)
+    SheetAction({ label: $r('app.string.ui_action_start'), run: (): void => this.go(1) })
+    Text($r('app.string.ui_guide_restore')).fontSize(13).lineHeight(18).fontColor(AppColors.primary)
       .width('100%').textAlign(TextAlign.Center).padding({ top: 14, bottom: 8 })
       .onClick(() => this.done(true, false))
   }
@@ -150,19 +152,19 @@ export struct OnboardingPage {
   @Builder
   permissions() {
     Blank().height(24)
-    guideHeading('先打开几项必要权限', '系统会依次弹出确认。允许后，涛声会在后台开始聆听。')
+    guideHeading($r('app.string.ui_guide_permissions'), $r('app.string.ui_guide_permission_explainer'))
     Blank().height(24)
     GuideCard() {
-      guideReason('🎙', '麦克风', '用来录下说话的声音。必需。')
-      guideReason('🔔', '通知', '显示后台运行状态，也用来提醒待办。')
-      guideReason('🔋', '不被系统关掉', '录音时启用鸿蒙长时任务，支持切到后台和锁屏后继续收音。')
+      guideReason('🎙', $r('app.string.ui_mic'), $r('app.string.ui_guide_mic_help'))
+      guideReason('🔔', $r('app.string.ui_notifications'), $r('app.string.ui_guide_notification_help'))
+      guideReason('🔋', $r('app.string.ui_guide_keep_alive'), $r('app.string.ui_guide_background_help'))
     }
-    Text('本机转写模型已随包安装，无需再下载。').fontSize(12).lineHeight(16)
+    Text($r('app.string.ui_guide_installed')).fontSize(12).lineHeight(16)
       .fontColor(AppColors.faint).margin({ top: 16 })
     if (this.denied) {
-      Text('没有麦克风权限，涛声就录不了音。可以再试一次，或到系统设置里手动打开。')
+      Text($r('app.string.ui_guide_mic_denied'))
         .fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 16 })
-      Text('去系统设置').fontSize(13).fontColor(AppColors.primary).padding({ top: 10, bottom: 12 })
+      Text($r('app.string.ui_open_system_settings')).fontSize(13).fontColor(AppColors.primary).padding({ top: 10, bottom: 12 })
         .onClick(() => { this.allow(true); })
     } else if (this.message) {
       Text(this.message).fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 16 })
@@ -171,55 +173,55 @@ export struct OnboardingPage {
 
   @Builder
   permissionActions() {
-    SheetAction({ label: this.busy ? '正在请求…' : (this.denied ? '再试一次' :
-      (this.micOk && (this.notifOk || this.notifAsked) ? '继续' : '允许并继续')),
+    SheetAction({ label: this.busy ? $r('app.string.ui_requesting') : (this.denied ? $r('app.string.ui_retry') :
+      (this.micOk && (this.notifOk || this.notifAsked) ? $r('app.string.ui_continue') : $r('app.string.ui_guide_allow'))),
       available: !this.busy, run: (): void => { this.allow(); } })
   }
 
   @Builder
   extras() {
     Blank().height(32)
-    guideHeading('基本设置好了 🎉', '还有几项可以让涛声更好用，要现在设置吗？以后也能在设置里找到。')
+    guideHeading($r('app.string.ui_guide_success'), $r('app.string.ui_guide_finish_help'))
     Blank().height(24)
     GuideCard() {
-      guideReason('🔋', '后台保活', '检查录音和通知状态，了解如何保持后台运行。')
-      guideReason('☁️', '备份', '换手机、误删后可以恢复文字和设置。')
-      guideReason('📮', '推送', '把每日回顾送到常用的邮箱或网盘。')
-      guideReason('📍', '足迹', '记下每天去过哪，事件上显示当时在哪。')
+      guideReason('🔋', $r('app.string.ui_background_activity'), $r('app.string.ui_guide_background_status'))
+      guideReason('☁️', $r('app.string.ui_backup_short'), $r('app.string.ui_guide_backup_help'))
+      guideReason('📮', $r('app.string.ui_push_short'), $r('app.string.ui_guide_push_help'))
+      guideReason('📍', $r('app.string.ui_location_short'), $r('app.string.ui_guide_location_help'))
     }
   }
 
   @Builder
   extrasActions() {
-    SheetAction({ label: '现在设置', run: (): void => this.go(5) })
+    SheetAction({ label: $r('app.string.ui_guide_now'), run: (): void => this.go(5) })
     Blank().height(10)
-    SheetAction({ label: '直接开始', secondary: true, run: (): void => this.done(false, true) })
+    SheetAction({ label: $r('app.string.ui_guide_skip'), secondary: true, run: (): void => this.done(false, true) })
   }
 
   @Builder
   keepAlive() {
     Blank().height(24)
-    guideHeading('让涛声在后台不被关掉', '录音期间请保留后台任务，避免从最近任务中清理涛声。')
+    guideHeading($r('app.string.ui_guide_background'), $r('app.string.ui_guide_recents'))
     Blank().height(20)
     GuideCard() {
-      guideReason('🎙', '麦克风', this.micOk ? '✓ 已允许' : '请到系统设置里打开麦克风权限。')
-      guideReason('🔋', '后台录音', this.running ? '✓ 正在聆听' : '录音开始后会自动申请后台长时任务。')
-      guideReason('🔔', '通知', this.notifOk ? '✓ 已开启' : '待办到点后，涛声会通过通知提醒你。')
+      guideReason('🎙', $r('app.string.ui_mic'), this.micOk ? $r('app.string.ui_guide_allowed') : $r('app.string.ui_guide_mic_how'))
+      guideReason('🔋', $r('app.string.ui_background_recording'), this.running ? $r('app.string.ui_guide_listening') : $r('app.string.ui_guide_background_auto'))
+      guideReason('🔔', $r('app.string.ui_notifications'), this.notifOk ? $r('app.string.ui_guide_enabled') : $r('app.string.ui_guide_reminders'))
       if (!this.notifOk) {
-        Text('去设置').fontSize(13).fontColor(AppColors.primary).enabled(!this.busy)
+        Text($r('app.string.ui_go_settings')).fontSize(13).fontColor(AppColors.primary).enabled(!this.busy)
           .padding({ left: 32, top: 4, bottom: 12 }).onClick(() => { this.retryNotifications(); })
       }
     }
     if (!this.notifOk && this.message) {
       Text(this.message).fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 10 })
     }
-    Text('备份、推送、足迹可以在今天页顶部的“继续完善”里接着设置。')
+    Text($r('app.string.ui_guide_checklist'))
       .fontSize(12).lineHeight(16).fontColor(AppColors.faint).margin({ top: 12 })
   }
 
   @Builder
   enter() {
-    SheetAction({ label: '进入涛声', available: !this.busy, run: (): void => this.done(false, false) })
+    SheetAction({ label: $r('app.string.ui_guide_enter'), available: !this.busy, run: (): void => this.done(false, false) })
   }
 
   build() {
@@ -229,17 +231,17 @@ export struct OnboardingPage {
       }
       Column() {
         if (this.step === 0) {
-          GuideLayout({ content: this.welcome, actions: this.welcomeActions })
+          GuideLayout({ content: () => { this.welcome() }, actions: () => { this.welcomeActions() } })
         } else if (this.step === 1) {
-          GuideLayout({ content: this.permissions, actions: this.permissionActions })
+          GuideLayout({ content: () => { this.permissions() }, actions: () => { this.permissionActions() } })
         } else if (this.step === 2) {
           ModelSetup({ busy: $busy, next: (): void => this.go(3) })
         } else if (this.step === 3) {
           TrySpeech({ since: this.since, next: (): void => this.go(4) })
         } else if (this.step === 4) {
-          GuideLayout({ content: this.extras, actions: this.extrasActions })
+          GuideLayout({ content: () => { this.extras() }, actions: () => { this.extrasActions() } })
         } else {
-          GuideLayout({ content: this.keepAlive, actions: this.enter })
+          GuideLayout({ content: () => { this.keepAlive() }, actions: () => { this.enter() } })
         }
       }.layoutWeight(1).width('100%')
     }.width('100%').height('100%').backgroundColor(AppColors.bg)

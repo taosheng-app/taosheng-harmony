@@ -9,6 +9,7 @@ import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DigestEvent, DigestItem, Digest, AskReply } from './Digest';
 import { MemoryStore, TodoItem } from './MemoryStore';
+import { PromptPack } from '../i18n/ContentLanguage';
 import { Prompts, promptStamp } from './Prompts';
 
 function log(k: string, v: string | number): void {
@@ -155,7 +156,9 @@ export class Diary {
 
   static async generate(ctx: common.Context, day: string): Promise<ReviewDoc> {
     const now: number = Date.now();
-    const tpl: string = Prompts.text(ctx, 'review').replace('{{APP_NAME}}', '涛声');
+    const packLanguage: PromptPack = new PromptPack(ctx);
+    const tpl: string = PromptPack.fill(Prompts.text(ctx, 'review', packLanguage),
+      { 'APP_NAME': packLanguage.text('app_name') });
     const stamp: string = promptStamp(tpl);
     const fail = (err: string): ReviewDoc => {
       const d: ReviewDoc = {

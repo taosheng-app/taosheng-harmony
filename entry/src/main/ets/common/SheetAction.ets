@@ -1,9 +1,10 @@
+import { UiLanguage } from '../i18n/UiLanguage';
 import { AppColors } from './AppUi';
 
 /** 全宽操作。与 Android 的 ActionButton 共用字号和内边距，放大文字时允许换行。 */
 @Component
 export struct SheetAction {
-  @Prop label: string = '';
+  @Prop label: ResourceStr = '';
   @Prop secondary: boolean = false;
   @Prop danger: boolean = false;
   @Prop available: boolean = true;
@@ -20,7 +21,7 @@ export struct SheetAction {
     .width('100%').constraintSize({ minHeight: 49 }).borderRadius(16)
     .backgroundColor(this.danger ? AppColors.dangerSoft : (this.secondary ? AppColors.fill : AppColors.action))
     .enabled(this.available)
-    .accessibilityText(this.label)
+    .accessibilityText(UiLanguage.resolve(this.label))
     .onClick(() => {
       if (this.available) {
         this.run();

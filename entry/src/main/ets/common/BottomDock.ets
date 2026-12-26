@@ -80,17 +80,24 @@ export class TabNav {
 export struct BottomDock {
   /** 当前页签：today/ask/memory/todo/settings。 */
   @Prop active: string = 'today';
+  @StorageProp('uiLocale') locale: string = 'zh-Hans';
+
+  private paddingX(): number {
+    return this.locale.startsWith('zh-') ? 13 : 7;
+  }
 
   @Builder
-  dockItem(key: string, label: string) {
+  dockItem(key: string, label: Resource) {
     Row() {
       Text(label)
-        .fontSize(15)
+        .fontSize(15).minFontSize(11).maxFontSize(15)
         .fontWeight(this.active === key ? FontWeight.Medium : FontWeight.Regular)
         .fontColor(this.active === key ? AppColors.primary : AppColors.sub)
         .maxLines(1)
     }
-    .padding({ left: 13, right: 13, top: 10, bottom: 10 })
+    .constraintSize({ minWidth: 44 })
+    .flexShrink(1)
+    .padding({ left: this.paddingX(), right: this.paddingX(), top: 10, bottom: 10 })
     .justifyContent(FlexAlign.Center)
     .borderRadius(22)
     .backgroundColor(this.active === key ? AppColors.primarySoft : Color.Transparent)
@@ -104,11 +111,11 @@ export struct BottomDock {
 
   build() {
     Row({ space: 0 }) {
-      this.dockItem('today', '今天')
-      this.dockItem('ask', '问问')
-      this.dockItem('memory', '记忆')
-      this.dockItem('todo', '待办')
-      this.dockItem('settings', '设置')
+      this.dockItem('today', $r('app.string.ui_today'))
+      this.dockItem('ask', $r('app.string.ui_ask'))
+      this.dockItem('memory', $r('app.string.ui_memory'))
+      this.dockItem('todo', $r('app.string.ui_todo'))
+      this.dockItem('settings', $r('app.string.ui_settings'))
     }
     .padding(5)
     // #225：用户要保留的是原版悬浮胶囊本体；透明的是胶囊后面的整层页面遮罩，

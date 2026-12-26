@@ -1,0 +1,21 @@
+{
+  "string": [
+    {"name": "ui_asr_language", "value": "Spoken language"},
+    {"name": "ui_asr_auto", "value": "Detect automatically"},
+    {"name": "ui_asr_follow", "value": "Match the interface"},
+    {"name": "ui_asr_auto_tip", "value": "Detect the language spoken. Chinese follows the interface script. Choosing a fixed language uses the CPU."},
+    {"name": "ui_asr_follow_tip", "value": "Recognize speech in the interface language. Use automatic detection for mixed languages or Cantonese."},
+    {"name": "ui_asr_mandarin", "value": "Mandarin"},
+    {"name": "ui_asr_cantonese", "value": "Cantonese"},
+    {"name": "ui_asr_english", "value": "English"},
+    {"name": "ui_asr_japanese", "value": "Japanese"},
+    {"name": "ui_asr_korean", "value": "Korean"},
+    {"name": "ui_asr_local_title", "value": "SenseVoice · On device"},
+    {"name": "ui_asr_light_title", "value": "Paraformer Small · On device"},
+    {"name": "ui_asr_local_detail", "value": "Audio stays on this phone. The interval below controls how often it is transcribed. Automatic detection can use the NPU on supported devices with the required model."},
+    {"name": "ui_asr_light_detail", "value": "Audio stays on this phone. The compact model only supports Mandarin."},
+    {"name": "ui_asr_light_help", "value": "To transcribe English, Cantonese, Japanese or Korean, switch to SenseVoice in Recording."},
+    {"name": "ui_asr_check_mic", "value": "On device"},
+    {"name": "ui_asr_cloud", "value": "Custom service"}
+  ]
+}

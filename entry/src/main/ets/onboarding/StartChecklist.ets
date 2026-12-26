@@ -10,8 +10,8 @@ import { AppFlags, Settings } from '../core/Settings';
 import { GuideCard } from './GuideLayout';
 
 interface SetupStep {
-  label: string;
-  detail: string;
+  label: Resource;
+  detail: Resource;
   page: string;
   done: boolean;
 }
@@ -59,23 +59,23 @@ export struct StartChecklist {
     }
     const steps: SetupStep[] = [];
     if (!this.running && !this.sleeping) {
-      steps.push({ label: '开始聆听', detail: '允许麦克风和通知，有人说话才会录', page: 'capture', done: false });
+      steps.push({ label: $r('app.string.ui_guide_begin'), detail: $r('app.string.ui_guide_begin_help'), page: 'capture', done: false });
     }
     if (!AsrRouter.ready(ctx)) {
-      steps.push({ label: '选择转写方式', detail: '用本机模型转写，或配置云端转写', page: 'transcript', done: false });
+      steps.push({ label: $r('app.string.ui_guide_asr'), detail: $r('app.string.ui_guide_asr_help'), page: 'transcript', done: false });
     }
     if (Providers.ordered().length === 0) {
-      steps.push({ label: '设置整理模型', detail: '填一个大模型密钥，把原话整理成事和待办', page: 'model', done: false });
+      steps.push({ label: $r('app.string.ui_guide_summary'), detail: $r('app.string.ui_guide_summary_help'), page: 'model', done: false });
     }
     if (AsrRouter.isLocal()) {
-      steps.push({ label: '区分说话人', detail: '转写时分出不同的人', page: 'transcript', done: AppFlags.separateSpeakers });
+      steps.push({ label: $r('app.string.ui_guide_speakers'), detail: $r('app.string.ui_guide_speaker_help'), page: 'transcript', done: AppFlags.separateSpeakers });
     }
-    steps.push({ label: '后台不被关掉', detail: '允许通知，查看后台录音状态', page: 'capture', done: notifications });
-    steps.push({ label: '设置备份', detail: '定期保存记录，换手机也能恢复', page: 'backup', done: AppFlags.lastBackupAt > 0 });
+    steps.push({ label: $r('app.string.ui_guide_stay_active'), detail: $r('app.string.ui_guide_check_background'), page: 'capture', done: notifications });
+    steps.push({ label: $r('app.string.ui_guide_backup'), detail: $r('app.string.ui_guide_restore_help'), page: 'backup', done: AppFlags.lastBackupAt > 0 });
     const mail: MailCfg = MailPush.load(ctx);
     const channelReady: boolean = AppFlags.pushChannel === 'mail' ? mail.enabled && mailReady(mail) : Nutstore.load(ctx);
-    steps.push({ label: '设置推送', detail: '把每日回顾送到邮箱或网盘', page: 'push', done: channelReady && AppFlags.autoPush });
-    steps.push({ label: '足迹', detail: '记下每天去过哪，事件上显示当时在哪', page: 'location', done: AppFlags.locationOn });
+    steps.push({ label: $r('app.string.ui_guide_delivery'), detail: $r('app.string.ui_guide_delivery_help'), page: 'push', done: channelReady && AppFlags.autoPush });
+    steps.push({ label: $r('app.string.ui_location_short'), detail: $r('app.string.ui_guide_location_tip'), page: 'location', done: AppFlags.locationOn });
     this.completed = steps.filter((s: SetupStep) => s.done).length;
     this.upcoming = steps.findIndex((s: SetupStep) => !s.done);
     if (this.completed === steps.length) {
@@ -113,21 +113,21 @@ export struct StartChecklist {
       if (this.steps.length > 0 && !this.dismissed) {
         GuideCard({ inset: 10 }) {
           Row({ space: 8 }) {
-            Text('继续完善').fontSize(16).lineHeight(22).fontColor(AppColors.text).fontWeight(FontWeight.Medium)
+            Text($r('app.string.ui_guide_finish')).fontSize(16).lineHeight(22).fontColor(AppColors.text).fontWeight(FontWeight.Medium)
             Text(`${this.completed} / ${this.steps.length}`).fontSize(12).fontColor(AppColors.primary)
             Blank()
-            Text('不再显示').fontSize(12).lineHeight(16).fontColor(AppColors.faint).padding(6)
+            Text($r('app.string.ui_guide_hide')).fontSize(12).lineHeight(16).fontColor(AppColors.faint).padding(6)
               .onClick(() => Settings.dismissStartChecklist(getContext(this) as common.UIAbilityContext, true))
           }.width('100%')
           Row({ space: 4 }) {
             ForEach(this.steps, (step: SetupStep) => {
               Text('').layoutWeight(1).height(4).borderRadius(2)
                 .backgroundColor(step.done ? AppColors.primary : AppColors.track)
-            }, (s: SetupStep): string => s.page + s.label + s.done.toString())
+            }, (s: SetupStep): string => s.page + s.label.id.toString() + s.done.toString())
           }.width('100%').padding({ top: 6, bottom: 6 })
           ForEach(this.steps, (step: SetupStep, i: number) => {
             this.stepRow(step, i)
-          }, (s: SetupStep, i: number): string => s.label + i.toString() + s.done.toString())
+          }, (s: SetupStep, i: number): string => s.label.id.toString() + i.toString() + s.done.toString())
         }
         Blank().height(16)
       }

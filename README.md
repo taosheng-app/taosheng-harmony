@@ -7,7 +7,8 @@
 ## 开始开发
 
 - [命令行构建和模型校验](docs/BUILD.md)
-- [模块入口和维护顺序](docs/ARCHITECTURE.md)
+- [模块入口和维护顺序](docs/ARCHITECTURE.md) · [用户流程对照](docs/PARITY.md)
+- [语言与提示词维护](docs/LANGUAGES.md)
 - [鸿蒙平台经验](docs/HARMONY_NOTES.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 开发与交接

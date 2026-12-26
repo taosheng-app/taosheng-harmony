@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "濤聲 HarmonyOS 原生用戶端，提供本機錄音、轉寫與整理"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "濤聲在手機上將全天錄音轉成記憶、待辦與事件"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "濤聲"
+    },
+    {
+      "name": "mic_reason",
+      "value": "用於全天錄音、本機語音辨識與睡眠監測，錄音預設只存放在本機"
+    },
+    {
+      "name": "background_reason",
+      "value": "在螢幕鎖定或切換至背景時維持錄音與睡眠監測，避免漏錄"
+    },
+    {
+      "name": "location_reason",
+      "value": "記下今天到過的地點，整理事件時可判斷當時在哪裡。位置只存放在這台手機上。"
+    },
+    {
+      "name": "calendar_reason",
+      "value": "將選取的待辦加入手機行事曆，撤銷時只會移除濤聲新增的項目。"
+    },
+    {
+      "name": "widget_label",
+      "value": "濤聲快捷操作"
+    },
+    {
+      "name": "widget_desc",
+      "value": "查看聆聽狀態和最近一句話，輕點即可暫停、標記重點、新增待辦或開啟濤聲。"
+    },
+    {
+      "name": "widget_todo_label",
+      "value": "今日待辦"
+    },
+    {
+      "name": "widget_todo_desc",
+      "value": "查看今天還有幾項待辦，點按 ＋ 即可新增一項。"
+    }
+  ]
+}

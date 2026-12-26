@@ -1,0 +1,19 @@
+{
+  "string": [
+    {"name": "ui_settings_night_hint", "value": "记录睡眠、鼾声、咳嗽和梦话"},
+    {"name": "ui_push_when", "value": "什么时候推"},
+    {"name": "ui_minutes_before", "value": "提前 {0} 分钟"},
+    {"name": "ui_daily_at", "value": "每天 {0}"},
+    {"name": "ui_settings_search", "value": "搜索设置"},
+    {"name": "ui_settings_none", "value": "没有找到相关设置"},
+    {"name": "ui_today_header", "value": "{0} · {1}"},
+    {"name": "ui_storage_hint", "value": "录音、文字和备份"},
+    {"name": "ui_settings_model_check", "value": "待配置"},
+    {"name": "ui_settings_health", "value": "设置体检"},
+    {"name": "ui_screen_time", "value": "屏幕时间"},
+    {"name": "ui_hotwords", "value": "热词识别"},
+    {"name": "ui_prompts", "value": "整理指令"},
+    {"name": "ui_settings_search_hint", "value": "搜索设置，如「耗电」「不录」"},
+    {"name": "ui_settings_search_none", "value": "没找到“{0}”，换个说法试试"}
+  ]
+}

@@ -1,3 +1,4 @@
+import { speechPreference } from '../i18n/SpeechLanguage';
 /**
  * 设置持久化：档位 / 线程数 / arena 开关。
  * 存储：preferences('taosheng_settings')，启动时读入 Runtime，改档时写回。
@@ -119,7 +120,7 @@ export class AppFlags {
   static classModeUntil: number = 0;
   /** #247 豆包没听出字时用自定义服务补（原版 doubaoFallback，默认关）。 */
   static doubaoFallback: boolean = false;
-  /** #247 本地离线来源语言选择（auto/zh/en/ja/ko/yue；SenseVoice 用，本期仅持久化与展示）。 */
+  /** SenseVoice 可按语音自动识别，或跟随界面或指定单一语种。 */
   static localLang: string = 'auto';
   /** #247 用量估算单价（留空=不估算；字符串便于原样回显）。 */
   static pricePrompt: string = '';
@@ -373,7 +374,7 @@ export class Settings {
       AppFlags.classModeUntil = Number.isNaN(cm) ? 0 : cm;
       AppFlags.doubaoFallback = p.getSync(KEY_DOUBAO_FALLBACK, false) as boolean;
       const ll: string = p.getSync(KEY_LOCAL_LANG, 'auto') as string;
-      AppFlags.localLang = (ll === 'zh' || ll === 'en' || ll === 'ja' || ll === 'ko' || ll === 'yue') ? ll : 'auto';
+      AppFlags.localLang = speechPreference(ll);
       AppFlags.pricePrompt = p.getSync(KEY_PRICE_PROMPT, '') as string;
       AppFlags.priceCompletion = p.getSync(KEY_PRICE_COMPLETION, '') as string;
       AppFlags.priceAsrHour = p.getSync(KEY_PRICE_ASR_HOUR, '') as string;
@@ -504,7 +505,7 @@ export class Settings {
   }
 
   static saveLocalLang(ctx: common.Context, lang: string): void {
-    AppFlags.localLang = (lang === 'zh' || lang === 'en' || lang === 'ja' || lang === 'ko' || lang === 'yue') ? lang : 'auto';
+    AppFlags.localLang = speechPreference(lang);
     Settings.put(ctx, KEY_LOCAL_LANG, AppFlags.localLang);
   }
 

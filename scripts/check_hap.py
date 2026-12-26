@@ -8,6 +8,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+from check_i18n import check_languages
 from fetch_models import CHUNK, GROUPS, REPO_ROOT
 
 DEFAULT_HAP = REPO_ROOT / "entry/build/default/outputs/default/entry-default-unsigned.hap"
@@ -32,6 +33,7 @@ def check_hap(path: Path) -> None:
         for name in RUNTIME_FILES:
             if hap.getinfo(name).file_size == 0:
                 raise ValueError(f"{name} 为空")
+        check_languages(hap)
         for group in GROUPS:
             for model in group.files:
                 name = "resources/rawfile/" + model.path

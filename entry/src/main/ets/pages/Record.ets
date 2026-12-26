@@ -1,3 +1,4 @@
+import { UiLanguage } from '../i18n/UiLanguage';
 /**
  * 阶段 1 录音页：开始/停止录音、实时分段、双档切换、麦克风回环自测。
  * 纪律：hilog 统一 [TAOSHENG] key=value，便于 hdc 抓取验收。
@@ -412,6 +413,7 @@ function writeSilenceWavFile(path: string, dataLen: number): void {
 
 @Component
 export struct RecordView {
+  @StorageProp('uiLocale') uiLocale: string = 'zh-Hans';
   /** #194 方案 B：作为 MainShell「今天」页签常驻嵌入。active=当前是否显示；bottomPad=底部悬浮胶囊预留。 */
   @Prop embedded: boolean = false;
   @Prop @Watch('onActiveChange') active: boolean = true;
@@ -9582,32 +9584,27 @@ export struct RecordView {
     promptAction.showToast({ message: n > 0 ? `已接受 ${n} 条` : '没有待确认' });
   }
 
-  private weekLabel(): string {
-    const weeks: string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-    return weeks[this.homeDateOf(this.dayOffset).getDay()];
-  }
-
   private dayPrefix(): string {
     if (this.dayOffset === 0) {
-      return '今天';
+      return UiLanguage.text($r('app.string.ui_today'));
     }
     if (this.dayOffset === 1) {
-      return '昨天';
+      return UiLanguage.text($r('app.string.ui_yesterday'));
     }
     if (this.dayOffset === 2) {
-      return '前天';
+      return UiLanguage.text($r('app.string.ui_before_yesterday'));
     }
     return '';
   }
 
   private headerLine(): string {
-    const p: string = this.dayPrefix();
-    return p === '' ? this.weekLabel() : `${p} · ${this.weekLabel()}`;
+    const weekday: string = UiLanguage.date(this.homeDateOf(this.dayOffset), this.uiLocale, true);
+    const prefix: string = this.dayPrefix();
+    return prefix ? UiLanguage.text($r('app.string.ui_today_header'), [prefix, weekday]) : weekday;
   }
 
   private monthDayLabel(): string {
-    const d: Date = this.homeDateOf(this.dayOffset);
-    return `${d.getMonth() + 1}月${d.getDate()}日`;
+    return UiLanguage.date(this.homeDateOf(this.dayOffset), this.uiLocale);
   }
 
   /** 原版 SearchButton：40vp 淡橙圆 + 18vp 放大镜（与主题胶囊同款）。 */
@@ -9701,7 +9698,7 @@ export struct RecordView {
         Text(this.headerLine())
           .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
         Text(this.monthDayLabel())
-          .fontSize(32).lineHeight(38).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+          .fontSize(32).minFontSize(20).maxFontSize(32).maxLines(1).lineHeight(38).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
@@ -9716,12 +9713,6 @@ export struct RecordView {
     .width('100%')
     .padding({ left: 4, right: 4 })
     .alignItems(VerticalAlign.Bottom)
-  }
-
-  private dateLabel(): string {
-    const d: Date = this.homeDateOf(this.dayOffset);
-    const weeks: string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${weeks[d.getDay()]}`;
   }
 
   // ===================== #314 首页多选 / 批量操作面板 UI =====================

@@ -14,6 +14,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AsrResult, AsrSegment } from './CloudAsr';
 import { AppFlags } from './Settings';
 import { Hotwords } from './Hotwords';
+import { ContentLanguage } from '../i18n/ContentLanguage';
+import { recognitionCode } from '../i18n/SpeechLanguage';
+import { SpeechText } from '../i18n/SpeechText';
 import { Runtime } from './Runtime';
 import { TIER_SENSE_VOICE } from './ModelTier';
 
@@ -30,6 +33,7 @@ function log(k: string, v: string | number): void {
 }
 
 interface LocalChunkMsg {
+  lang?: string;
   start: number;
   end: number;
   text: string;
@@ -55,6 +59,7 @@ interface LocalWaiter {
 }
 
 export interface LocalAsrOptions {
+  selfTest?: boolean;
   tier?: number;
   language?: string;
 }
@@ -85,7 +90,7 @@ export class LocalAsr {
 
   private static optsKey(tier: number | undefined, language: string | undefined): string {
     const useTier: number = tier !== undefined && tier > 0 ? tier : Runtime.tier;
-    const useLang: string = language !== undefined ? language : AppFlags.localLang;
+    const useLang: string = LocalAsr.resolveLang(language);
     return `${useTier}:${Runtime.numThreads}:${Runtime.arenaOff ? 1 : 0}:${useLang}`;
   }
 
@@ -94,7 +99,7 @@ export class LocalAsr {
   }
 
   private static resolveLang(language: string | undefined): string {
-    return language !== undefined ? language : AppFlags.localLang;
+    return recognitionCode(language ?? AppFlags.localLang, ContentLanguage.current);
   }
 
   private static disarmIdle(): void {
@@ -270,7 +275,23 @@ export class LocalAsr {
     return loading;
   }
 
-  static async transcribe(ctx: common.Context, path: string, opts?: LocalAsrOptions): Promise<AsrResult> {
+  private static scheduled: Promise<void> = Promise.resolve();
+
+  /** 同一个 worker 依次解码。入队时固定语种和档位，切换设置不终止在途文件。 */
+  static transcribe(ctx: common.Context, path: string, opts?: LocalAsrOptions): Promise<AsrResult> {
+    const locale: string = ContentLanguage.current;
+    const tier: number = LocalAsr.resolveTier(opts?.tier);
+    const language: string = LocalAsr.resolveLang(opts?.language);
+    const selfTest: boolean = opts?.selfTest === true;
+    const task: Promise<AsrResult> = LocalAsr.scheduled.then((): Promise<AsrResult> => {
+      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest);
+    });
+    LocalAsr.scheduled = task.then((): void => {}, (): void => {});
+    return task;
+  }
+
+  private static async decode(ctx: common.Context, path: string, tier: number, lang: string,
+    locale: string, selfTest: boolean): Promise<AsrResult> {
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
@@ -285,9 +306,8 @@ export class LocalAsr {
     }
     // 粗估时长仅用于进度；worker 回报的 durMs 会覆盖它（兼容非 16k 导入音频）。
     out.durationMs = Math.max(0, Math.round((size - 44) / 32));
-    const tier: number | undefined = opts !== undefined ? opts.tier : undefined;
-    const lang: string | undefined = opts !== undefined ? opts.language : undefined;
-    const useTier: number = LocalAsr.resolveTier(tier);
+    const useTier: number = tier;
+    const requested: string = useTier === TIER_SENSE_VOICE ? lang : 'zh';
     out.modelTag = useTier === TIER_SENSE_VOICE ? '本地·SenseVoice' : '本地·paraformer-small';
     const ok: boolean = await LocalAsr.ensure(ctx, tier, lang);
     const w: worker.ThreadWorker | undefined = LocalAsr.worker;
@@ -336,8 +356,11 @@ export class LocalAsr {
     for (let i = 0; i < rawSegs.length; i++) {
       const raw: LocalChunkMsg = rawSegs[i];
       let sText: string = raw.text.trim();
-      if (AppFlags.hotwordFix && sText !== '') {
+      if (!selfTest && AppFlags.hotwordFix && sText !== '') {
         sText = Hotwords.correct(sText).text;
+      }
+      if (!selfTest) {
+        sText = SpeechText.render(sText, locale, raw.lang ?? '', requested);
       }
       if (sText === '') {
         continue;
@@ -349,10 +372,12 @@ export class LocalAsr {
     }
     if (rawSegs.length > 0) {
       text = parts.join('');
-    } else if (AppFlags.hotwordFix && text !== '') {
+    } else if (!selfTest && text !== '') {
       // 兼容旧 worker 只回整段 text 的情况。
-      const fixed = Hotwords.correct(text);
-      text = fixed.text;
+      if (AppFlags.hotwordFix) {
+        text = Hotwords.correct(text).text;
+      }
+      text = SpeechText.render(text, locale, res.lang, requested);
     }
     if (text !== '' && segs.length === 0) {
       segs.push({

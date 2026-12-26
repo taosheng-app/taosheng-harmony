@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { AppColors } from '../common/AppUi';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { SheetAction } from '../common/SheetAction';
 import { AsrRouter } from '../core/AsrRouter';
 import { Digest } from '../core/Digest';
@@ -12,7 +13,7 @@ import { GuideCard, guideHeading, GuideLayout } from './GuideLayout';
 export struct ModelSetup {
   @Link busy: boolean;
   @State keyText: string = '';
-  @State message: string = '';
+  @State message: ResourceStr = '';
   @State activeModel: string = '';
   @State cannotRead: boolean = false;
   next: () => void = () => {};
@@ -36,7 +37,7 @@ export struct ModelSetup {
     try {
       await (getContext(this) as common.UIAbilityContext).openLink(this.preset.keyUrl);
     } catch (e) {
-      this.message = '请用浏览器打开 ' + this.preset.keyUrl;
+      this.message = UiLanguage.text($r('app.string.ui_open_browser'), [this.preset.keyUrl]);
     }
   }
 
@@ -59,7 +60,7 @@ export struct ModelSetup {
       if (!test.ok) {
         this.message = test.msg;
       } else if (!Providers.upsert(ctx, rec)) {
-        this.message = '连接成功，密钥未保存。请检查设备安全存储后重试。';
+        this.message = $r('app.string.ui_guide_secure_error');
       } else {
         Digest.refreshProviders(ctx);
         this.keyText = '';
@@ -67,7 +68,7 @@ export struct ModelSetup {
       }
     } catch (e) {
       if (this.alive) {
-        this.message = '没连上，请检查网络和密钥后重试';
+        this.message = $r('app.string.ui_guide_connect_error');
       }
     } finally {
       this.busy = false;
@@ -75,7 +76,7 @@ export struct ModelSetup {
   }
 
   @Builder
-  instruction(order: number, label: string) {
+  instruction(order: number, label: ResourceStr) {
     Row({ space: 12 }) {
       Text(order.toString()).fontSize(12).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
         .width(24).height(24).borderRadius(12).backgroundColor(AppColors.primarySoft).textAlign(TextAlign.Center)
@@ -85,29 +86,29 @@ export struct ModelSetup {
 
   @Builder
   content() {
-    Text(AsrRouter.isLocal() ? '✓ 本机转写模型已随包安装' : AsrRouter.voiceSummary())
+    Text(AsrRouter.isLocal() ? $r('app.string.ui_guide_ready') : AsrRouter.voiceSummary())
       .fontColor(AppColors.sub).fontSize(13).lineHeight(18).margin({ top: 20, bottom: 20 })
     if (this.activeModel) {
-      guideHeading('配置整理模型', '已使用当前设置。之后可以在“设置 → 整理模型”中切换。')
+      guideHeading($r('app.string.ui_guide_config_model'), $r('app.string.ui_guide_using_config'))
       Blank().height(20)
       GuideCard({ inset: 16 }) {
-        Text('✓ 可以用了').fontSize(13).fontColor(AppColors.success)
+        Text($r('app.string.ui_guide_model_works')).fontSize(13).fontColor(AppColors.success)
         Text(this.activeModel).fontSize(15).lineHeight(21).fontColor(AppColors.text).margin({ top: 6 })
       }
     } else if (this.cannotRead) {
-      guideHeading('配置整理模型', '无法读取设备上的模型密钥。原设置已保留，请解锁设备后到设置里重试。')
+      guideHeading($r('app.string.ui_guide_config_model'), $r('app.string.ui_guide_model_locked'))
     } else {
-      guideHeading('配置整理模型', '填一个 DeepSeek 密钥，就能把原话整理成事件、待办和每日回顾。整理时会将相关文字发给服务商，费用由服务商收取。')
+      guideHeading($r('app.string.ui_guide_config_model'), $r('app.string.ui_guide_model_help'))
       Blank().height(20)
       GuideCard({ inset: 14 }) {
-        this.instruction(1, '注册并登录 DeepSeek 开放平台，确认账户可用')
-        this.instruction(2, '在“API keys”里点“创建 API key”')
-        this.instruction(3, '复制密钥，回到涛声')
+        this.instruction(1, $r('app.string.ui_guide_deepseek_one'))
+        this.instruction(2, $r('app.string.ui_guide_deepseek_two'))
+        this.instruction(3, $r('app.string.ui_guide_deepseek_three'))
       }
       Blank().height(14)
-      SheetAction({ label: '去 DeepSeek 获取密钥', secondary: true, available: !this.busy,
+      SheetAction({ label: $r('app.string.ui_guide_get_key'), secondary: true, available: !this.busy,
         run: (): void => { this.openConsole(); } })
-      TextInput({ text: this.keyText, placeholder: '或者在这里粘贴密钥（sk- 开头）' })
+      TextInput({ text: this.keyText, placeholder: $r('app.string.ui_guide_paste_key') })
         .type(InputType.Password).showPasswordIcon(true).enableAutoFill(false).enabled(!this.busy)
         .height(48).borderRadius(14).fontSize(15).fontColor(AppColors.text)
         .backgroundColor(AppColors.card).placeholderColor(AppColors.faint)
@@ -116,7 +117,7 @@ export struct ModelSetup {
           this.keyText = text.trim();
           this.message = '';
         })
-      Text('也可以稍后在“设置 → 整理模型”添加其他服务商。')
+      Text($r('app.string.ui_guide_other_providers'))
         .fontSize(12).lineHeight(16).fontColor(AppColors.sub).margin({ top: 10 })
     }
     if (this.message) {
@@ -127,16 +128,16 @@ export struct ModelSetup {
   @Builder
   actions() {
     if (this.activeModel || this.cannotRead) {
-      SheetAction({ label: '继续', run: (): void => this.next() })
+      SheetAction({ label: $r('app.string.ui_continue'), run: (): void => this.next() })
     } else {
-      SheetAction({ label: this.busy ? '正在测试…' : '保存并测试',
+      SheetAction({ label: this.busy ? $r('app.string.ui_testing') : $r('app.string.ui_save_test'),
         available: !this.busy && this.keyText.length > 0, run: (): void => { this.save(); } })
-      Text('以后再说').fontSize(12).fontColor(AppColors.faint).textAlign(TextAlign.Center)
+      Text($r('app.string.ui_later')).fontSize(12).fontColor(AppColors.faint).textAlign(TextAlign.Center)
         .width('100%').padding({ top: 14, bottom: 10 }).enabled(!this.busy).onClick(() => this.next())
     }
   }
 
   build() {
-    GuideLayout({ content: this.content, actions: this.actions })
+    GuideLayout({ content: () => { this.content() }, actions: () => { this.actions() } })
   }
 }

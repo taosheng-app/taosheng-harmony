@@ -2244,6 +2244,7 @@ export class MemoryStore {
         events: res.events,
         items: MemoryStore.itemsOfDay(ctx, day),
         doneIds: res.doneIds,
+        promptVer: res.promptVer,
       };
       Digest.save(ctx, day, full);
       DigestRun.finish(ctx, day, rows.length, true, '');

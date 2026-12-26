@@ -5,28 +5,12 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
+import { AtomicFile } from './AtomicFile';
+import { PromptPack } from '../i18n/ContentLanguage';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BusinessError } from '@kit.BasicServicesKit';
 
 function log(k: string, v: string | number): void {
   hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-}
-
-function writeText(path: string, text: string): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, text);
-  fileIo.closeSync(f);
 }
 
 function ensureDir(path: string): void {
@@ -115,18 +99,16 @@ export class Prompts {
   }
 
   private static filePath(ctx: common.Context, id: string): string {
-    return `${Prompts.dir(ctx)}/${id}.md`;
+    if (!/^[a-z_]+$/.test(id)) {
+      throw new Error('Invalid template name');
+    }
+    const path: string = `${Prompts.dir(ctx)}/${id}.md`;
+    AtomicFile.recover(path);
+    return path;
   }
 
-  static defaultText(ctx: common.Context, id: string): string {
-    try {
-      const b: Uint8Array = ctx.resourceManager.getRawFileContentSync(`${id}.md`);
-      return util.TextDecoder.create('utf-8').decodeToString(b);
-    } catch (e) {
-      const err = e as BusinessError;
-      log('prompt_default_error', `${id}:${err.code}`);
-      return '';
-    }
+  static defaultText(ctx: common.Context, id: string, pack: PromptPack = new PromptPack(ctx)): string {
+    return pack.template(id);
   }
 
   static customized(ctx: common.Context, id: string): boolean {
@@ -137,11 +119,11 @@ export class Prompts {
    * 磁盘上的覆盖文件可能是从备份恢复、或被人手工改过的，不能只信 UI 保存那一道校验：
    * 缺占位符/空文本一律回落到内置默认，并留一条日志，免得上线后静默丢掉一天的内容。
    */
-  static text(ctx: common.Context, id: string): string {
+  static text(ctx: common.Context, id: string, pack: PromptPack = new PromptPack(ctx)): string {
     const p: string = Prompts.filePath(ctx, id);
     if (fileIo.accessSync(p)) {
       try {
-        const t: string = readText(p);
+        const t: string = AtomicFile.readText(p);
         if (t.trim() !== '' && Prompts.missing(t, id).length === 0) {
           return t;
         }
@@ -150,7 +132,7 @@ export class Prompts {
         log('prompt_read_error', `${id}:${e}`);
       }
     }
-    return Prompts.defaultText(ctx, id);
+    return Prompts.defaultText(ctx, id, pack);
   }
 
   /** 返回缺失的必需占位符；空数组表示可用。 */
@@ -199,57 +181,64 @@ export class Prompts {
         return `缺少 ${need[i]}，${Prompts.title(id)}时会用到`;
       }
     }
-    const cur: string = Prompts.text(ctx, id);
-    // 改成和内置默认一模一样，等于没改：删掉 override，别让“已修改”变成噪音，
-    // 也别让以后默认升级时被这份旧副本钉住。
-    const def: string = Prompts.defaultText(ctx, id);
-    if (def !== '' && text.trim() === def.trim()) {
-      const p: string = Prompts.filePath(ctx, id);
-      if (fileIo.accessSync(p)) {
-        Prompts.snapshot(ctx, id, cur, true);
-        fileIo.unlinkSync(p);
-        log('prompt_saved_as_default', `${id}:${promptStamp(text)}`);
+    let cur: string = '';
+    try {
+      const path: string = Prompts.filePath(ctx, id);
+      if (fileIo.accessSync(path)) {
+        cur = AtomicFile.readText(path);
+        if (!cur.trim()) {
+          return '暂时无法读取已有指令，未覆盖原文件';
+        }
       }
-      return '';
+    } catch (e) {
+      return '暂时无法读取已有指令，未覆盖原文件';
     }
     try {
-      if (cur.trim() !== '' && Prompts.customized(ctx, id)) {
-        Prompts.snapshot(ctx, id, cur, true);
+      const def: string = Prompts.defaultText(ctx, id);
+      const path: string = Prompts.filePath(ctx, id);
+      if (cur === text && text.trim() !== def.trim()) {
+        return '';
       }
-      writeText(Prompts.filePath(ctx, id), text);
+      if (cur !== '') {
+        Prompts.snapshot(ctx, id, cur);
+      }
+      if (text.trim() === def.trim()) {
+        if (cur !== '') {
+          fileIo.unlinkSync(path);
+        }
+      } else {
+        AtomicFile.writeText(path, text);
+      }
       log('prompt_saved', `${id}:${text.length}:${promptStamp(text)}`);
       return '';
     } catch (e) {
-      const err = e as BusinessError;
-      log('prompt_save_error', `${id}:${err.code}:${err.message}`);
+      log('prompt_save_error', id);
       return '模板保存失败，请重试';
     }
   }
 
-  static reset(ctx: common.Context, id: string): void {
-    const p: string = Prompts.filePath(ctx, id);
-    if (fileIo.accessSync(p)) {
-      const cur: string = Prompts.text(ctx, id);
-      Prompts.snapshot(ctx, id, cur, true);
-      fileIo.unlinkSync(p);
+  /** 重置之前必须读全并保存旧模板，读写失败时不触碰原件。 */
+  static reset(ctx: common.Context, id: string): string {
+    try {
+      return Prompts.save(ctx, id, Prompts.defaultText(ctx, id));
+    } catch (e) {
+      return '恢复默认模板失败，请重试';
     }
-    log('prompt_reset', `${id}:${Prompts.stamp(ctx, id)}`);
   }
 
-  private static snapshot(ctx: common.Context, id: string, text: string, custom: boolean): void {
-    try {
-      const at: number = Date.now();
-      writeText(`${Prompts.histDir(ctx)}/${id}-${at}.md`, text);
-      const idx: string = `${Prompts.histDir(ctx)}/index.jsonl`;
-      const line: string = JSON.stringify({
-        id: id, at: at, len: text.length, stamp: promptStamp(text), customized: custom,
-      } as PromptVersion);
-      const old: string = fileIo.accessSync(idx) ? readText(idx) : '';
-      writeText(idx, `${old}${line}\n`);
-      log('prompt_snapshot', `${id}:${text.length}:${promptStamp(text)}`);
-    } catch (e) {
-      log('prompt_snapshot_error', `${id}:${e}`);
+  private static snapshot(ctx: common.Context, id: string, text: string): void {
+    const dir: string = Prompts.histDir(ctx);
+    let at: number = Date.now();
+    while (fileIo.accessSync(`${dir}/${id}-${at}.md`)) {
+      at++;
     }
+    const idx: string = `${dir}/index.jsonl`;
+    const old: string = AtomicFile.readText(idx);
+    const line: string = JSON.stringify({
+      id: id, at: at, len: text.length, stamp: promptStamp(text), customized: true,
+    } as PromptVersion);
+    AtomicFile.writeText(`${dir}/${id}-${at}.md`, text);
+    AtomicFile.writeText(idx, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${line}\n`);
   }
 
   static versions(ctx: common.Context, id: string): PromptVersion[] {
@@ -259,7 +248,7 @@ export class Prompts {
     }
     const out: PromptVersion[] = [];
     try {
-      const lines: string[] = readText(idx).split('\n');
+      const lines: string[] = AtomicFile.readText(idx).split('\n');
       for (let i = lines.length - 1; i >= 0; i--) {
         const t: string = lines[i].trim();
         if (t === '') {
@@ -286,7 +275,7 @@ export class Prompts {
       return '';
     }
     try {
-      return readText(p);
+      return AtomicFile.readText(p);
     } catch (e) {
       log('prompt_ver_read_error', `${id}:${at}`);
       return '';

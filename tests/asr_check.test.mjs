@@ -25,6 +25,7 @@ test('本机自检用随包样音，不经云端，显示实际计算设备', as
   assert.equal(r.ok, true)
   assert.match(r.message, /CPU.*今天开会/)
   assert.deepEqual(calls.map(c => c[0]), ['write', 'local', 'clean'])
+  assert.equal(calls[1][3].selfTest, true)
   assert.equal(calls[0][1], calls[1][2])
   assert.equal(calls[0][1], calls[2][1])
 })

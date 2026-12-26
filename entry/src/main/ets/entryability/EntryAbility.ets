@@ -27,6 +27,7 @@ import { Settings } from '../core/Settings';
 import { RestorePending } from '../core/RestorePending';
 import { OrigRestore } from '../core/OrigRestore';
 import { OrigTestFlow } from '../core/OrigTestFlow';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { ThemeManager } from '../common/AppTheme';
 import { fileIo } from '@kit.CoreFileKit';
 
@@ -363,6 +364,7 @@ export default class EntryAbility extends UIAbility {
     } catch (e) {
       log('settings_load_err_theme', String(e));
     }
+    UiLanguage.init(this.context);
     ThemeManager.init(this.context);
     // #194 方案 B：默认加载单页 Tabs 主壳；各一级页签常驻其中，切页不再重建 Record。
     let page: string = 'pages/MainShell';
@@ -389,6 +391,7 @@ export default class EntryAbility extends UIAbility {
         return;
       }
       hilog.info(0x0000, 'testTag', 'Succeeded in loading the content.');
+      UiLanguage.onLoaded(this.context);
       // 主题对齐原版：不再强制浅色；Light/Dark 显式设置，System 交还系统。
       try {
         ThemeManager.applyColorMode(this.context);
@@ -440,6 +443,7 @@ export default class EntryAbility extends UIAbility {
 
   /** 系统深浅色切换：跟随系统模式时更新色板/窗口底并通知页面。 */
   onConfigurationUpdate(newConfig: Configuration): void {
+    UiLanguage.onConfiguration(this.context);
     try {
       ThemeManager.onSystemConfig(this.context, newConfig.colorMode);
     } catch (e) {

@@ -1,0 +1,21 @@
+{
+  "string": [
+    {"name": "ui_asr_language", "value": "說話語言"},
+    {"name": "ui_asr_auto", "value": "自動辨識"},
+    {"name": "ui_asr_follow", "value": "跟隨界面"},
+    {"name": "ui_asr_auto_tip", "value": "按實際說話語言辨識，中文用字跟隨界面簡繁。手動指定語種時使用 CPU。"},
+    {"name": "ui_asr_follow_tip", "value": "按界面對應的語種辨識。中英文混說或使用粵語時，建議選“自動辨識”。"},
+    {"name": "ui_asr_mandarin", "value": "普通話"},
+    {"name": "ui_asr_cantonese", "value": "粵語"},
+    {"name": "ui_asr_english", "value": "英文"},
+    {"name": "ui_asr_japanese", "value": "日語"},
+    {"name": "ui_asr_korean", "value": "韓語"},
+    {"name": "ui_asr_local_title", "value": "SenseVoice · 離線辨識"},
+    {"name": "ui_asr_light_title", "value": "輕量中文 paraformer-small · 離線辨識"},
+    {"name": "ui_asr_local_detail", "value": "錄音不出手機。按下面“多久轉寫一次”辨識。選擇“自動”時，設備和模型支持才會啓用 NPU。"},
+    {"name": "ui_asr_light_detail", "value": "錄音不出手機。輕量中文模型只辨識普通話。"},
+    {"name": "ui_asr_light_help", "value": "目前為輕量中文檔（僅普通話）；需要英文/粵語/日語/韓語，請到「錄音管理」切到高精度多語 SenseVoice。"},
+    {"name": "ui_asr_check_mic", "value": "本機離線"},
+    {"name": "ui_asr_cloud", "value": "自建服務"}
+  ]
+}

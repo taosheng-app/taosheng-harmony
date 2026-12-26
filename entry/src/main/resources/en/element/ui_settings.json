@@ -1,0 +1,19 @@
+{
+  "string": [
+    {"name": "ui_settings_night_hint", "value": "Sleep, snoring, coughing and sleep talk"},
+    {"name": "ui_push_when", "value": "Delivery schedule"},
+    {"name": "ui_minutes_before", "value": "{0} min before"},
+    {"name": "ui_daily_at", "value": "Daily at {0}"},
+    {"name": "ui_settings_search", "value": "Search settings"},
+    {"name": "ui_settings_none", "value": "No matching settings"},
+    {"name": "ui_today_header", "value": "{0} · {1}"},
+    {"name": "ui_storage_hint", "value": "Audio, notes and backups"},
+    {"name": "ui_settings_model_check", "value": "Set up"},
+    {"name": "ui_settings_health", "value": "Setup check"},
+    {"name": "ui_screen_time", "value": "Screen time"},
+    {"name": "ui_hotwords", "value": "Hotwords"},
+    {"name": "ui_prompts", "value": "Summary prompts"},
+    {"name": "ui_settings_search_hint", "value": "Search settings, e.g. battery"},
+    {"name": "ui_settings_search_none", "value": "No match for “{0}”. Try other words."}
+  ]
+}

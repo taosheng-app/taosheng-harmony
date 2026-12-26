@@ -40,6 +40,9 @@ import { DEFAULT_TIER, TIER_SMALL_ZH, TIER_SENSE_VOICE, tierMeta } from '../core
 import { AppColors, AppMetrics, SectionCard } from '../common/AppUi';
 import { ThemeManager } from '../common/AppTheme';
 import { AppMotion } from '../common/AppMotion';
+import { SpeechLanguagePicker } from '../i18n/SpeechLanguagePicker';
+import { LanguageRow } from '../i18n/LanguageRow';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { GlyphIcon, SettingsGlyph, SettingsIcon, SettingsTints } from '../common/SettingsIcons';
 import { TabNav } from '../common/BottomDock';
 import { ShellNav } from '../common/ShellNav';
@@ -138,7 +141,7 @@ function maskAccount(s: string): string {
 
 interface AppearanceOpt {
   key: string;
-  label: string;
+  label: Resource;
 }
 
 interface EnvMediaOpt {
@@ -2351,7 +2354,11 @@ export struct SettingsView {
 
   private basicResetPrompt(): void {
     const ctx = getContext() as common.UIAbilityContext;
-    Prompts.reset(ctx, this.basicPromptId());
+    const error: string = Prompts.reset(ctx, this.basicPromptId());
+    if (error) {
+      this.basicMsg = error;
+      return;
+    }
     this.basicPromptView = Prompts.text(ctx, this.basicPromptId());
     this.basicPromptText = this.basicPromptView;
     this.basicMsg = '已恢复默认提示词';
@@ -3431,28 +3438,28 @@ export struct SettingsView {
   }
 
   /** 二级页顶栏标题。 */
-  private pageTitle(): string {
+  private pageTitle(): ResourceStr {
     switch (this.page) {
-      case 'capture': return '录音管理';
-      case 'playback': return '外放声音';
-      case 'env': return '环境声音';
-      case 'transcript': return '语音转写';
-      case 'model': return '整理模型';
-      case 'rules': return '我的整理规则';
+      case 'capture': return $r('app.string.ui_capture');
+      case 'playback': return $r('app.string.ui_playback');
+      case 'env': return $r('app.string.ui_env');
+      case 'transcript': return $r('app.string.ui_voice');
+      case 'model': return $r('app.string.ui_model');
+      case 'rules': return $r('app.string.ui_rules');
       case 'skills':
         if (this.skillEditOpen) {
-          return this.skillIsNew ? '新建技能' : '编辑技能';
+          return this.skillIsNew ? $r('app.string.ui_new_skill') : $r('app.string.ui_edit_skill');
         }
         return this.basicSkillId !== '' ? this.basicSkillName :
-        (this.skillDetailId !== '' ? (this.skillDetailName !== '' ? this.skillDetailName : '整理技能') : '整理技能');
-      case 'todo': return '待办提醒';
-      case 'review': return '每日回顾';
-      case 'push': return this.psTimingDetail !== '' ? '什么时候推' : '推送通道';
-      case 'location': return '位置足迹';
-      case 'night': return '夜间睡眠';
-      case 'backup': return '备份恢复';
-      case 'advanced': return '高级诊断';
-      default: return '设置';
+        (this.skillDetailId !== '' ? (this.skillDetailName !== '' ? this.skillDetailName : $r('app.string.ui_skills')) : $r('app.string.ui_skills'));
+      case 'todo': return $r('app.string.ui_reminders');
+      case 'review': return $r('app.string.ui_review');
+      case 'push': return this.psTimingDetail !== '' ? $r('app.string.ui_push_when') : $r('app.string.ui_push');
+      case 'location': return $r('app.string.ui_location');
+      case 'night': return $r('app.string.ui_night');
+      case 'backup': return $r('app.string.ui_backup');
+      case 'advanced': return $r('app.string.ui_advanced');
+      default: return $r('app.string.ui_settings');
     }
   }
 
@@ -3493,7 +3500,7 @@ export struct SettingsView {
         color: this.isDark ? '#7AFFFFFF' : '#8A847C',
         iconSize: 16
       })
-      TextInput({ placeholder: '搜索设置，如「耗电」「不录」', text: this.query })
+      TextInput({ placeholder: $r('app.string.ui_settings_search_hint'), text: this.query })
         .layoutWeight(1).height(22).fontSize(15)
         .fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .placeholderFont({ size: 15 })
@@ -3504,7 +3511,7 @@ export struct SettingsView {
           this.query = v;
         })
       if (this.query !== '') {
-        Text('取消').fontSize(13).fontColor(AppColors.primary)
+        Text($r('app.string.ui_cancel')).fontSize(13).fontColor(AppColors.primary)
           .padding({ left: 4, right: 2, top: 4, bottom: 4 })
           .clickEffect(AppMotion.press())
           .onClick(() => {
@@ -3551,7 +3558,7 @@ export struct SettingsView {
   @Builder
   searchResults() {
     if (this.searchHits().length === 0) {
-      Text(`没找到“${this.query.trim()}”，换个说法试试`)
+      Text(UiLanguage.text($r('app.string.ui_settings_search_none'), [this.query.trim()]))
         .fontSize(13).fontColor(AppColors.faint).width('100%').padding({ left: 4, top: 4, bottom: 18 })
     } else {
       Column() {
@@ -3566,7 +3573,7 @@ export struct SettingsView {
 
   /** 原版 SRow：28dp 彩色图标 + 15sp 标题 + 右侧状态 + ›；最小行高 50，分隔线从文字处（54dp）开始。 */
   @Builder
-  menuRow(glyph: string, tint: string, title: string, value: string, divider: boolean, onTap: () => void,
+  menuRow(glyph: string, tint: string, title: ResourceStr, value: ResourceStr, divider: boolean, onTap: () => void,
     dynamicListen: boolean = false) {
     Column() {
       Row() {
@@ -3574,7 +3581,7 @@ export struct SettingsView {
         Text(title).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         // 注意：@Builder 按值参数不会响应状态变化；录音管理行必须在 Builder 内直接读 this.listeningNow/autoStart，
         // 否则进页或录音启停后右侧仍停在旧的「启动即录」，直到整块列表重建。
-        Text(dynamicListen ? (this.listeningNow ? '正在聆听' : (this.autoStart ? '启动即录' : '未开启')) : value)
+        Text(dynamicListen ? (this.listeningNow ? $r('app.string.ui_listening') : (this.autoStart ? $r('app.string.ui_auto_start') : $r('app.string.ui_disabled'))) : value)
           .fontSize(13).fontColor(AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
@@ -3594,7 +3601,7 @@ export struct SettingsView {
   }
 
   @Builder
-  groupTitle(text: string) {
+  groupTitle(text: ResourceStr) {
     Text(text).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.faint)
       .letterSpacing(0.4)
       .width('100%')
@@ -3608,7 +3615,7 @@ export struct SettingsView {
     Column() {
       Row() {
         SettingsIcon({ glyph: SettingsGlyph.Wave, tint: SettingsTints.env, iconSize: 28 })
-        Text('环境声音').fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
+        Text($r('app.string.ui_env')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         Text(this.envLine)
           .fontSize(13).fontColor(AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3632,7 +3639,7 @@ export struct SettingsView {
     Column() {
       Row() {
         SettingsIcon({ glyph: SettingsGlyph.Sparkle, tint: SettingsTints.model, iconSize: 28 })
-        Text('整理模型').fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
+        Text($r('app.string.ui_model')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         Text(this.providerLine)
           .fontSize(13).fontColor(AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3656,7 +3663,7 @@ export struct SettingsView {
     Column() {
       Row() {
         SettingsIcon({ glyph: SettingsGlyph.Grid, tint: SettingsTints.skills, iconSize: 28 })
-        Text('整理技能').fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
+        Text($r('app.string.ui_skills')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         Text(this.skillLine)
           .fontSize(13).fontColor(AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -3681,13 +3688,13 @@ export struct SettingsView {
     Column() {
       Row() {
         SettingsIcon({ glyph: SettingsGlyph.Sun, tint: SettingsTints.look, iconSize: 28 })
-        Text('外观').fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
+        Text($r('app.string.ui_appearance')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         Blank()
         Row() {
           ForEach([
-            { key: 'System', label: '自动' } as AppearanceOpt,
-            { key: 'Light', label: '浅色' } as AppearanceOpt,
-            { key: 'Dark', label: '深色' } as AppearanceOpt
+            { key: 'System', label: $r('app.string.ui_mode_auto') } as AppearanceOpt,
+            { key: 'Light', label: $r('app.string.ui_mode_light') } as AppearanceOpt,
+            { key: 'Dark', label: $r('app.string.ui_mode_dark') } as AppearanceOpt
           ], (o: AppearanceOpt) => {
             Text(o.label)
               .fontSize(13)
@@ -3718,7 +3725,7 @@ export struct SettingsView {
   @Builder
   subPageBar() {
     Row() {
-      Text('‹ 设置').fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
+      Text($r('app.string.ui_back_settings')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
         .padding({ left: 16, right: 8, top: 10, bottom: 10 })
         .clickEffect(AppMotion.press())
         .onClick(() => {
@@ -3727,7 +3734,7 @@ export struct SettingsView {
       Blank()
       Text(this.pageTitle()).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.text).maxLines(1)
       Blank()
-      Text('‹ 设置').fontSize(16).fontWeight(FontWeight.Medium).opacity(0)
+      Text($r('app.string.ui_back_settings')).fontSize(16).fontWeight(FontWeight.Medium).opacity(0)
         .padding({ left: 16, right: 8, top: 10, bottom: 10 })
     }
     .width('100%').padding({ top: 2, bottom: 2 })
@@ -3743,34 +3750,34 @@ export struct SettingsView {
 
     // ---------- 记录 ----------
     Column() {
-      this.groupTitle('记录')
+      this.groupTitle($r('app.string.ui_settings_record'))
       Column() {
-        this.menuRow(SettingsGlyph.Mic, SettingsTints.capture, '录音管理', '', true, () => {
+        this.menuRow(SettingsGlyph.Mic, SettingsTints.capture, $r('app.string.ui_capture'), '', true, () => {
             this.page = 'capture';
           }, true)
-        this.menuRow(SettingsGlyph.Speaker, SettingsTints.playback, '外放声音',
-          '照常记录', true, () => {
+        this.menuRow(SettingsGlyph.Speaker, SettingsTints.playback, $r('app.string.ui_playback'),
+          $r('app.string.ui_as_usual'), true, () => {
             this.page = 'playback';
           })
         this.envMenuRow()
-        this.menuRow(SettingsGlyph.Lines, SettingsTints.transcript, '语音转写',
+        this.menuRow(SettingsGlyph.Lines, SettingsTints.transcript, $r('app.string.ui_voice'),
           this.transcriptLine, true, () => {
             this.page = 'transcript';
           })
-        this.menuRow(SettingsGlyph.People, SettingsTints.voiceprint, '人物声纹',
+        this.menuRow(SettingsGlyph.People, SettingsTints.voiceprint, $r('app.string.ui_voiceprint'),
           this.voiceprintLine, true, () => {
             router.pushUrl({ url: 'pages/VoiceprintPage' }).catch((e: Error) => {
               this.msg = `打开人物声纹失败：${e.message}`;
             });
           })
-        this.menuRow(SettingsGlyph.Chat, SettingsTints.transcript, '转写标注',
-          '听一句、标一句，分说话人', true, () => {
+        this.menuRow(SettingsGlyph.Chat, SettingsTints.transcript, $r('app.string.ui_labeling'),
+          $r('app.string.ui_label_hint'), true, () => {
             router.pushUrl({ url: 'pages/LabelPage' }).catch((e: Error) => {
               this.msg = `打开转写标注失败：${e.message}`;
             });
           })
-        this.menuRow(SettingsGlyph.Book, SettingsTints.playback, '会话记录',
-          '按场次回看录音与整理', false, () => {
+        this.menuRow(SettingsGlyph.Book, SettingsTints.playback, $r('app.string.ui_sessions'),
+          $r('app.string.ui_sessions_hint'), false, () => {
             router.pushUrl({ url: 'pages/Sessions' }).catch((e: Error) => {
               this.msg = `打开会话记录失败：${e.message}`;
             });
@@ -3780,21 +3787,21 @@ export struct SettingsView {
 
     // ---------- 整理 ----------
     Column() {
-      this.groupTitle('整理')
+      this.groupTitle($r('app.string.ui_settings_digest'))
       Column() {
         this.modelMenuRow()
         this.skillMenuRow()
-        this.menuRow(SettingsGlyph.Send, SettingsTints.push, '推送通道',
+        this.menuRow(SettingsGlyph.Send, SettingsTints.push, $r('app.string.ui_push'),
           this.pushLine, true, () => {
           this.psTimingDetail = '';
           this.page = 'push';
         })
-        this.menuRow(SettingsGlyph.Clock, SettingsTints.model, '待办提醒',
-          this.todoLeadMin > 0 ? `提前 ${this.todoLeadMin} 分钟` : '提醒设置', true, () => {
+        this.menuRow(SettingsGlyph.Clock, SettingsTints.model, $r('app.string.ui_reminders'),
+          this.todoLeadMin > 0 ? UiLanguage.text($r('app.string.ui_minutes_before'), [this.todoLeadMin.toString()]) : $r('app.string.ui_reminder_settings'), true, () => {
           this.page = 'todo';
         })
-                this.menuRow(SettingsGlyph.Sun, SettingsTints.transcript, '每日回顾',
-          this.autoDiary ? `每天 ${this.autoDiaryAt}` : '未开启', false, () => {
+                this.menuRow(SettingsGlyph.Sun, SettingsTints.transcript, $r('app.string.ui_review'),
+          this.autoDiary ? UiLanguage.text($r('app.string.ui_daily_at'), [this.autoDiaryAt]) : $r('app.string.ui_disabled'), false, () => {
           this.page = 'review';
         })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
@@ -3802,14 +3809,14 @@ export struct SettingsView {
 
     // ---------- 线索 ----------
     Column() {
-      this.groupTitle('线索')
+      this.groupTitle($r('app.string.ui_settings_context'))
       Column() {
-        this.menuRow(SettingsGlyph.Pin, SettingsTints.location, '位置足迹',
-          this.locationOn ? '已开启' : '未开启', true, () => {
+        this.menuRow(SettingsGlyph.Pin, SettingsTints.location, $r('app.string.ui_location'),
+          this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'), true, () => {
           this.page = 'location';
         })
-        this.menuRow(SettingsGlyph.Moon, SettingsTints.night, '夜间睡眠',
-          '记录睡眠、鼾声、咳嗽和梦话', false, () => {
+        this.menuRow(SettingsGlyph.Moon, SettingsTints.night, $r('app.string.ui_night'),
+          $r('app.string.ui_settings_night_hint'), false, () => {
           this.page = 'night';
         })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
@@ -3817,10 +3824,11 @@ export struct SettingsView {
 
     // ---------- 通用 ----------
     Column() {
-      this.groupTitle('通用')
+      this.groupTitle($r('app.string.ui_settings_general'))
       Column() {
         this.appearanceRow()
-        this.menuRow(SettingsGlyph.Cloud, SettingsTints.backup, '备份恢复',
+        LanguageRow()
+        this.menuRow(SettingsGlyph.Cloud, SettingsTints.backup, $r('app.string.ui_backup'),
           this.backupLine, false, () => {
           this.page = 'backup';
         })
@@ -3829,13 +3837,13 @@ export struct SettingsView {
 
     // ---------- 帮助与关于 ----------
     Column() {
-      this.groupTitle('帮助与关于')
+      this.groupTitle($r('app.string.ui_settings_help'))
       Column() {
-        this.menuRow(SettingsGlyph.Tool, SettingsTints.advanced, '高级诊断',
-          '运行记录 · 问题记录', true, () => {
+        this.menuRow(SettingsGlyph.Tool, SettingsTints.advanced, $r('app.string.ui_advanced'),
+          $r('app.string.ui_diagnostics_hint'), true, () => {
           this.page = 'advanced';
         })
-        this.menuRow(SettingsGlyph.Info, SettingsTints.about, '关于涛声',
+        this.menuRow(SettingsGlyph.Info, SettingsTints.about, $r('app.string.ui_about'),
           '', false, () => {
           router.pushUrl({ url: 'pages/AboutPage' }).catch((e: Error) => {
             this.msg = `打开关于失败：${e.message}`;
@@ -4448,61 +4456,19 @@ export struct SettingsView {
 
       if (this.asrSource === ASR_LOCAL) {
         Divider().color(AppColors.line)
-        Text(Runtime.tier === TIER_SENSE_VOICE ? 'SenseVoice · 离线识别'
-          : '轻量中文 paraformer-small · 离线识别')
+        Text(Runtime.tier === TIER_SENSE_VOICE ? $r('app.string.ui_asr_local_title')
+          : $r('app.string.ui_asr_light_title'))
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.text).width('100%')
         Text(Runtime.tier === TIER_SENSE_VOICE
-          ? '录音不出手机。按下面“多久转写一次”识别。选择“自动”时，设备和模型支持才会启用 NPU。'
-          : '录音不出手机。轻量中文模型只识别普通话。')
+          ? $r('app.string.ui_asr_local_detail')
+          : $r('app.string.ui_asr_light_detail'))
           .fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(17)
         if (Runtime.tier === TIER_SENSE_VOICE) {
-          Text('语言').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 4 }) {
-            Text('自动').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'auto' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'auto' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('auto');
-              })
-            Text('中文').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'zh' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'zh' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('zh');
-              })
-            Text('粤语').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'yue' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'yue' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('yue');
-              })
-            Text('英文').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'en' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'en' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('en');
-              })
-            Text('日语').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'ja' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'ja' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('ja');
-              })
-            Text('韩语').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.localLang === 'ko' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.localLang === 'ko' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickLocalLang('ko');
-              })
-          }.width('100%')
+          SpeechLanguagePicker({ selected: this.localLang, choose: (key: string): void => {
+            this.pickLocalLang(key);
+          } })
         } else {
-          Text('当前为轻量中文档（仅普通话）；需要英文/粤语/日语/韩语，请到「录音管理」切到高精度多语 SenseVoice。')
+          Text($r('app.string.ui_asr_light_help'))
             .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
         }
         Row({ space: 8 }) {
@@ -7941,7 +7907,7 @@ export struct SettingsView {
           Column() {
             // 原版 SettingsScreen 首页头：32sp 大标题（无副标题）+ 可见搜索框，作为滚动内容第一项。
             Column() {
-              Text('设置')
+              Text($r('app.string.ui_settings'))
                 .fontSize(32).lineHeight(38).fontWeight(FontWeight.Bold)
                 .fontColor(AppColors.text).letterSpacing(0.2)
                 .padding({ left: 4, right: 4, top: 8, bottom: 8 })

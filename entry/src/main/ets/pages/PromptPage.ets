@@ -72,7 +72,11 @@ struct PromptPage {
       if (r.index !== 1) {
         return;
       }
-      Prompts.reset(ctx, id);
+      const error: string = Prompts.reset(ctx, id);
+      if (error) {
+        this.msg = error;
+        return;
+      }
       this.editText = Prompts.text(ctx, id);
       this.versions = Prompts.versions(ctx, id);
       this.reload();
