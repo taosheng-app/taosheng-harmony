@@ -1,0 +1,14 @@
+{
+  "signedContributors": [
+    {
+      "id": 26919245,
+      "name": "a327173196",
+      "document": "87761c3bea993d3228f7c4dba4833a2c282c6349",
+      "comment_id": 8095736350,
+      "created_at": "2026-12-26T14:47:42Z",
+      "pullRequestNo": 6,
+      "head": "6d4ed70c7452093313e16029c75ebc6c4bf69b97",
+      "statement": "I agree to the TaoSheng HarmonyOS CLA v2.1 and its copyright assignment terms"
+    }
+  ]
+}
