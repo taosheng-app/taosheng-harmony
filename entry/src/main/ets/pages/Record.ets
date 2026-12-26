@@ -10,6 +10,10 @@ import { common } from '@kit.AbilityKit';
 import { CaptureActivity, CaptureRuntime } from '../capture/CaptureRuntime';
 import { sensor } from '@kit.SensorServiceKit';
 import { log } from '../capture/CaptureLog';
+import { InitMsg, AudioMsg, CtrlMsg, ReadyMsg, SegmentMsg, StoppedMsg, SegmentAudioMsg,
+  ErrorMsg } from '../capture/AsrMessages';
+import { SpeakerResult } from '../capture/SpeakerMessages';
+import { SpeakerAnalysis } from '../capture/SpeakerAnalysis';
 import { Recorder, PcmSink, SAMPLE_RATE_HZ } from '../core/Recorder';
 import { SessionStore } from '../core/SessionStore';
 import { SegmentStore, PendingJob, SegFile, TranscriptRow } from '../core/SegmentStore';
@@ -179,105 +183,6 @@ function dayDiff(last: string, today: string): number {
   const a: number = new Date(`${last}T00:00:00`).getTime();
   const b: number = new Date(`${today}T00:00:00`).getTime();
   return Math.round((b - a) / 86400000);
-}
-
-interface InitMsg {
-  msgType: string;
-  context: common.UIAbilityContext;
-  tier: number;
-  numThreads: number;
-  arenaOff: boolean;
-  vadOnly: boolean;
-}
-
-interface AudioMsg {
-  msgType: string;
-  samples: Float32Array;
-  seq: number;
-  /** 原始 PCM 到达墙钟，透传给 worker 给 segment-spool 片段定开始时间（防闪退丢段）。 */
-  atMs?: number;
-}
-
-interface CtrlMsg {
-  msgType: string;
-}
-
-/** 送去 SpeakerWorker 的一段音频：只传时间范围，wav 由 worker 自己读。 */
-interface SpeakerInitMsg {
-  msgType: string;
-  context: common.UIAbilityContext;
-}
-
-interface SpeakerJobMsg {
-  msgType: string;
-  seq: number;
-  path: string;
-  day: string;
-  starts: number[];
-  ends: number[];
-}
-
-/** SpeakerWorker 回来的逐句判人结论（长度与 sentences 对齐）。 */
-interface SpeakerResult {
-  ok: boolean;
-  seq: number;
-  ms: number;
-  diarMs: number;
-  turns: number;
-  speakers: number;
-  hasTurns: boolean;
-  tag: string[];
-  overlap: boolean[];
-  who: string[];
-  score: number[];
-  multi: boolean[];
-  profile: string[];
-  err: string;
-}
-
-interface ReadyMsg {
-  msgType: string;
-  ok: boolean;
-  tier: number;
-  loadMs: number;
-  modelFile: string;
-  provider: string;
-  windowSize: number;
-  err: string;
-}
-
-interface SegmentMsg {
-  msgType: string;
-  index: number;
-  text: string;
-  startSec: number;
-  endSec: number;
-  decodeMs: number;
-  rtf: number;
-  lang: string;
-}
-
-interface SegmentAudioMsg {
-  msgType: string;
-  index: number;
-  startSec: number;
-  endSec: number;
-  samples: Float32Array;
-  /** worker 已落盘到 segment-spool 的片段 id；保存 WAV + 待上传任务成功后 ack 删除。 */
-  spool?: string;
-}
-
-interface StoppedMsg {
-  msgType: string;
-  segments: number;
-  audioSec: number;
-  decodeMs: number;
-}
-
-interface ErrorMsg {
-  msgType: string;
-  where: string;
-  message: string;
 }
 
 class SegItem {
@@ -871,10 +776,7 @@ export struct RecordView {
   @State autoState: string = '';
 
   private workerInstance: worker.ThreadWorker | undefined = undefined;
-  /** 说话人分析线程：分人 + 声纹全部在独立线程跑，UI 线程不做 DSP。 */
-  private spkWorker: worker.ThreadWorker | undefined = undefined;
-  private spkSeq: number = 0;
-  private spkWait: Map<number, (r: SpeakerResult) => void> = new Map<number, (r: SpeakerResult) => void>();
+  private speakers: SpeakerAnalysis = new SpeakerAnalysis();
   private recorder: Recorder = new Recorder();
   private capture: CaptureRuntime = new CaptureRuntime(
     (): common.UIAbilityContext => getContext() as common.UIAbilityContext,
@@ -4564,8 +4466,7 @@ export struct RecordView {
     this.stopMotionSensor();
     this.workerInstance?.terminate();
     this.workerInstance = undefined;
-    this.spkWorker?.terminate();
-    this.spkWorker = undefined;
+    this.speakers.stop();
   }
 
   private createWorker(): void {
@@ -4645,41 +4546,7 @@ export struct RecordView {
       vadOnly: Runtime.vadOnly,
     };
     this.workerInstance.postMessage(msg);
-    this.createSpeakerWorker();
-  }
-
-  /** 起说话人分析线程，并把识别结论回填给等待中的 writeSegmentResult。 */
-  private createSpeakerWorker(): void {
-    try {
-      this.spkWorker?.terminate();
-    } catch (e) {
-      const err = e as BusinessError;
-      log('spk_terminate_skip', `${err.code}`);
-    }
-    this.spkWorker = undefined;
-    this.spkWait.clear();
-    this.spkWorker = new worker.ThreadWorker('entry/ets/workers/SpeakerWorker.ets', {
-      name: 'taosheng-speaker',
-    });
-    this.spkWorker.onmessage = (e: MessageEvents) => {
-      const type: string = (e.data as Record<string, string>).msgType;
-      if (type === 'ready') {
-        const m = e.data as Record<string, Object>;
-        log('speaker_ready', `${m.ok === true ? 1 : 0}:${m.ms}`);
-        return;
-      }
-      if (type === 'done') {
-        const r: SpeakerResult = e.data as SpeakerResult;
-        const cb: ((r: SpeakerResult) => void) | undefined = this.spkWait.get(r.seq);
-        if (cb !== undefined) {
-          this.spkWait.delete(r.seq);
-          cb(r);
-        }
-      }
-    };
-    const ctx = getContext() as common.UIAbilityContext;
-    const im: SpeakerInitMsg = { msgType: 'init', context: ctx };
-    this.spkWorker.postMessage(im);
+    this.speakers.start(ctx);
   }
 
   handlePcm(samples: Float32Array, seq: number, atMs?: number): void {
@@ -5185,12 +5052,9 @@ export struct RecordView {
     let sr: SpeakerResult;
     if (!AsrRouter.separateAt(ctx, job.startMs)) {
       // #247 关闭「区分说话人与认人」或课堂模式/临时不区分期间：不做本机分人（更快更省电），原话不标说话人。
-      sr = {
-        ok: false, seq: -1, ms: 0, diarMs: 0, turns: 0, speakers: 0, hasTurns: false,
-        tag: [], overlap: [], who: [], score: [], multi: [], profile: [], err: '',
-      };
+      sr = SpeakerAnalysis.unavailable('');
     } else {
-      sr = await this.analyzeSpeakers(job.path, job.day, starts, ends);
+      sr = await this.speakers.analyze(job.path, job.day, starts, ends);
       log('diar_wait', `${job.id}:${Date.now() - t0}ms:${sr.ok ? 1 : 0}`);
       if (!sr.ok) {
         // 分人线程不可用时也不能丢文字：整段写一行，说话人留空，事后可重判。
@@ -5248,29 +5112,6 @@ export struct RecordView {
       this.pushCloudLines(job.startMs, res.segments, whos);
     }
     log('asr_diar_ok', `${job.id}:${n}:${sr.speakers}:${sr.hasTurns ? 1 : 0}:${sr.ms}ms`);
-  }
-
-  /** 把一段音频的说话人分析丢给 SpeakerWorker，返回每句的判人结论。 */
-  private analyzeSpeakers(path: string, day: string, starts: number[],
-    ends: number[]): Promise<SpeakerResult> {
-    return new Promise<SpeakerResult>((resolve: (r: SpeakerResult) => void) => {
-      const w: worker.ThreadWorker | undefined = this.spkWorker;
-      if (w === undefined) {
-        const bad: SpeakerResult = {
-          ok: false, seq: -1, ms: 0, diarMs: 0, turns: 0, speakers: 0, hasTurns: false,
-          tag: [], overlap: [], who: [], score: [], multi: [], profile: [], err: 'no_worker',
-        };
-        resolve(bad);
-        return;
-      }
-      this.spkSeq += 1;
-      const seq: number = this.spkSeq;
-      this.spkWait.set(seq, resolve);
-      const msg: SpeakerJobMsg = {
-        msgType: 'job', seq: seq, path: path, day: day, starts: starts, ends: ends,
-      };
-      w.postMessage(msg);
-    });
   }
 
   private textLen(s: string): number {
@@ -7271,11 +7112,7 @@ export struct RecordView {
     if (!this.recording) {
       this.workerInstance?.terminate();
       this.workerInstance = undefined;
-      // 说话人线程也要一起收，且必须置空：留着一个已 terminate 的句柄，
-      // 收尾时 createWorker → createSpeakerWorker 再 terminate 一次就抛
-      // "worker is nullptr when Terminate"（build18 自检实测）。
-      this.spkWorker?.terminate();
-      this.spkWorker = undefined;
+      this.speakers.stop();
       this.ready = false;
     }
     this.sleepStatus = auto ? '自动睡眠：正在启动夜间监测…' : '启动夜间监测…';
@@ -7687,8 +7524,7 @@ export struct RecordView {
     this.lastText = '';
     this.workerInstance?.terminate();
     this.workerInstance = undefined;
-    this.spkWorker?.terminate();
-    this.spkWorker = undefined;
+    this.speakers.stop();
     this.createWorker();
     log('ui_switch_tier', this.tier);
   }

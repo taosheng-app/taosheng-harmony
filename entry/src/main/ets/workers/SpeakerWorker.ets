@@ -13,6 +13,7 @@
  */
 import { ErrorEvent, MessageEvents, ThreadWorkerGlobalScope, worker } from '@kit.ArkTS';
 import { Context } from '@kit.AbilityKit';
+import { SpeakerInitMsg, SpeakerJobMsg, SpeakerResult, SpeakerReady } from '../capture/SpeakerMessages';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Diarize, DiarLayout, DiarTurn } from '../core/Diarize';
@@ -30,55 +31,15 @@ function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
 }
 
-interface InitMsg {
-  msgType: string;
-  context: Context;
-}
-
-interface JobMsg {
-  msgType: string;
-  seq: number;
-  path: string;
-  day: string;
-  starts: number[];
-  ends: number[];
-}
-
-interface DoneMsg {
-  msgType: string;
-  seq: number;
-  ok: boolean;
-  ms: number;
-  diarMs: number;
-  turns: number;
-  speakers: number;
-  hasTurns: boolean;
-  tag: string[];
-  overlap: boolean[];
-  who: string[];
-  score: number[];
-  multi: boolean[];
-  /** 当天说话人档案 id（P1/P2…）；标注页按档案名回显，历史行也能追出名字。 */
-  profile: string[];
-  err: string;
-}
-
-interface ReadyOut {
-  msgType: string;
-  ok: boolean;
-  ms: number;
-  err: string;
-}
-
 let inited: boolean = false;
 let ctxRef: Context | undefined = undefined;
 
 function ready(ok: boolean, ms: number, err: string): void {
-  const m: ReadyOut = { msgType: 'ready', ok: ok, ms: ms, err: err };
+  const m: SpeakerReady = { msgType: 'ready', ok: ok, ms: ms, err: err };
   workerPort.postMessage(m);
 }
 
-function doInit(m: InitMsg): void {
+function doInit(m: SpeakerInitMsg): void {
   ctxRef = m.context;
   const t0: number = Date.now();
   const vpOk: boolean = Voiceprint.load(m.context);
@@ -98,9 +59,9 @@ function doInit(m: InitMsg): void {
  *  2) 逐句兜底（无 turn / 标签对不上）：句子向量也并入档案，名字仍取档案名；
  *  3) 档案命名只发生在 worker 内、攒够 3 个窗之后，主线程不参与。
  */
-async function analyze(m: JobMsg): Promise<DoneMsg> {
+async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
   const t0: number = Date.now();
-  const out: DoneMsg = {
+  const out: SpeakerResult = {
     msgType: 'done', seq: m.seq, ok: false, ms: 0, diarMs: 0, turns: 0, speakers: 0,
     hasTurns: false, tag: [], overlap: [], who: [], score: [], multi: [], profile: [], err: '',
   };
@@ -226,12 +187,12 @@ async function analyze(m: JobMsg): Promise<DoneMsg> {
 workerPort.onmessage = (e: MessageEvents) => {
   const type: string = (e.data as Record<string, string>).msgType;
   if (type === 'init') {
-    doInit(e.data as InitMsg);
+    doInit(e.data as SpeakerInitMsg);
     return;
   }
   if (type === 'job') {
-    const m: JobMsg = e.data as JobMsg;
-    analyze(m).then((res: DoneMsg) => {
+    const m: SpeakerJobMsg = e.data as SpeakerJobMsg;
+    analyze(m).then((res: SpeakerResult) => {
       workerPort.postMessage(res);
     });
     return;

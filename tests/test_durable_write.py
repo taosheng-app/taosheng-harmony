@@ -59,6 +59,7 @@ sess = read(SESS)
 sleep = read(SLEEP)
 sdet = read(SDET)
 worker = read(WORKER)
+messages = read(os.path.join(SRC, 'capture', 'AsrMessages.ets'))
 record = read(RECORD)
 
 # ---------- 1. AtomicFile ----------
@@ -152,7 +153,9 @@ check('恢复 ±1.5 秒去重，已有 WAV 可补 pending 后删 .pcm',
 
 # ---------- 4. AsrWorker 逐帧落盘 ----------
 check('AsrWorker 引入 SegmentSpoolWriter', "from '../core/SegmentSpool'" in worker and 'new SegmentSpoolWriter()' in worker)
-check('AudioMsg 支持 atMs，SegmentAudioMsg 带 spool', 'atMs?: number;' in worker and 'spool?: string;' in worker)
+check('AudioMsg 支持 atMs，SegmentAudioMsg 带 spool', "from '../capture/AsrMessages'" in worker and
+      'atMs?: number;' in block(messages, 'interface AudioMsg', '}') and
+      'spool?: string;' in block(messages, 'interface SegmentAudioMsg', '}'))
 upd = block(worker, 'function updateSpool(', 'function feed(')
 check('updateSpool：det 首帧前带 1 秒 pre-roll 创建 .recording', 'frameStartAbs - PREROLL_SAMPLES' in upd and
       'historySlice(from, frameStartAbs)' in upd and 'spool.begin(startMs, pre)' in upd)
@@ -181,7 +184,9 @@ check('PageSink.onPcm 透传 atMs', 'onPcm(samples: Float32Array, seq: number, a
       'this.host.handlePcm(samples, seq, atMs);' in record)
 check('handlePcm 接收 atMs 并随 AudioMsg 发给 worker', 'handlePcm(samples: Float32Array, seq: number, atMs?: number): void' in record and
       "const msg: AudioMsg = { msgType: 'audio', samples: samples, seq: seq, atMs: atMs };" in record)
-check('Record 定义 SegmentAudioMsg.spool 与 spoolAck', 'spool?: string;' in record and 'private spoolAck(ctx: common.UIAbilityContext, spoolId: string): void' in record and
+check('Record 使用共享的 SegmentAudioMsg 与 spoolAck', "from '../capture/AsrMessages'" in record and
+      'private onSegmentAudio(m: SegmentAudioMsg)' in record and
+      'private spoolAck(ctx: common.UIAbilityContext, spoolId: string): void' in record and
       "msgType: 'spool_ack', spool: spoolId" in record)
 osa = block(record, 'private onSegmentAudio(', '/** 内存泄漏回归')
 check('quietDrop 早退也 ack 删 spool', osa.count('this.spoolAck(ctx, spoolId);') >= 3)

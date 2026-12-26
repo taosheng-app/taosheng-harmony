@@ -17,6 +17,7 @@ import {
   VadConfig,
 } from 'sherpa_onnx';
 import { Context } from '@kit.AbilityKit';
+import { InitMsg, AudioMsg, ReadyMsg, SegmentMsg, StoppedMsg, SegmentAudioMsg, ErrorMsg } from '../capture/AsrMessages';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { tierModelConfig, tierModelPath } from '../core/ModelTier';
@@ -29,72 +30,6 @@ const SAMPLE_RATE: number = 16000;
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-interface InitMsg {
-  msgType: string;
-  context: Context;
-  tier: number;
-  numThreads: number;
-  arenaOff: boolean;
-  vadOnly: boolean;
-}
-
-interface AudioMsg {
-  msgType: string;
-  samples: Float32Array;
-  seq: number;
-  /** 这一块 PCM 到达 readData 回调时的墙钟毫秒，用于给暂存片段定开始时间。 */
-  atMs?: number;
-}
-
-interface CtrlMsg {
-  msgType: string;
-}
-
-interface ReadyMsg {
-  msgType: string;
-  ok: boolean;
-  tier: number;
-  loadMs: number;
-  modelFile: string;
-  provider: string;
-  windowSize: number;
-  err: string;
-}
-
-interface SegmentMsg {
-  msgType: string;
-  index: number;
-  text: string;
-  startSec: number;
-  endSec: number;
-  decodeMs: number;
-  rtf: number;
-  lang: string;
-}
-
-interface StoppedMsg {
-  msgType: string;
-  segments: number;
-  audioSec: number;
-  decodeMs: number;
-}
-
-interface SegmentAudioMsg {
-  msgType: string;
-  index: number;
-  startSec: number;
-  endSec: number;
-  samples: Float32Array;
-  /** 已落到 segment-spool 的片段 id；页面保存 WAV + 待上传任务成功后发 spool_ack 删除。 */
-  spool?: string;
-}
-
-interface ErrorMsg {
-  msgType: string;
-  where: string;
-  message: string;
 }
 
 let recognizer: OfflineRecognizer | undefined = undefined;
