@@ -414,7 +414,7 @@ export struct SettingsView {
   @State hdrRows: HeaderDraft[] = [];
   @State hdrDirty: boolean = false;
   @State hdrMsg: string = '';
-  @State asrImportMsg: string = '';
+  @State asrActionMsg: string = '';
   @State importingAudio: boolean = false;
   @State asrCapability: string = '';
   @State asrPulling: boolean = false;
@@ -1632,6 +1632,7 @@ export struct SettingsView {
 
   /** #247 状态卡「现在转写」：运行中只提示不重入；未就绪给配置提示。 */
   private tapAsrNow(): void {
+    this.asrActionMsg = '';
     if (Runtime.asrRunning) {
       promptAction.showToast({ message: '正在后台转写，请稍等', duration: 1600 });
       return;
@@ -1651,13 +1652,14 @@ export struct SettingsView {
 
   private tapAsrRetry(): void {
     if (Runtime.asrHook === null) {
-      promptAction.showToast({ message: '录音服务还没准备好', duration: 1600 });
+      this.asrActionMsg = '录音服务还没准备好，请稍后再试';
       return;
     }
     if (!Runtime.asrHook('retry')) {
-      promptAction.showToast({ message: '未能加入转写队列，请检查录音文件和存储空间', duration: 2000 });
+      this.asrActionMsg = '未能加入转写队列，请检查录音文件和存储空间';
       return;
     }
+    this.asrActionMsg = '';
     this.asrUiLastErr = '';
     this.asrUiDetail = '正在重试没转成功的录音…';
   }
@@ -1666,11 +1668,11 @@ export struct SettingsView {
     const cleared: boolean = Runtime.asrHook === null
       ? AsrQueue.clearFailed(getContext() as common.UIAbilityContext) : Runtime.asrHook('ignore');
     if (!cleared) {
-      promptAction.showToast({ message: '未能清空失败记录，请稍后重试', duration: 1600 });
+      this.asrActionMsg = '未能清空失败记录，请稍后重试';
       return;
     }
     this.asrUiFailed = AsrQueue.countFailed(getContext() as common.UIAbilityContext);
-    promptAction.showToast({ message: '已忽略没转成功的录音', duration: 1600 });
+    this.asrActionMsg = '已忽略没转成功的录音';
   }
 
   /** #247 导入录音：系统文件选择器选一段音频，复制进应用私有目录并排进转写队列。 */
@@ -1680,7 +1682,7 @@ export struct SettingsView {
     }
     const ctx = getContext() as common.UIAbilityContext;
     this.importingAudio = true;
-    this.asrImportMsg = '';
+    this.asrActionMsg = '';
     try {
       const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
       opts.maxSelectNumber = 1;
@@ -1692,11 +1694,11 @@ export struct SettingsView {
       }
       await enqueueImportedAudio(ctx, urls[0]);
       const ready: boolean = Runtime.asrHook !== null && Runtime.asrHook('reload');
-      this.asrImportMsg = ready ? '已导入 1 段录音，正在排队转写' : '录音已保存，请重新打开应用加载转写队列';
+      this.asrActionMsg = ready ? '已将 1 段录音加入转写队列' : '录音已保存，请重新打开应用加载转写队列';
       this.refreshAsrUi();
     } catch (e) {
       const be: Error = e as Error;
-      this.asrImportMsg = `导入没成功：${be.message}`;
+      this.asrActionMsg = `导入没成功：${be.message}`;
     } finally {
       this.importingAudio = false;
     }
@@ -4393,8 +4395,8 @@ export struct SettingsView {
             })
         }.width('100%')
       }
-      if (this.asrImportMsg !== '') {
-        Text(this.asrImportMsg).fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(16)
+      if (this.asrActionMsg !== '') {
+        Text(this.asrActionMsg).fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(16)
       }
       if (this.asrUiUsage !== '') {
         Divider().color(AppColors.line)
