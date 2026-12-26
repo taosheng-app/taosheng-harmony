@@ -13,7 +13,6 @@
     "pages/PromptPage",
     "pages/ProviderPage",
     "pages/AboutPage",
-    "pages/OnboardingPage",
     "pages/QuietPage",
     "pages/AudioExportPage",
     "pages/SearchPage",

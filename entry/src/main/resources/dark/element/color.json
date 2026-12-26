@@ -183,6 +183,22 @@
     {
       "name": "widget_chip_text",
       "value": "#B7A99B"
+    },
+    {
+      "name": "ts_action",
+      "value": "#E3E3E6"
+    },
+    {
+      "name": "ts_on_action",
+      "value": "#1C1C1E"
+    },
+    {
+      "name": "ts_fill",
+      "value": "#1FFFFFFF"
+    },
+    {
+      "name": "ts_hairline",
+      "value": "#14FFFFFF"
     }
   ]
 }

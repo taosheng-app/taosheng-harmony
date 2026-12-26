@@ -18,7 +18,7 @@ const WAVE_POWER_CHECK_MS: number = 400;
 // 但 33ms 定时器仍在每帧写入 44 根柱子 → Canvas task 队列无限累积（实测 100000 条约 1.5MB / 5.5s，
 // 一夜可涨到 1.5GB+ 触发系统 ResourceLeak:Pss Kill）。熄屏或后台时必须停止绘制。
 
-function waveLoudness(level: number): number {
+export function waveLoudness(level: number): number {
   if (!(level > 0)) {
     return 0;
   }

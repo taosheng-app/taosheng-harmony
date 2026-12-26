@@ -52,6 +52,7 @@ export interface HealthInputs {
   autoBackupAt: string;
   /** 上次成功备份时间戳（0 = 从未成功）。 */
   lastBackupAt: number;
+  backupEnabledAt: number;
   autoPush: boolean;
   /** 推送渠道：'nutstore' | 'mail'。 */
   pushChannel: string;
@@ -274,7 +275,7 @@ export function healthReport(input: HealthInputs): HealthReport {
   if (input.autoBackup) {
     const due: number = mostRecentClock(input.autoBackupAt, now);
     nextBackupAt = nextClock(input.autoBackupAt, now);
-    if (now - due > BACKUP_GRACE_MS && input.lastBackupAt < due) {
+    if (input.backupEnabledAt <= due && now - due > BACKUP_GRACE_MS && input.lastBackupAt < due) {
       issues.push({
         id: 'backup', severity: HealthSeverity.Warning,
         title: '备份没成功',

@@ -9,6 +9,11 @@
  * Canvas 等只吃字符串的地方用 ThemeManager.hex(role) 取同一套色值。
  */
 export class AppColors {
+  /** 主操作与强调色分开，深色主题的实心主按钮使用浅灰。 */
+  static readonly action: Resource = $r('app.color.ts_action');
+  static readonly onAction: Resource = $r('app.color.ts_on_action');
+  static readonly fill: Resource = $r('app.color.ts_fill');
+  static readonly hairline: Resource = $r('app.color.ts_hairline');
   static readonly bg: Resource = $r('app.color.ts_bg');
   static readonly card: Resource = $r('app.color.ts_card');
   /** 卡片按压/次级浮层（原版 cardPressed）。 */

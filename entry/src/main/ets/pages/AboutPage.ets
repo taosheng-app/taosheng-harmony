@@ -24,7 +24,7 @@ const ABILITIES: AbilityLine[] = [
   { icon: '🧑‍🤝‍🧑', text: '声纹认人，分得清我、老婆和“说不清是谁”' },
   { icon: '✅', text: '原话里答应的事变成待办，你在首页确认后才算数' },
   { icon: '🌙', text: '夜间监测：鼾声、咳嗽、夜间人声，早上出一页报告' },
-  { icon: '💬', text: '记忆页打字问一句，答案附原话出处' },
+  { icon: '💬', text: '在“问问”里提问，答案附原话出处' },
   { icon: '☁️', text: '每天自动整理、备份到坚果云和本机' },
   { icon: '📍', text: '位置足迹（可选）：标家、查地名、看当天时间轴' },
 ];
@@ -135,12 +135,8 @@ struct AboutPage {
                 Blank()
                 Text('再走一遍首次引导 ›').fontSize(11).fontColor(AppColors.primary)
                   .onClick(() => {
-                    const ctx = getContext() as common.UIAbilityContext;
-                    Settings.saveOnboarded(ctx, false);
-                    Settings.saveOnboardStep(ctx, 0);
-                    router.replaceUrl({ url: 'pages/OnboardingPage' }).catch((e: Error) => {
-                      this.msg = `打开引导失败：${e.message}`;
-                    });
+                    AppStorage.setOrCreate<boolean>('showOnboarding', true);
+                    router.back();
                   })
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
@@ -148,8 +144,8 @@ struct AboutPage {
 
           SectionCard({ title: '隐私' }) {
             Column({ space: 6 }) {
-              Text('不用注册账号，数据只在自己手机里。').fontSize(12).fontColor(AppColors.text)
-              Text('模型密钥存在系统安全区，不写进备份；原录音默认保留 3 天，可在“数据与存储”里改。')
+              Text('默认本机转写。使用云端转写或整理时，所需的录音或文字会发给你配置的服务商。').fontSize(12).fontColor(AppColors.text)
+              Text('整理模型密钥保存在系统安全区，设置备份口令后可随加密备份迁移。录音保留时间可在存储设置里改。')
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)
               Text('诊断包只带版本、机型、开关状态和崩溃栈，不含录音、转写原文和密钥。')
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)

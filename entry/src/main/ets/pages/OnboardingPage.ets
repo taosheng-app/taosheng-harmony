@@ -1,281 +1,247 @@
-/**
- * 首次三步引导（P8）：麦克风 → 通知与常驻 → 怎么说才准。
- *
- * 原版是 5 页向导（欢迎/权限/模型/试说/附加），鸿蒙版把“能少说的少说”为前提压成三步，
- * 只保留“不给权限就用不了”和“不知道就会用错”的信息；跳过也算走完，不反复弹。
- * 权限申请复用 Permission.ets，不在这里另写一套。
- */
-import { router } from '@kit.ArkUI';
-import { common, Permissions } from '@kit.AbilityKit';
+/** 主壳上的首次引导。返回键、冷启动进度和采集生命周期由 MainShell 统一管理。 */
+import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-import { AppColors, AppMetrics } from '../common/AppUi';
-import { ShellNav } from '../common/ShellNav';
+import { AppColors } from '../common/AppUi';
+import { SheetAction } from '../common/SheetAction';
+import { GuideCard, guideHeading, GuideLayout, guideReason } from '../onboarding/GuideLayout';
+import { ModelSetup } from '../onboarding/ModelSetup';
+import { TrySpeech } from '../onboarding/TrySpeech';
 import { allAllowed, requestPermissions } from '../platform/Permission';
-import { AppFlags, Settings } from '../core/Settings';
-import { Runtime } from '../core/Runtime';
 
 const MIC: Permissions[] = ['ohos.permission.MICROPHONE'];
 
-function log(k: string, v: string): void {
-  hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, v);
-}
-
-@Entry
 @Component
-struct OnboardingPage {
-  @State step: number = 0;
+export struct OnboardingPage {
+  @Prop step: number = 0;
+  @Prop since: number = 0;
+  @Prop @Watch('refresh') showSeq: number = 0;
+  @Link busy: boolean;
+  go: (step: number) => void = () => {};
+  done: (restore: boolean, skipExtras: boolean) => void = () => {};
   @State micOk: boolean = false;
-  @State micDenied: boolean = false;
+  @State denied: boolean = false;
   @State notifOk: boolean = false;
-  /** 第二步点过一次后置 true：拒绝时按钮改「先不开启，继续」，保证能往下走。 */
   @State notifAsked: boolean = false;
-  @State notifAsking: boolean = false;
-  @State msg: string = '';
+  @State message: string = '';
+  @StorageProp('recordRunning') running: boolean = false;
 
   aboutToAppear(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    Settings.load(ctx);
-    this.step = AppFlags.onboardStep;
-    // allAllowed 是同步查询，不返回 Promise：第一页据此决定按钮写“继续”还是“开启麦克风”。
+    this.refresh();
+  }
+
+  private refresh(): void {
     this.micOk = allAllowed(MIC);
     if (this.micOk) {
-      log('onboard_mic', 'already');
+      this.denied = false;
     }
-    notificationManager.isNotificationEnabled().then((on: boolean) => {
-      this.notifOk = on;
-    }).catch((e: Error) => {
-      log('onboard_notif_error', e.message);
+    notificationManager.isNotificationEnabled().then((ok: boolean) => {
+      this.notifOk = ok;
+    }).catch(() => {
+      this.notifOk = false;
     });
   }
 
-  private goto(step: number): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    this.step = step;
-    Settings.saveOnboardStep(ctx, step);
-    this.msg = '';
-  }
-
-  private async askMic(): Promise<void> {
-    let ok: boolean = await allAllowed(MIC);
-    if (!ok) {
-      ok = await requestPermissions(MIC);
-    }
-    this.micOk = ok;
-    this.micDenied = !ok;
-    log('onboard_mic_ask', ok ? 'granted' : 'denied');
-    if (ok) {
-      this.goto(1);
-    } else {
-      this.msg = '没给麦克风权限，涛声就录不了音。去“设置 → 应用 → 涛声 → 权限”里打开后回来。';
-    }
-  }
-
-  /** 第二步主按钮：首次点击才弹系统通知授权；允许直接进第三步，拒绝也留在本页可继续。 */
-  private async nextFromNotif(): Promise<void> {
-    if (this.notifOk || this.notifAsked) {
-      this.goto(2);
-      return;
-    }
-    await this.askNotif();
-    if (this.notifOk) {
-      this.goto(2);
-    }
-  }
-
-  private async askNotif(): Promise<void> {
-    if (this.notifAsking) {
-      return;
-    }
-    this.notifAsking = true;
-    const ctx = getContext() as common.UIAbilityContext;
+  private async enableNotifications(ctx: common.UIAbilityContext): Promise<boolean> {
     try {
-      await notificationManager.requestEnableNotification(ctx);
-      this.notifOk = await notificationManager.isNotificationEnabled();
-      this.msg = this.notifOk ? '通知已打开' : '通知还没打开，待办提醒会发不出去';
-      log('onboard_notif_ask', this.notifOk ? 'granted' : 'denied');
-    } catch (e) {
-      try {
-        this.notifOk = await notificationManager.isNotificationEnabled();
-      } catch (e2) {
-        this.notifOk = false;
+      if (!(await notificationManager.isNotificationEnabled())) {
+        await notificationManager.requestEnableNotification(ctx);
       }
-      this.msg = '通知没打开；也可以继续，之后在设置里再开';
-      log('onboard_notif_ask_error', `${e}`);
+    } catch (e) {
+      // 取消和拒绝由实际授权状态区分，用户可以继续后续设置。
+    }
+    try {
+      return await notificationManager.isNotificationEnabled();
+    } catch (e) {
+      return false;
+    }
+  }
+
+  private async allow(openSettings: boolean = false): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    this.message = '';
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    try {
+      if (!allAllowed(MIC)) {
+        if (openSettings) {
+          await abilityAccessCtrl.createAtManager().requestPermissionOnSetting(ctx, MIC);
+        } else {
+          await requestPermissions(MIC);
+        }
+      }
+      this.micOk = allAllowed(MIC);
+      this.denied = !this.micOk;
+      if (this.denied) {
+        return;
+      }
+      if (!this.notifOk && !this.notifAsked) {
+        this.notifOk = await this.enableNotifications(ctx);
+        this.notifAsked = true;
+        if (!this.notifOk) {
+          this.message = '通知尚未开启，待办提醒可能无法送达。稍后也可以在系统设置中开启。';
+          return;
+        }
+      }
+      this.go(2);
+    } catch (e) {
+      this.denied = !allAllowed(MIC);
+      this.message = this.denied ? '' : '权限状态暂时不可用，请重试。';
     } finally {
-      this.notifAsked = true;
-      this.notifAsking = false;
+      this.busy = false;
     }
   }
 
-  onPageShow(): void {
-    if (this.step === 1) {
-      notificationManager.isNotificationEnabled().then((on: boolean) => {
-        this.notifOk = on;
-      }).catch((e: Error) => {
-        log('onboard_notif_error', e.message);
-      });
+  private async retryNotifications(): Promise<void> {
+    if (this.busy) {
+      return;
     }
-  }
-
-  private finish(skipped: boolean): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    Settings.saveOnboarded(ctx, true);
-    Settings.saveOnboardStep(ctx, 0);
-    log('onboard_done', skipped ? 'skipped' : 'done');
-    router.replaceUrl({ url: 'pages/MainShell' }).catch((e: Error) => {
-      log('onboard_replace_error', e.message);
-    });
-  }
-
-  /** 老设备换机/重装：跳过其余引导，直接进设置「备份恢复」（对齐原版向导欢迎页的恢复入口）。 */
-  private openRestore(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    Settings.saveOnboarded(ctx, true);
-    Settings.saveOnboardStep(ctx, 0);
-    Runtime.shellTab = 4;
-    ShellNav.requestSettingsPage('backup');
-    log('onboard_restore', '1');
-    router.replaceUrl({ url: 'pages/MainShell' }).catch((e: Error) => {
-      log('onboard_replace_error', e.message);
-    });
+    this.busy = true;
+    this.notifOk = await this.enableNotifications(getContext(this) as common.UIAbilityContext);
+    this.message = this.notifOk ? '' : '请到系统设置的“通知与状态栏”里允许涛声发送通知。';
+    this.busy = false;
   }
 
   @Builder
-  dots() {
+  progress() {
     Row({ space: 6 }) {
-      ForEach([0, 1, 2], (i: number) => {
-        Text('').width(this.step === i ? 18 : 7).height(7).borderRadius(4)
-          .backgroundColor(this.step >= i ? AppColors.primary : AppColors.line)
-      }, (i: number) => `${i}`)
-    }.width('100%').justifyContent(FlexAlign.Center).margin({ bottom: 10 })
+      ForEach([1, 2, 3, 4], (n: number) => {
+        Text('').width(Math.min(this.step, 4) === n ? 22 : 8).height(8).borderRadius(4)
+          .backgroundColor(this.step >= n ? AppColors.primary : AppColors.line)
+          .animation({ duration: 180 })
+      }, (n: number): string => n.toString())
+    }.justifyContent(FlexAlign.Center).width('100%').margin({ top: 16 })
+    .accessibilityText('第 ' + Math.min(this.step, 4) + ' 步，共 4 步')
   }
 
   @Builder
-  point(icon: string, title: string, desc: string) {
-    Row({ space: 10 }) {
-      Text(icon).fontSize(16).width(24)
-      Column({ space: 3 }) {
-        Text(title).fontSize(13).fontColor(AppColors.text)
-        Text(desc).fontSize(11).fontColor(AppColors.sub).lineHeight(17)
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    }.width('100%').alignItems(VerticalAlign.Top)
+  welcomeLine(icon: string, label: string) {
+    Row({ space: 12 }) {
+      Text(icon).fontSize(16).lineHeight(22)
+      Text(label).fontSize(15).lineHeight(21).layoutWeight(1).fontColor(AppColors.sub)
+    }.width('100%').padding({ top: 6, bottom: 6 })
+  }
+
+  @Builder
+  welcome() {
+    Blank().height(48)
+    Row({ space: 5 }) {
+      ForEach([14, 26, 38, 22, 32, 16], (h: number) => {
+        Text('').width(5).height(h).borderRadius(3).backgroundColor(Color.White)
+      }, (h: number): string => h.toString())
+    }.width(84).height(84).borderRadius(24).justifyContent(FlexAlign.Center).backgroundColor(AppColors.primary)
+    Text('涛声').fontSize(34).fontWeight(FontWeight.Bold).fontColor(AppColors.text).margin({ top: 28 })
+    Text('全天听你说的话，整理成一件件事和待办。').fontSize(16).lineHeight(22)
+      .fontWeight(FontWeight.Medium).fontColor(AppColors.text).margin({ top: 10, bottom: 28 })
+    this.welcomeLine('🎙', '有人说话才录，没人说话不录')
+    this.welcomeLine('🔒', '默认在本机转写，录音留在手机里')
+    this.welcomeLine('✨', '自动整理成事件、待办和每日回顾')
+  }
+
+  @Builder
+  welcomeActions() {
+    SheetAction({ label: '开始', run: (): void => this.go(1) })
+    Text('换手机了？从备份恢复').fontSize(13).lineHeight(18).fontColor(AppColors.primary)
+      .width('100%').textAlign(TextAlign.Center).padding({ top: 14, bottom: 8 })
+      .onClick(() => this.done(true, false))
+  }
+
+  @Builder
+  permissions() {
+    Blank().height(24)
+    guideHeading('先打开几项必要权限', '系统会依次弹出确认。允许后，涛声会在后台开始聆听。')
+    Blank().height(24)
+    GuideCard() {
+      guideReason('🎙', '麦克风', '用来录下说话的声音。必需。')
+      guideReason('🔔', '通知', '显示后台运行状态，也用来提醒待办。')
+      guideReason('🔋', '不被系统关掉', '录音时启用鸿蒙长时任务，支持切到后台和锁屏后继续收音。')
+    }
+    Text('本机转写模型已随包安装，无需再下载。').fontSize(12).lineHeight(16)
+      .fontColor(AppColors.faint).margin({ top: 16 })
+    if (this.denied) {
+      Text('没有麦克风权限，涛声就录不了音。可以再试一次，或到系统设置里手动打开。')
+        .fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 16 })
+      Text('去系统设置').fontSize(13).fontColor(AppColors.primary).padding({ top: 10, bottom: 12 })
+        .onClick(() => { this.allow(true); })
+    } else if (this.message) {
+      Text(this.message).fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 16 })
+    }
+  }
+
+  @Builder
+  permissionActions() {
+    SheetAction({ label: this.busy ? '正在请求…' : (this.denied ? '再试一次' :
+      (this.micOk && (this.notifOk || this.notifAsked) ? '继续' : '允许并继续')),
+      available: !this.busy, run: (): void => { this.allow(); } })
+  }
+
+  @Builder
+  extras() {
+    Blank().height(32)
+    guideHeading('基本设置好了 🎉', '还有几项可以让涛声更好用，要现在设置吗？以后也能在设置里找到。')
+    Blank().height(24)
+    GuideCard() {
+      guideReason('🔋', '后台保活', '检查录音和通知状态，了解如何保持后台运行。')
+      guideReason('☁️', '备份', '换手机、误删后可以恢复文字和设置。')
+      guideReason('📮', '推送', '把每日回顾送到常用的邮箱或网盘。')
+      guideReason('📍', '足迹', '记下每天去过哪，事件上显示当时在哪。')
+    }
+  }
+
+  @Builder
+  extrasActions() {
+    SheetAction({ label: '现在设置', run: (): void => this.go(5) })
+    Blank().height(10)
+    SheetAction({ label: '直接开始', secondary: true, run: (): void => this.done(false, true) })
+  }
+
+  @Builder
+  keepAlive() {
+    Blank().height(24)
+    guideHeading('让涛声在后台不被关掉', '录音期间请保留后台任务，避免从最近任务中清理涛声。')
+    Blank().height(20)
+    GuideCard() {
+      guideReason('🎙', '麦克风', this.micOk ? '✓ 已允许' : '请到系统设置里打开麦克风权限。')
+      guideReason('🔋', '后台录音', this.running ? '✓ 正在聆听' : '录音开始后会自动申请后台长时任务。')
+      guideReason('🔔', '通知', this.notifOk ? '✓ 已开启' : '待办到点后，涛声会通过通知提醒你。')
+      if (!this.notifOk) {
+        Text('去设置').fontSize(13).fontColor(AppColors.primary).enabled(!this.busy)
+          .padding({ left: 32, top: 4, bottom: 12 }).onClick(() => { this.retryNotifications(); })
+      }
+    }
+    if (!this.notifOk && this.message) {
+      Text(this.message).fontSize(13).lineHeight(18).fontColor(AppColors.amber).margin({ top: 10 })
+    }
+    Text('备份、推送、足迹可以在今天页顶部的“继续完善”里接着设置。')
+      .fontSize(12).lineHeight(16).fontColor(AppColors.faint).margin({ top: 12 })
+  }
+
+  @Builder
+  enter() {
+    SheetAction({ label: '进入涛声', available: !this.busy, run: (): void => this.done(false, false) })
   }
 
   build() {
-    Column({ space: 0 }) {
-      Row() {
-        Text('涛声').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
-        Blank()
-        Text('跳过')
-          .fontSize(12).fontColor(AppColors.sub)
-          .padding({ left: 10, right: 4, top: 6, bottom: 6 })
-          .onClick(() => {
-            this.finish(true);
-          })
-      }.width('100%').padding({ top: 8 })
-
-      Blank().height(18)
-
-      if (this.step === 0) {
-        Column({ space: 10 }) {
-          Text('第一步 · 让涛声听见').fontSize(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
-          Text('涛声全天在听，但只存有人声的片段；安静的时候不录，也不上传。')
-            .fontSize(12).fontColor(AppColors.sub).lineHeight(19)
-          Column({ space: 12 }) {
-            this.point('🎙', '需要麦克风权限', '不授权就录不了，其他功能也用不起来')
-            this.point('🔒', '声音留在本机', '本地转写；换成云端转写时才会把片段发出去')
-            this.point('🔇', '不占着麦克风不放', '其他 App 要录音时会自己让出来')
-          }.width('100%').padding(14)
-          .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
-          .border({ width: 1, color: AppColors.line })
-          if (this.micOk) {
-            Text('麦克风已允许').fontSize(11).fontColor(AppColors.success)
-          }
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      } else if (this.step === 1) {
-        Column({ space: 10 }) {
-          Text('第二步 · 让它一直在').fontSize(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
-          Text('涛声要常驻才听得到一整天。通知和后台这两样开了，锁屏、切走都不会断。')
-            .fontSize(12).fontColor(AppColors.sub).lineHeight(19)
-          Column({ space: 12 }) {
-            this.point('🔔', '通知', '录音中、待办到点提醒都靠它；关了提醒发不出去')
-            this.point('🔋', '后台常驻', '录音时挂长时任务；锁屏继续录，电量一夜约 10%')
-            this.point('🛡', '别被清理', '在系统里把涛声设为“允许后台活动”，别一键清理')
-          }.width('100%').padding(14)
-          .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
-          .border({ width: 1, color: AppColors.line })
-          Text(this.notifOk ? '通知已打开' : '通知还没打开')
-            .fontSize(11).fontColor(this.notifOk ? AppColors.success : AppColors.amber)
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      } else {
-        Column({ space: 10 }) {
-          Text('第三步 · 怎么用').fontSize(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
-          Text('不用喊口令，正常说话就行。三件事记住就够用。')
-            .fontSize(12).fontColor(AppColors.sub).lineHeight(19)
-          Column({ space: 12 }) {
-            this.point('💬', '直接说事', '“明天下午三点提醒我交材料”，原话就在首页“最近一句”里')
-            this.point('✅', '待办要你点一下', '自动整理出的待办先在首页确认，确认后才进未完成列表')
-            this.point('🌙', '晚上不用管', '夜间自动进入睡眠监测，早上看一页报告，手动开的也会自动结束')
-          }.width('100%').padding(14)
-          .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
-          .border({ width: 1, color: AppColors.line })
-        }.width('100%').alignItems(HorizontalAlign.Start)
+    Column() {
+      if (this.step > 0) {
+        this.progress()
       }
-
-      if (this.msg !== '') {
-        Text(this.msg).fontSize(11).fontColor(AppColors.amber).width('100%').padding({ top: 8 })
-      }
-
-      Blank()
-
-      // 进度点在按钮上方，说明文字在按钮下方：之前三个挤在一起（首装实拍发现）。
-      this.dots()
-
-      if (this.step === 0) {
-        Column({ space: 8 }) {
-          Button(this.micOk ? '继续' : '开启麦克风')
-            .height(44).fontSize(14).width('100%')
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(22)
-            .onClick(() => {
-              if (this.micOk) {
-                this.goto(1);
-              } else {
-                this.askMic();
-              }
-            })
-          Text('换手机了？从备份恢复 ›')
-            .fontSize(12).fontColor(AppColors.primary)
-            .padding({ top: 4, bottom: 4 })
-            .onClick(() => {
-              this.openRestore();
-            })
-        }.width('100%').alignItems(HorizontalAlign.Center)
-      } else if (this.step === 1) {
-        Column({ space: 8 }) {
-          Button(this.notifAsking ? '正在请求通知…'
-            : (this.notifOk ? '下一步' : (this.notifAsked ? '先不开启，继续' : '允许通知并继续')))
-            .height(44).fontSize(14).width('100%')
-            .enabled(!this.notifAsking)
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(22)
-            .onClick(() => {
-              this.nextFromNotif();
-            })
-        }.width('100%')
-      } else {
-        Button('开始用').height(44).fontSize(14).width('100%')
-          .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(22)
-          .onClick(() => {
-            this.finish(false);
-          })
-      }
-
-      Text('以后想重看，去“设置 → 关于 → 这个版本能做什么”。')
-        .fontSize(10).fontColor(AppColors.faint).padding({ top: 12, bottom: 18 })
-    }
-    .width('100%').height('100%')
-    .padding({ left: AppMetrics.pagePadding, right: AppMetrics.pagePadding })
-    .backgroundColor(AppColors.bg)
-    .alignItems(HorizontalAlign.Start)
+      Column() {
+        if (this.step === 0) {
+          GuideLayout({ content: this.welcome, actions: this.welcomeActions })
+        } else if (this.step === 1) {
+          GuideLayout({ content: this.permissions, actions: this.permissionActions })
+        } else if (this.step === 2) {
+          ModelSetup({ busy: $busy, next: (): void => this.go(3) })
+        } else if (this.step === 3) {
+          TrySpeech({ since: this.since, next: (): void => this.go(4) })
+        } else if (this.step === 4) {
+          GuideLayout({ content: this.extras, actions: this.extrasActions })
+        } else {
+          GuideLayout({ content: this.keepAlive, actions: this.enter })
+        }
+      }.layoutWeight(1).width('100%')
+    }.width('100%').height('100%').backgroundColor(AppColors.bg)
   }
 }

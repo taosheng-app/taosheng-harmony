@@ -26,6 +26,9 @@ import { ItemSheetHost } from '../common/ItemSheet';
 import { ItemSheetReq, ItemSheetStore } from '../common/ItemSheetStore';
 import { ShellNav, SHELL_TAB_ASK, SHELL_TAB_MEMORY, SHELL_TAB_SETTINGS, SHELL_TAB_TODAY, SHELL_TAB_TODO } from '../common/ShellNav';
 import { Runtime } from '../core/Runtime';
+import { AppFlags, Settings } from '../core/Settings';
+import { allAllowed } from '../platform/Permission';
+import { OnboardingPage } from './OnboardingPage';
 import { RecordView } from './Record';
 import { AskView } from './AskPage';
 import { MemoryView } from './MemoryPage';
@@ -81,8 +84,53 @@ struct MainShell {
   @State itemId: string = '';
   private kbWin: window.Window | undefined = undefined;
   private prewarmTimers: number[] = [];
+  @State guideStep: number = -1;
+  @State guideSince: number = 0;
+  @State runtimeStarted: boolean = false;
+  @State guideBusy: boolean = false;
+  private replay: boolean = false;
+
+  private setGuideStep(next: number): void {
+    this.guideStep = next;
+    if (!this.replay) {
+      Settings.saveOnboardStep(getContext(this) as common.UIAbilityContext, next);
+    }
+    if (next >= 2) {
+      // 只挂载一次，试说和日常录音共享同一条采集管道。
+      this.runtimeStarted = true;
+    }
+  }
+
+  private finishGuide(restore: boolean, skipExtras: boolean): void {
+    const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+    if (!this.replay) {
+      Settings.saveOnboarded(ctx, true);
+      Settings.saveOnboardStep(ctx, 0);
+    }
+    if (!restore && (!this.replay || this.guideStep >= 4)) {
+      Settings.dismissStartChecklist(ctx, skipExtras);
+    }
+    this.guideStep = -1;
+    this.guideBusy = false;
+    AppStorage.setOrCreate<number>('checklistRefresh', Date.now());
+    this.replay = false;
+    if (restore) {
+      // 新设备首次恢复不在备份页背后请求麦克风。
+      ShellNav.requestSettingsPage('backup');
+    } else {
+      this.runtimeStarted = true;
+    }
+    this.ensureVisible(this.curTab);
+    this.prewarmTabs();
+  }
 
   aboutToAppear(): void {
+    if (!AppFlags.onboarded && !Runtime.selftest && !Runtime.autoStartForce) {
+      this.guideSince = Date.now();
+      const step: number = AppFlags.onboardStep;
+      this.guideStep = step >= 2 && !allAllowed(['ohos.permission.MICROPHONE']) ? 1 : step;
+    }
+    this.runtimeStarted = this.guideStep < 0 || this.guideStep >= 2;
     // 冷启动直达某页签（如 --ps page settings 由 EntryAbility 写 Runtime.shellTab=4）。
     if (Runtime.shellTab > 0) {
       this.curTab = Runtime.shellTab;
@@ -99,15 +147,8 @@ struct MainShell {
       }
     };
     log('shell_open', `tab=${this.curTab}`);
-    // #232 性能：五个一级页签预热。首屏稳定后错峰把尚未创建的页签建好，点 Dock 时不再临时构建组件/读盘，操作更跟手。
-    const warm: number[] = [SHELL_TAB_ASK, SHELL_TAB_SETTINGS, SHELL_TAB_MEMORY, SHELL_TAB_TODO];
-    const delays: number[] = [450, 850, 1300, 1750];
-    for (let i = 0; i < warm.length; i++) {
-      const tab: number = warm[i];
-      const timer: number = setTimeout(() => {
-        this.ensureVisible(tab);
-      }, delays[i]);
-      this.prewarmTimers.push(timer);
+    if (this.guideStep < 0) {
+      this.prewarmTabs();
     }
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
@@ -128,6 +169,22 @@ struct MainShell {
       });
     } catch (e) {
       log('shell_kb_setup_err', `${e}`);
+    }
+  }
+
+  private prewarmTabs(): void {
+    if (this.prewarmTimers.length > 0) {
+      return;
+    }
+    // #232 性能：五个一级页签预热。首屏稳定后错峰把尚未创建的页签建好，点 Dock 时不再临时构建组件/读盘，操作更跟手。
+    const warm: number[] = [SHELL_TAB_ASK, SHELL_TAB_SETTINGS, SHELL_TAB_MEMORY, SHELL_TAB_TODO];
+    const delays: number[] = [450, 850, 1300, 1750];
+    for (let i = 0; i < warm.length; i++) {
+      const tab: number = warm[i];
+      const timer: number = setTimeout(() => {
+        this.ensureVisible(tab);
+      }, delays[i]);
+      this.prewarmTimers.push(timer);
     }
   }
 
@@ -166,6 +223,9 @@ struct MainShell {
 
   private onTabChanged(): void {
     const next: number = this.curTab;
+    if (next === SHELL_TAB_TODAY && this.guideStep < 0) {
+      this.runtimeStarted = true;
+    }
     this.ensureVisible(next);
     if (!this.shellReady) {
       this.lastTab = next;
@@ -251,6 +311,12 @@ struct MainShell {
   }
 
   onPageShow(): void {
+    if (AppStorage.get<boolean>('showOnboarding') === true) {
+      AppStorage.setOrCreate<boolean>('showOnboarding', false);
+      this.replay = true;
+      this.guideSince = Date.now();
+      this.guideStep = 0;
+    }
     this.showSeq++;
     this.logPageShow();
   }
@@ -283,6 +349,20 @@ struct MainShell {
     if (this.kbVisible) {
       this.hideKeyboard();
       return true;
+    }
+    if (this.guideStep >= 0) {
+      if (this.guideBusy) {
+        return true;
+      }
+      if (this.guideStep > 0) {
+        this.setGuideStep(this.guideStep - 1);
+        return true;
+      }
+      if (this.replay) {
+        this.finishGuide(false, false);
+        return true;
+      }
+      return false;
     }
     // 0.4) 提取项详情抽屉（可能叠在事件抽屉上）：子面板先退主视图，再关条目，最后才轮到事件抽屉。
     if (ItemSheetStore.isOpen()) {
@@ -366,13 +446,15 @@ struct MainShell {
     Stack({ alignContent: Alignment.Bottom }) {
       Stack({ alignContent: Alignment.TopStart }) {
         Stack({ alignContent: Alignment.TopStart }) {
-          RecordView({
-            embedded: true,
-            active: this.curTab === SHELL_TAB_TODAY,
-            bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD,
-            showSeq: this.showSeq,
-            hideSeq: this.hideSeq
-          })
+          if (this.runtimeStarted) {
+            RecordView({
+              embedded: true,
+              active: this.curTab === SHELL_TAB_TODAY,
+              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD,
+              showSeq: this.showSeq,
+              hideSeq: this.hideSeq
+            })
+          }
         }
         .width('100%')
         .height('100%')
@@ -452,7 +534,9 @@ struct MainShell {
       .height('100%')
       .backgroundColor(AppColors.bg)
 
-      if (!this.kbVisible) {
+      .visibility(this.guideStep < 0 ? Visibility.Visible : Visibility.Hidden)
+
+      if (!this.kbVisible && this.guideStep < 0) {
         if (!this.memOverlayOpen && !this.askHistOpen) {
           this.dockLayer()
         }
@@ -482,7 +566,18 @@ struct MainShell {
         })
       }
 
-      EnvFlaggedOverlay()
+      if (this.guideStep < 0) {
+        EnvFlaggedOverlay()
+      } else {
+        OnboardingPage({
+          step: this.guideStep,
+          since: this.guideSince,
+          showSeq: this.showSeq,
+          busy: $guideBusy,
+          go: (n: number): void => this.setGuideStep(n),
+          done: (restore: boolean, skip: boolean): void => this.finishGuide(restore, skip)
+        })
+      }
     }
     .width('100%')
     .height('100%')

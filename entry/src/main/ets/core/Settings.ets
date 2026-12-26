@@ -24,6 +24,8 @@ export class AppFlags {
   static autoDigest: boolean = false;
   /** 每天到点自动备份一次（默认开，对齐原版「每晚自动备份」）。 */
   static autoBackup: boolean = true;
+  /** 首次安装或用户最近一次启用自动备份，不能把安装前的任务算成错过。 */
+  static backupEnabledAt: number = 0;
   /** 自动备份时间点 HH:mm，默认 23:00。 */
   static autoBackupAt: string = '23:00';
   /** 上次自动备份成功的时间戳；到点判断「今天还没备过」。 */
@@ -37,8 +39,8 @@ export class AppFlags {
   static autoDiaryAt: string = '23:00';
   /** 每晚自动备份成功后把日记（不含原话）同步到坚果云，对齐原版「每晚同步到坚果云」，默认关。 */
   static diaryCloudSync: boolean = false;
-  /** 每日文档到点自动推。 */
-  static autoPush: boolean = true;
+  /** 新安装默认不推送，已有用户选择保持不变。 */
+  static autoPush: boolean = false;
   static autoPushAt: string = '23:00';
   /** 推送渠道只选一个：'nutstore' | 'mail'（对齐原版：渠道是选其一，不是全渠道都推）。 */
   static pushChannel: string = 'nutstore';
@@ -84,10 +86,11 @@ export class AppFlags {
   /** 头一天晚上提醒：明天有时间的待办，前一晚先说一声。 */
   static todoEveningBefore: boolean = true;
   static todoEveningHour: number = 21;
-  /** 首次三步引导是否走完（跳过也算走完，不再反复弹）。 */
+  /** 是否已完成首次引导。 */
   static onboarded: boolean = false;
   /** 首启引导里记下的进度，重进应用从上次那一步继续。 */
   static onboardStep: number = 0;
+  static startChecklistDismissed: boolean = false;
   /** 原声播放的倍速（0.75/1/1.25/1.5/2），全 App 共用。 */
   static playerSpeed: number = 1;
   /** 转写来源：'local'=随包本地模型（新装默认，NPU 优先）；'custom'=自建服务；'doubao'=豆包。 */
@@ -171,6 +174,7 @@ const KEY_ARENA_OFF: string = 'arenaOff';
 const KEY_AUTOSTART: string = 'autoStart';
 const KEY_AUTODIGEST: string = 'autoDigest';
 const KEY_AUTOBACKUP: string = 'autoBackupV2';
+const KEY_BACKUP_ENABLED_AT: string = 'backupEnabledAt';
 const KEY_AUTOBACKUP_AT: string = 'autoBackupAt';
 const KEY_LASTBACKUP_AT: string = 'lastBackupAt';
 const KEY_BACKUP_KEEP: string = 'backupKeep';
@@ -229,6 +233,7 @@ const KEY_TODO_EVENING: string = 'todoEveningBefore';
 const KEY_TODO_EVENING_HOUR: string = 'todoEveningHour';
 const KEY_ONBOARDED: string = 'onboarded';
 const KEY_ONBOARD_STEP: string = 'onboardStep';
+const KEY_CHECKLIST_DISMISSED: string = 'startChecklistDismissed';
 const KEY_PLAYER_SPEED: string = 'playerSpeed';
 const KEY_ASR_SOURCE: string = 'asrSource';
 const KEY_DOUBAO_PLAN: string = 'doubaoPlan';
@@ -278,6 +283,12 @@ export class Settings {
       AppFlags.autoStart = p.getSync(KEY_AUTOSTART, true) as boolean;
       AppFlags.autoDigest = p.getSync(KEY_AUTODIGEST, false) as boolean;
       AppFlags.autoBackup = p.getSync(KEY_AUTOBACKUP, true) as boolean;
+      AppFlags.backupEnabledAt = p.getSync(KEY_BACKUP_ENABLED_AT, 0) as number;
+      if (!Number.isFinite(AppFlags.backupEnabledAt) || AppFlags.backupEnabledAt <= 0) {
+        AppFlags.backupEnabledAt = Date.now();
+        p.putSync(KEY_BACKUP_ENABLED_AT, AppFlags.backupEnabledAt);
+        p.flush();
+      }
       AppFlags.autoBackupAt = Settings.cleanClock(p.getSync(KEY_AUTOBACKUP_AT, '23:00') as string, '23:00');
       let lb: number = p.getSync(KEY_LASTBACKUP_AT, 0) as number;
       if (Number.isNaN(lb) || lb < 0) {
@@ -300,7 +311,12 @@ export class Settings {
       AppFlags.autoDiary = p.getSync(KEY_AUTODIARY, true) as boolean;
       AppFlags.autoDiaryAt = Settings.cleanClock(p.getSync(KEY_AUTODIARY_AT, '23:00') as string, '23:00');
       AppFlags.diaryCloudSync = p.getSync(KEY_DIARY_CLOUD, false) as boolean;
-      AppFlags.autoPush = p.getSync(KEY_AUTOPUSH, true) as boolean;
+      if (!p.hasSync(KEY_AUTOPUSH)) {
+        // 旧安装沿用原默认值。新安装第一次读就记住选择，完成引导不会改变它。
+        p.putSync(KEY_AUTOPUSH, p.getSync(KEY_ONBOARDED, false) === true);
+        p.flush();
+      }
+      AppFlags.autoPush = p.getSync(KEY_AUTOPUSH, false) as boolean;
       AppFlags.autoPushAt = Settings.cleanClock(p.getSync(KEY_AUTOPUSH_AT, '23:00') as string, '23:00');
       AppFlags.pushChannel = (p.getSync(KEY_PUSH_CHANNEL, 'nutstore') as string) === 'mail' ? 'mail' : 'nutstore';
       AppFlags.autoSleep = p.getSync(KEY_AUTOSLEEP, true) as boolean;
@@ -337,7 +353,8 @@ export class Settings {
       AppFlags.todoEveningHour = eh >= 18 && eh <= 23 ? eh : 21;
       AppFlags.onboarded = p.getSync(KEY_ONBOARDED, false) as boolean;
       const obStep: number = p.getSync(KEY_ONBOARD_STEP, 0) as number;
-      AppFlags.onboardStep = obStep >= 0 && obStep <= 2 ? Math.floor(obStep) : 0;
+      AppFlags.onboardStep = obStep >= 0 && obStep <= 5 ? Math.floor(obStep) : 0;
+      AppFlags.startChecklistDismissed = p.getSync(KEY_CHECKLIST_DISMISSED, false) as boolean;
       AppFlags.playerSpeed = Settings.cleanSpeed(p.getSync(KEY_PLAYER_SPEED, 1) as number);
       const src: string = p.getSync(KEY_ASR_SOURCE, 'local') as string;
       AppFlags.asrSource = src === 'doubao' ? 'doubao' : (src === 'custom' ? 'custom' : 'local');
@@ -1022,6 +1039,10 @@ export class Settings {
   }
 
   static saveAutoBackup(ctx: common.Context, on: boolean): void {
+    if (on && !AppFlags.autoBackup) {
+      AppFlags.backupEnabledAt = Date.now();
+      Settings.put(ctx, KEY_BACKUP_ENABLED_AT, AppFlags.backupEnabledAt);
+    }
     AppFlags.autoBackup = on;
     Settings.put(ctx, KEY_AUTOBACKUP, on);
   }
@@ -1060,7 +1081,12 @@ export class Settings {
   }
 
   static saveAutoBackupAt(ctx: common.Context, at: string): void {
-    AppFlags.autoBackupAt = Settings.cleanClock(at, '23:00');
+    const next: string = Settings.cleanClock(at, '23:00');
+    if (next !== AppFlags.autoBackupAt) {
+      AppFlags.backupEnabledAt = Date.now();
+      Settings.put(ctx, KEY_BACKUP_ENABLED_AT, AppFlags.backupEnabledAt);
+    }
+    AppFlags.autoBackupAt = next;
     Settings.put(ctx, KEY_AUTOBACKUP_AT, AppFlags.autoBackupAt);
   }
 
@@ -1172,7 +1198,13 @@ export class Settings {
     Settings.put(ctx, KEY_TODO_EVENING_HOUR, AppFlags.todoEveningHour);
   }
 
-  /** 三步引导走完（含“跳过”）：之后不再自动进入。 */
+  static dismissStartChecklist(ctx: common.Context, dismissed: boolean): void {
+    AppFlags.startChecklistDismissed = dismissed;
+    Settings.put(ctx, KEY_CHECKLIST_DISMISSED, dismissed);
+    AppStorage.setOrCreate<boolean>('startChecklistDismissed', dismissed);
+  }
+
+  /** 引导完成后不再自动进入。 */
   static saveOnboarded(ctx: common.Context, on: boolean): void {
     AppFlags.onboarded = on;
     Settings.put(ctx, KEY_ONBOARDED, on);
@@ -1180,7 +1212,7 @@ export class Settings {
 
   /** 记下当前走到第几步，被系统收掉后回来还能接上。 */
   static saveOnboardStep(ctx: common.Context, step: number): void {
-    const v: number = step < 0 ? 0 : (step > 2 ? 2 : Math.floor(step));
+    const v: number = Number.isFinite(step) ? Math.max(0, Math.min(5, Math.floor(step))) : 0;
     AppFlags.onboardStep = v;
     Settings.put(ctx, KEY_ONBOARD_STEP, v);
   }

@@ -23,7 +23,7 @@ import { Player } from '../core/Player';
 import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
-import { Settings, AppFlags } from '../core/Settings';
+import { Settings } from '../core/Settings';
 import { RestorePending } from '../core/RestorePending';
 import { OrigRestore } from '../core/OrigRestore';
 import { OrigTestFlow } from '../core/OrigTestFlow';
@@ -381,10 +381,7 @@ export default class EntryAbility extends UIAbility {
       page = 'pages/MainShell';
       Runtime.shellTab = 4;
     }
-    // 首次安装先走三步引导（P8）：引导完成后再回主壳；自测/autostart 注入不拦。
-    if (page === 'pages/MainShell' && !AppFlags.onboarded && !Runtime.selftest && !Runtime.autoStartForce) {
-      page = 'pages/OnboardingPage';
-    }
+    // 首次引导由主壳承载，权限通过前不挂载录音组件。
     log('start_page', `${page}:${Runtime.shellTab}`);
     windowStage.loadContent(page, (err) => {
       if (err.code) {

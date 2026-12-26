@@ -248,7 +248,7 @@ export struct SettingsView {
   @State backupRestoreMsg: string = '';
   @State autoDiary: boolean = true;
   @State autoDiaryAt: string = '23:00';
-  @State autoPush: boolean = true;
+  @State autoPush: boolean = false;
   @State autoPushAt: string = '23:00';
   @State pushChannel: string = 'nutstore';
   @State breakReminder: boolean = true;
@@ -1123,6 +1123,7 @@ export struct SettingsView {
       autoBackup: AppFlags.autoBackup,
       autoBackupAt: AppFlags.autoBackupAt,
       lastBackupAt: AppFlags.lastBackupAt,
+      backupEnabledAt: AppFlags.backupEnabledAt,
       autoPush: AppFlags.autoPush,
       pushChannel: AppFlags.pushChannel,
       mailReady: mc.enabled && mailReady(mc),

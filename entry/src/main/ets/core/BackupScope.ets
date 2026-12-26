@@ -86,6 +86,7 @@ const SENSITIVE_FILES: Set<string> = new Set<string>([
 /** 导出非密设置时必须剔除的键：备份口令不能和包放在一起（否则加密形同虚设）。 */
 const SETTINGS_DROP_KEYS: Set<string> = new Set<string>([
   'backupPassphrase',
+  'backupEnabledAt',
 ]);
 
 export class BackupScope {

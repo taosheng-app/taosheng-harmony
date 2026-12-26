@@ -43,6 +43,7 @@ import { Rhythm, DayRhythm } from '../core/Rhythm';
 import { Stars, StarRec } from '../core/Stars';
 import { TabNav } from '../common/BottomDock';
 import { HomeWave } from '../common/HomeWave';
+import { StartChecklist } from '../onboarding/StartChecklist';
 import { AppMotion } from '../common/AppMotion';
 import { ShellNav } from '../common/ShellNav';
 import { EventSheetStore } from '../common/EventSheetStore';
@@ -809,8 +810,6 @@ export struct RecordView {
     this.syncPauseUi();
     // 设置读完之后再把播放器接上，否则玩家态还在默认 1 倍（inable 里那次读不到偏好）。
     Player.install(ctx);
-    // 首次安装引导（P8）已由 EntryAbility 在加载主壳前分流到 OnboardingPage；
-    // MainShell 之下不再需要 replaceUrl，避免误把壳页替换掉。
     PlaybackStore.start(ctx);
     // #239 环境声音：读设置与已判定记录；已开启则后台确认模型就绪（随包模型注入沙箱，不联网）。
     EnvSound.warmup(ctx);
@@ -9125,8 +9124,10 @@ export struct RecordView {
 
   @Builder
   timelineEmpty() {
-    Text(this.todayEventCount === 0 ? '这一天还没有整理结果；说点什么，或点上方「现在整理」' : '没有符合这个筛选的事')
-      .fontSize(12).fontColor(AppColors.faint)
+    Text(this.todayEventCount > 0 ? '没有符合这个筛选的事' :
+      (this.dayOffset !== 0 ? '这一天还没有整理结果' :
+        (this.heroHasKey ? '说点什么，或点上方“现在整理”' : '原话会保存在手机里，设置整理模型后就能在这里看到事件。')))
+      .fontSize(13).lineHeight(18).fontColor(AppColors.faint)
       .width('100%').textAlign(TextAlign.Center)
       .padding({ top: 18, bottom: 12 })
   }
@@ -9260,6 +9261,9 @@ export struct RecordView {
   homeLazyItem(row: HomeLazyRow) {
     if (row.kind === 'hero') {
       Column() {
+        if (this.dayOffset === 0) {
+          StartChecklist({ active: this.active, showSeq: this.showSeq })
+        }
         this.recordHero()
       }.width('100%').margin({ bottom: 16 })
     } else if (row.kind === 'rhythm') {
@@ -9697,7 +9701,7 @@ export struct RecordView {
         Text(this.headerLine())
           .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
         Text(this.monthDayLabel())
-          .fontSize(30).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+          .fontSize(32).lineHeight(38).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
