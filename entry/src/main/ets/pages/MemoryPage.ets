@@ -3,6 +3,10 @@
  * 四个页签：整理（事件 + 提取项）/ 待办（完成、撤回、新增、删除）/ 原文（跨天搜索与逐行回放）/ 文档（预览与重推）。
  * 事件读 digest，提取项读 items.json 永久归档；待办状态单独存 todos_state.json。
  */
+import { TimelineSource } from '../features/timeline/TimelineSource';
+import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
+import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
+  eventSummary, eventCategories, hasEventCategory, groupEvents } from '../features/timeline/TimelineEvents';
 import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -121,17 +125,6 @@ function two(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
 }
 
-interface DiaryFilterOpt {
-  key: string;
-  label: string;
-  count: number;
-}
-
-interface DiaryEventGroup {
-  part: string;
-  events: DigestEvent[];
-}
-
 /**
  * #285 记忆页按天列表的扁平行（对齐原版 DayDiary.kt 的 LazyColumn：一件事 / 一句原话各占一个 item）。
  * 展示字段在 rebuildDiaryRows() 里一次算好，item 构建时不再逐行扫提取项 / 环境音 / 星标。
@@ -163,7 +156,7 @@ class DiaryLazyRow {
   envDone: boolean = false;
   placeLine: string = '';
   placeDone: boolean = false;
-  cats: DiaryCatCount[] = [];
+  cats: CategoryCount[] = [];
   lineTime: string = '';
   lineWho: string = '';
 
@@ -172,91 +165,6 @@ class DiaryLazyRow {
     this.key = key;
     this.day = day;
   }
-}
-
-/** LazyForEach 数据源：切日 / 切筛选 / 展开原话时整表 reload，只创建当前屏可见的 item。 */
-class DiaryRowSource implements IDataSource {
-  private rows: DiaryLazyRow[] = [];
-  private listeners: DataChangeListener[] = [];
-
-  totalCount(): number {
-    return this.rows.length;
-  }
-
-  getData(index: number): DiaryLazyRow {
-    return this.rows[index];
-  }
-
-  registerDataChangeListener(listener: DataChangeListener): void {
-    if (this.listeners.indexOf(listener) < 0) {
-      this.listeners.push(listener);
-    }
-  }
-
-  unregisterDataChangeListener(listener: DataChangeListener): void {
-    const i: number = this.listeners.indexOf(listener);
-    if (i >= 0) {
-      this.listeners.splice(i, 1);
-    }
-  }
-
-  setRows(rows: DiaryLazyRow[]): void {
-    this.rows = rows;
-    for (let i = 0; i < this.listeners.length; i++) {
-      this.listeners[i].onDataReloaded();
-    }
-  }
-}
-
-interface DiaryCatCount {
-  category: string;
-  count: number;
-}
-
-function memCatColor(cat: string): string {
-  if (cat === '约定') {
-    return '#2E9C93';
-  }
-  if (cat === '备忘') {
-    return '#4F86C6';
-  }
-  if (cat === '灵感') {
-    return '#7E68C2';
-  }
-  if (cat === '关键信息') {
-    return '#CC5E82';
-  }
-  if (cat === '决定') {
-    return '#34A853';
-  }
-  if (cat === '待办') {
-    return '#F07B2E';
-  }
-  if (cat === '寻物') {
-    return '#3A8FB7';
-  }
-  return '#A9803C';
-}
-
-function memCatBg(cat: string): string {
-  return `#24${memCatColor(cat).substring(1)}`;
-}
-
-function memPartOfDay(ms: number): string {
-  if (ms <= 0) {
-    return '未标时间';
-  }
-  const h: number = new Date(ms).getHours();
-  if (h < 6) {
-    return '凌晨';
-  }
-  if (h < 12) {
-    return '上午';
-  }
-  if (h < 18) {
-    return '下午';
-  }
-  return '晚上';
 }
 
 function memDayLabel(day: string): string {
@@ -516,12 +424,12 @@ export struct MemoryView {
   private pdScroller: Scroller = new Scroller();
   private pdOffsets: Map<string, number> = new Map<string, number>();
   /** #285 按天列表：扁平化行数据源 + 自己的滚动器；切日只重建屏内可见行。 */
-  private diaryDs: DiaryRowSource = new DiaryRowSource();
+  private diaryDs: TimelineSource<DiaryLazyRow> = new TimelineSource<DiaryLazyRow>();
   private diaryScroller: Scroller = new Scroller();
-  private diaryFilterOpts: DiaryFilterOpt[] = [];
+  private diaryFilterOpts: TimelineFilter[] = [];
   private diaryFilteredN: number = 0;
   /** #285 按类：重点 / 分类笔记的扁平行数据源；把整月几十上百条从 Scroll+Column 改成懒加载列表。 */
-  private catDs: DiaryRowSource = new DiaryRowSource();
+  private catDs: TimelineSource<DiaryLazyRow> = new TimelineSource<DiaryLazyRow>();
   /** 整理页签（节奏 / 每日回顾 / 我的重点）的滚动器 + 回顾卡的纵向偏移：搜索点回顾要能滚到那张卡。 */
   private docScroller: Scroller = new Scroller();
   @State reviewY: number = -1;
@@ -6669,96 +6577,9 @@ export struct MemoryView {
     return this.days.indexOf(d) >= 0;
   }
 
-  private rowNoOf(rowId: string): number {
-    const n: number | undefined = this.rowNoById.get(rowId);
-    return n === undefined ? -1 : n;
-  }
-
-  private eventHasCats(e: DigestEvent, cats: string[]): boolean {
-    for (let i = 0; i < this.items.length; i++) {
-      const it: DigestItem = this.items[i];
-      if (cats.indexOf(it.category) < 0) {
-        continue;
-      }
-      const row: string = it.rowId !== undefined ? it.rowId : '';
-      if (row === '') {
-        continue;
-      }
-      const n: number = this.rowNoOf(row);
-      if (n >= e.from && n <= e.to) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private dayFilterOptions(): DiaryFilterOpt[] {
-    const out: DiaryFilterOpt[] = [];
-    out.push({ key: 'all', label: '全部', count: this.events.length });
-    let starN: number = 0;
-    let itemsN: number = 0;
-    let ideaN: number = 0;
-    let meetN: number = 0;
-    let mediaN: number = 0;
-    const people: Map<string, number> = new Map<string, number>();
-    for (let i = 0; i < this.events.length; i++) {
-      const e: DigestEvent = this.events[i];
-      if (this.isStar(e)) {
-        starN++;
-      }
-      if (this.eventHasCats(e, ['待办', '约定', '备忘'])) {
-        itemsN++;
-      }
-      if (this.eventHasCats(e, ['灵感'])) {
-        ideaN++;
-      }
-      if (e.scene === '会议') {
-        meetN++;
-      }
-      if (e.scene === '媒体') {
-        mediaN++;
-      }
-      if (e.scene !== '媒体') {
-        for (let p = 0; p < e.people.length; p++) {
-          const nm: string = e.people[p].trim();
-          if (nm === '' || nm === '我') {
-            continue;
-          }
-          const old: number | undefined = people.get(nm);
-          people.set(nm, old === undefined ? 1 : old + 1);
-        }
-      }
-    }
-    if (starN > 0) {
-      out.push({ key: 'star', label: '重点', count: starN });
-    }
-    if (itemsN > 0) {
-      out.push({ key: 'items', label: '有待办', count: itemsN });
-    }
-    if (ideaN > 0) {
-      out.push({ key: 'idea', label: '灵感', count: ideaN });
-    }
-    if (meetN > 0) {
-      out.push({ key: 'meeting', label: '会议', count: meetN });
-    }
-    if (mediaN > 0) {
-      out.push({ key: 'media', label: '媒体', count: mediaN });
-    }
-    // 人物最多给 4 个，按出现次数多的优先。
-    const names: string[] = [];
-    people.forEach((v: number, k: string) => {
-      names.push(k);
-    });
-    names.sort((a: string, b: string): number => {
-      const ca: number | undefined = people.get(a);
-      const cb: number | undefined = people.get(b);
-      return (cb === undefined ? 0 : cb) - (ca === undefined ? 0 : ca);
-    });
-    for (let i = 0; i < names.length && i < 4; i++) {
-      const c: number | undefined = people.get(names[i]);
-      out.push({ key: `p:${names[i]}`, label: names[i], count: c === undefined ? 0 : c });
-    }
-    return out;
+  private dayFilterOptions(): TimelineFilter[] {
+    return filterOptions(TimelineScope.Diary, this.events, this.items, this.rowNoById,
+      (e: DigestEvent): boolean => this.isStar(e));
   }
 
   private filteredDayEvents(): DigestEvent[] {
@@ -6769,9 +6590,9 @@ export struct MemoryView {
       if (this.dayFilter === 'star') {
         keep = this.isStar(e);
       } else if (this.dayFilter === 'items') {
-        keep = this.eventHasCats(e, ['待办', '约定', '备忘']);
+        keep = hasEventCategory(e, this.items, this.rowNoById, ['待办', '约定', '备忘']);
       } else if (this.dayFilter === 'idea') {
-        keep = this.eventHasCats(e, ['灵感']);
+        keep = hasEventCategory(e, this.items, this.rowNoById, ['灵感']);
       } else if (this.dayFilter === 'meeting') {
         keep = e.scene === '会议';
       } else if (this.dayFilter === 'media') {
@@ -6956,73 +6777,18 @@ export struct MemoryView {
     return ms > 0 ? clock(ms) : '--:--';
   }
 
-  private eventSummaryStr(e: DigestEvent): string {
-    if (e.summary !== undefined && e.summary.trim() !== '') {
-      return e.summary.trim();
-    }
-    if (e.points !== undefined && e.points.length > 0) {
-      return e.points.join('；');
-    }
-    return '';
-  }
-
-  private eventCatsOf(e: DigestEvent): DiaryCatCount[] {
-    const out: DiaryCatCount[] = [];
-    for (let i = 0; i < this.items.length; i++) {
-      const it: DigestItem = this.items[i];
-      const row: string = it.rowId !== undefined ? it.rowId : '';
-      if (row === '') {
-        continue;
-      }
-      const n: number = this.rowNoOf(row);
-      if (n < e.from || n > e.to) {
-        continue;
-      }
-      const cat: string = it.category !== '' ? it.category : '其他';
-      let hit: number = -1;
-      for (let k = 0; k < out.length; k++) {
-        if (out[k].category === cat) {
-          hit = k;
-        }
-      }
-      if (hit >= 0) {
-        out[hit].count++;
-      } else {
-        out.push({ category: cat, count: 1 });
-      }
-    }
-    return out;
-  }
-
   /** 按天时间线分组：时段内按事件开始时间排序（可倒序），同首页/原版 DayDiary。 */
-  private dayEventGroups(): DiaryEventGroup[] {
+  private dayEventGroups(): TimelineGroup[] {
     const list: DigestEvent[] = this.filteredDayEvents().slice();
     list.sort((a: DigestEvent, b: DigestEvent): number => this.eventStartMs(a) - this.eventStartMs(b));
     if (this.newestFirst) {
       list.reverse();
     }
-    const out: DiaryEventGroup[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const e: DigestEvent = list[i];
-      const part: string = memPartOfDay(this.eventStartMs(e));
-      let hit: number = -1;
-      for (let g = 0; g < out.length; g++) {
-        if (out[g].part === part) {
-          hit = g;
-          break;
-        }
-      }
-      if (hit >= 0) {
-        out[hit].events.push(e);
-      } else {
-        out.push({ part: part, events: [e] });
-      }
-    }
-    return out;
+    return groupEvents(list, (e: DigestEvent): number => this.eventStartMs(e));
   }
 
   private dayFilterLabel(): string {
-    const opts: DiaryFilterOpt[] = this.dayFilterOptions();
+    const opts: TimelineFilter[] = this.dayFilterOptions();
     for (let i = 0; i < opts.length; i++) {
       if (opts[i].key === this.dayFilter) {
         return opts[i].label;
@@ -7342,15 +7108,15 @@ export struct MemoryView {
           if (this.starKeys.indexOf(Stars.key(this.day, e.from, e.to)) >= 0) {
             Text('★').fontSize(11).fontColor(AppColors.primary)
           }
-          ForEach(this.eventCatsOf(e), (c: DiaryCatCount) => {
+          ForEach(eventCategories(e, this.items, this.rowNoById), (c: CategoryCount) => {
             Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(memCatColor(c.category))
-              .backgroundColor(memCatBg(c.category))
+              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
+              .backgroundColor(categoryBackground(c.category))
               .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9).maxLines(1)
-          }, (c: DiaryCatCount) => `${c.category}_${c.count}`)
+          }, (c: CategoryCount) => `${c.category}_${c.count}`)
         }.width('100%').alignItems(VerticalAlign.Center)
-        if (this.eventSummaryStr(e) !== '') {
-          Text(this.eventSummaryStr(e)).fontSize(12).fontColor(AppColors.sub).lineHeight(18)
+        if (eventSummary(e) !== '') {
+          Text(eventSummary(e)).fontSize(12).fontColor(AppColors.sub).lineHeight(18)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
         if (this.memPlaceLine(e) !== '') {
@@ -7400,7 +7166,7 @@ export struct MemoryView {
         }.width('100%').padding({ left: 4, right: 4, bottom: 8 }).alignItems(VerticalAlign.Center)
         Scroll() {
           Row({ space: 8 }) {
-            ForEach(this.dayFilterOptions(), (o: DiaryFilterOpt) => {
+            ForEach(this.dayFilterOptions(), (o: TimelineFilter) => {
               Text(`${o.label} ${o.count}`).fontSize(12).fontWeight(FontWeight.Medium)
                 .fontColor(this.dayFilter === o.key ? AppColors.onSelected : AppColors.sub)
                 .backgroundColor(this.dayFilter === o.key ? AppColors.selected : AppColors.card)
@@ -7408,7 +7174,7 @@ export struct MemoryView {
                 .onClick(() => {
                   this.dayFilter = o.key;
                 })
-            }, (o: DiaryFilterOpt) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
+            }, (o: TimelineFilter) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
           }
         }
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).width('100%')
@@ -7418,7 +7184,7 @@ export struct MemoryView {
         Text(`这一天没有“${this.dayFilterLabel()}”的事`)
           .fontSize(13).fontColor(AppColors.faint).width('100%').padding({ left: 4, top: 4, bottom: 12 })
       } else {
-        ForEach(this.dayEventGroups(), (g: DiaryEventGroup) => {
+        ForEach(this.dayEventGroups(), (g: TimelineGroup) => {
           Column() {
             Text(`${g.part} · ${g.events.length} 件`)
               .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
@@ -7444,7 +7210,7 @@ export struct MemoryView {
             }.width('100%')
           }
           .width('100%').padding({ bottom: 16 }).alignItems(HorizontalAlign.Start)
-        }, (g: DiaryEventGroup) => `dg_${this.day}_${this.listRev}_${g.part}_${g.events.length}_${this.newestFirst ? 1 : 0}_${this.dayFilter}`)
+        }, (g: TimelineGroup) => `dg_${this.day}_${this.listRev}_${g.part}_${g.events.length}_${this.newestFirst ? 1 : 0}_${this.dayFilter}`)
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -7508,7 +7274,7 @@ export struct MemoryView {
         Row() {
           Text(t.category === '待办' && t.kind !== '' ? `待办 · ${t.kind}` : t.category)
             .fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium)
-            .fontColor(memCatColor(t.category)).backgroundColor(memCatBg(t.category))
+            .fontColor(categoryColor(t.category)).backgroundColor(categoryBackground(t.category))
             .padding({ left: 9, right: 9, top: 3, bottom: 3 }).borderRadius(11).maxLines(1)
           if (!t.done && t.doneHint !== '') {
             Text('可能做完了').fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium)
@@ -7601,7 +7367,7 @@ export struct MemoryView {
                       Text(it.content).fontSize(15).fontColor(AppColors.text).width('100%').lineHeight(21)
                       Row({ space: 6 }) {
                         Text(it.category).fontSize(10).fontWeight(FontWeight.Medium)
-                          .fontColor(memCatColor(it.category)).backgroundColor(memCatBg(it.category))
+                          .fontColor(categoryColor(it.category)).backgroundColor(categoryBackground(it.category))
                           .padding({ left: 7, right: 7, top: 2, bottom: 2 }).borderRadius(9).maxLines(1)
                         if (it.who !== undefined && it.who.trim() !== '') {
                           Text(it.who.trim()).fontSize(12).fontColor(AppColors.faint).maxLines(1)
@@ -7885,7 +7651,7 @@ export struct MemoryView {
       rows.push(new DiaryLazyRow('makeReview', `dmake_${day}`, day));
     }
     rows.push(new DiaryLazyRow('cards', `dcards_${day}`, day));
-    const opts: DiaryFilterOpt[] = this.dayFilterOptions();
+    const opts: TimelineFilter[] = this.dayFilterOptions();
     this.diaryFilterOpts = opts;
     const shown: DigestEvent[] = this.filteredDayEvents();
     this.diaryFilteredN = shown.length;
@@ -7896,9 +7662,9 @@ export struct MemoryView {
         emptyRow.label = this.dayFilterLabel();
         rows.push(emptyRow);
       } else {
-        const groups: DiaryEventGroup[] = this.dayEventGroups();
+        const groups: TimelineGroup[] = this.dayEventGroups();
         for (let gi = 0; gi < groups.length; gi++) {
-          const g: DiaryEventGroup = groups[gi];
+          const g: TimelineGroup = groups[gi];
           const gh = new DiaryLazyRow('tlGroup', `dgrp_${day}_${this.dayFilter}_${gi}_${g.part}`, day);
           gh.part = g.part;
           gh.count = g.events.length;
@@ -7915,8 +7681,8 @@ export struct MemoryView {
             r.media = e.scene === '媒体';
             r.starred = this.starKeys.indexOf(Stars.key(day, e.from, e.to)) >= 0;
             r.edited = e.transcriptEditedAt !== undefined && e.transcriptEditedAt > 0;
-            r.summary = this.eventSummaryStr(e);
-            r.cats = this.eventCatsOf(e);
+            r.summary = eventSummary(e);
+            r.cats = eventCategories(e, this.items, this.rowNoById);
             rows.push(r);
           }
         }
@@ -7979,7 +7745,7 @@ export struct MemoryView {
         }.width('100%').padding({ left: 4, right: 4, bottom: 8 }).alignItems(VerticalAlign.Center)
         Scroll() {
           Row({ space: 8 }) {
-            ForEach(this.diaryFilterOpts, (o: DiaryFilterOpt) => {
+            ForEach(this.diaryFilterOpts, (o: TimelineFilter) => {
               Text(`${o.label} ${o.count}`).fontSize(12).fontWeight(FontWeight.Medium)
                 .fontColor(this.dayFilter === o.key ? AppColors.onSelected : AppColors.sub)
                 .backgroundColor(this.dayFilter === o.key ? AppColors.selected : AppColors.card)
@@ -7988,7 +7754,7 @@ export struct MemoryView {
                   this.dayFilter = o.key;
                   this.rebuildDiaryRows();
                 })
-            }, (o: DiaryFilterOpt) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
+            }, (o: TimelineFilter) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
           }
         }
         .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).width('100%')
@@ -8015,12 +7781,12 @@ export struct MemoryView {
             if (row.starred) {
               Text('★').fontSize(11).fontColor(AppColors.primary)
             }
-            ForEach(row.cats, (c: DiaryCatCount) => {
+            ForEach(row.cats, (c: CategoryCount) => {
               Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-                .fontSize(10).fontWeight(FontWeight.Medium).fontColor(memCatColor(c.category))
-                .backgroundColor(memCatBg(c.category))
+                .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
+                .backgroundColor(categoryBackground(c.category))
                 .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9).maxLines(1)
-            }, (c: DiaryCatCount) => `${c.category}_${c.count}`)
+            }, (c: CategoryCount) => `${c.category}_${c.count}`)
           }.width('100%').alignItems(VerticalAlign.Center)
           if (row.summary !== '') {
             Text(row.summary).fontSize(12).fontColor(AppColors.sub).lineHeight(18)
@@ -8516,7 +8282,7 @@ export struct MemoryView {
             Text(row.text).fontSize(15).fontColor(AppColors.text).width('100%').lineHeight(21)
             Row({ space: 6 }) {
               Text(row.category).fontSize(10).fontWeight(FontWeight.Medium)
-                .fontColor(memCatColor(row.category)).backgroundColor(memCatBg(row.category))
+                .fontColor(categoryColor(row.category)).backgroundColor(categoryBackground(row.category))
                 .padding({ left: 7, right: 7, top: 2, bottom: 2 }).borderRadius(9).maxLines(1)
               if (row.who !== '') {
                 Text(row.who).fontSize(12).fontColor(AppColors.faint).maxLines(1)

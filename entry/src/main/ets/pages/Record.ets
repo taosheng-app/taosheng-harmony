@@ -2,6 +2,10 @@
  * 阶段 1 录音页：开始/停止录音、实时分段、双档切换、麦克风回环自测。
  * 纪律：hilog 统一 [TAOSHENG] key=value，便于 hdc 抓取验收。
  */
+import { TimelineSource } from '../features/timeline/TimelineSource';
+import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
+import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
+  eventSummary, eventCategories, hasEventCategory, groupEvents, partOfDay, partForHour } from '../features/timeline/TimelineEvents';
 import worker, { MessageEvents } from '@ohos.worker';
 import { router, promptAction, window } from '@kit.ArkUI';
 import { BusinessError, batteryInfo, power, pasteboard } from '@kit.BasicServicesKit';
@@ -200,19 +204,6 @@ class CloudLine {
   who: string = '';
 }
 
-/** 首页时间线筛选胶囊（对齐原版 TimelineFilter.kt）。 */
-interface HomeFilterOpt {
-  key: string;
-  label: string;
-  count: number;
-}
-
-/** 时间线按时段分组：凌晨 / 上午 / 下午 / 晚上。 */
-interface HomeTimelineGroup {
-  part: string;
-  events: DigestEvent[];
-}
-
 /** 原话视图一段对话（相邻原话间隔 ≤5 分钟合并，对齐原版 SegmentDigestRules.spans）。 */
 interface HomeRawSpan {
   key: string;
@@ -250,12 +241,6 @@ interface RawLineGroup {
   playable: boolean;
 }
 
-/** 事件上挂的提取条目分类计数（标题后最多两个 TitleChip）。 */
-interface HomeCatCount {
-  category: string;
-  count: number;
-}
-
 /** 待确认横滑卡的混排行（待办 / 寻物按时间倒序）。 */
 interface HomePendingRow {
   key: string;
@@ -274,7 +259,7 @@ interface HomeEventView {
   placeLine: string;
   envLine: string;
   starred: boolean;
-  cats: HomeCatCount[];
+  cats: CategoryCount[];
 }
 
 /** 首页扁平懒加载行：主卡/节奏/待确认/时间线标题 + 原话或事件（每件事独立一项）+ 底部留白。 */
@@ -290,7 +275,7 @@ interface HomeLazyRow {
   placeLine: string;
   envLine: string;
   starred: boolean;
-  cats: HomeCatCount[];
+  cats: CategoryCount[];
   rawItem: HomeRawItem | null;
   first: boolean;
   last: boolean;
@@ -307,121 +292,6 @@ function newHomeLazyRow(kind: string, key: string, day: string): HomeLazyRow {
     kind: kind, key: key, day: day, part: '', partCount: 0, ev: null, clock: '', summary: '',
     placeLine: '', envLine: '', starred: false, cats: [], rawItem: null, first: false, last: false
   };
-}
-
-/** 首页 LazyForEach 数据源：换日 / 切模式 / 切筛选时整表 reload，只创建屏内可见行。 */
-class HomeRowSource implements IDataSource {
-  private rows: HomeLazyRow[] = [];
-  private listeners: DataChangeListener[] = [];
-
-  totalCount(): number {
-    return this.rows.length;
-  }
-
-  getData(index: number): HomeLazyRow {
-    return this.rows[index];
-  }
-
-  registerDataChangeListener(listener: DataChangeListener): void {
-    if (this.listeners.indexOf(listener) < 0) {
-      this.listeners.push(listener);
-    }
-  }
-
-  unregisterDataChangeListener(listener: DataChangeListener): void {
-    const i: number = this.listeners.indexOf(listener);
-    if (i >= 0) {
-      this.listeners.splice(i, 1);
-    }
-  }
-
-  setRows(rows: HomeLazyRow[]): void {
-    this.rows = rows;
-    for (let i = 0; i < this.listeners.length; i++) {
-      this.listeners[i].onDataReloaded();
-    }
-  }
-
-  /** #314 仅刷新当前行（多选态勾选圈变了）：不重建数据、不动滚动位置。 */
-  notifyReload(): void {
-    for (let i = 0; i < this.listeners.length; i++) {
-      this.listeners[i].onDataReloaded();
-    }
-  }
-}
-
-/** 原版 partOfDay：0–5 凌晨、6–11 上午、12–17 下午、18–23 晚上。 */
-function homePartOfDay(ms: number): string {
-  if (ms <= 0) {
-    return '未标时间';
-  }
-  return homePartForHour(new Date(ms).getHours());
-}
-
-/** 只按小时取时段（节奏小时柱点击跳转用：原版 h:30 落在同一分界）。 */
-function homePartForHour(h: number): string {
-  if (h < 6) {
-    return '凌晨';
-  }
-  if (h < 12) {
-    return '上午';
-  }
-  if (h < 18) {
-    return '下午';
-  }
-  return '晚上';
-}
-
-/** 原版 categoryColor（Theme.kt + TodayScreen.kt）。 */
-function homeCatColor(cat: string): string {
-  if (cat === '约定') {
-    return '#2E9C93';
-  }
-  if (cat === '备忘') {
-    return '#4F86C6';
-  }
-  if (cat === '灵感') {
-    return '#7E68C2';
-  }
-  if (cat === '关键信息') {
-    return '#CC5E82';
-  }
-  if (cat === '决定') {
-    return '#34A853';
-  }
-  if (cat === '待办') {
-    return '#F07B2E';
-  }
-  if (cat === '寻物') {
-    return '#3A8FB7';
-  }
-  return '#A9803C';
-}
-
-/** 分类 Chip 浅底：主色 14% 透明度（#24RRGGBB，对齐原版 copy(alpha = 0.14f)）。 */
-function homeCatBg(cat: string): string {
-  if (cat === '约定') {
-    return '#242E9C93';
-  }
-  if (cat === '备忘') {
-    return '#244F86C6';
-  }
-  if (cat === '灵感') {
-    return '#247E68C2';
-  }
-  if (cat === '关键信息') {
-    return '#24CC5E82';
-  }
-  if (cat === '决定') {
-    return '#2434A853';
-  }
-  if (cat === '待办') {
-    return '#24F07B2E';
-  }
-  if (cat === '寻物') {
-    return '#243A8FB7';
-  }
-  return '#24A9803C';
 }
 
 interface RecordingState {
@@ -797,10 +667,10 @@ export struct RecordView {
   /** 首页主列表滚动器：底栏重复点「今天」时回顶。 */
   private homeScroller: Scroller = new Scroller();
   /** #286 首页扁平懒加载数据源 + 预计算事件视图 + 筛选选项/结果缓存（换日/切模式/切筛选时重建）。 */
-  private homeRowSource: HomeRowSource = new HomeRowSource();
+  private homeRowSource: TimelineSource<HomeLazyRow> = new TimelineSource<HomeLazyRow>();
   private homeRowsCache: HomeLazyRow[] = [];
   private eventViews: HomeEventView[] = [];
-  private homeFilterOptsCache: HomeFilterOpt[] = [];
+  private homeFilterOptsCache: TimelineFilter[] = [];
   private homeFilteredEventsCache: DigestEvent[] = [];
   private homeFilterCacheValid: boolean = false;
   /** 今日转写行号表（row.id → 1-based 行号），时间线筛选/分类计数用（#218）。 */
@@ -2436,7 +2306,7 @@ export struct RecordView {
       this.thingPendAll = tp.length;
       this.thingPend = tp;
       // 换日后筛选指向的项已不存在（比如人物不见了）就回到「全部」。
-      const opts: HomeFilterOpt[] = this.timelineFilterOpts();
+      const opts: TimelineFilter[] = this.timelineFilterOpts();
       let keep: boolean = false;
       for (let i = 0; i < opts.length; i++) {
         if (opts[i].key === this.timelineFilter) {
@@ -2693,29 +2563,6 @@ export struct RecordView {
 
   // ===================== #218 首页：待确认 / 今日节奏 / 时间线（对齐原版 TodayScreen） =====================
 
-  private rowNoOf(rowId: string): number {
-    const n: number | undefined = this.rowNoById.get(rowId);
-    return n === undefined ? -1 : n;
-  }
-
-  private eventHasCats(e: DigestEvent, cats: string[]): boolean {
-    for (let i = 0; i < this.todayItems.length; i++) {
-      const it: DigestItem = this.todayItems[i];
-      if (cats.indexOf(it.category) < 0) {
-        continue;
-      }
-      const row: string = it.rowId !== undefined ? it.rowId : '';
-      if (row === '') {
-        continue;
-      }
-      const n: number = this.rowNoOf(row);
-      if (n >= e.from && n <= e.to) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   private isStarEvent(e: DigestEvent): boolean {
     const day: string = this.homeDay();
     const k: string = Stars.key(day, e.from, e.to);
@@ -2729,122 +2576,21 @@ export struct RecordView {
     return '--:--';
   }
 
-  private eventSummary(e: DigestEvent): string {
-    if (e.summary !== undefined && e.summary.trim() !== '') {
-      return e.summary.trim();
-    }
-    if (e.points !== undefined && e.points.length > 0) {
-      return e.points.join('；');
-    }
-    return '';
-  }
-
-  /** 事件上挂的分类计数（原版 TitleChip：category 或 category N，最多两个）。 */
-  private eventCats(e: DigestEvent): HomeCatCount[] {
-    const out: HomeCatCount[] = [];
-    for (let i = 0; i < this.todayItems.length; i++) {
-      const it: DigestItem = this.todayItems[i];
-      const row: string = it.rowId !== undefined ? it.rowId : '';
-      if (row === '') {
-        continue;
-      }
-      const n: number = this.rowNoOf(row);
-      if (n < e.from || n > e.to) {
-        continue;
-      }
-      const cat: string = it.category !== '' ? it.category : '其他';
-      let hit: number = -1;
-      for (let k = 0; k < out.length; k++) {
-        if (out[k].category === cat) {
-          hit = k;
-        }
-      }
-      if (hit >= 0) {
-        out[hit].count++;
-      } else {
-        out.push({ category: cat, count: 1 });
-      }
-    }
-    return out.slice(0, 2);
-  }
-
   /**
    * 时间线筛选胶囊（原版 TimelineFilter.kt）：只显示数量 > 0 的项；
    * 灵感 / 会议 / 人物三项排除媒体声（过滤媒体事件本身是为了看生活，别把电视当会议/灵感）。
    */
-  private timelineFilterOpts(): HomeFilterOpt[] {
+  private timelineFilterOpts(): TimelineFilter[] {
     if (this.homeFilterCacheValid) {
       return this.homeFilterOptsCache;
     }
     return this.computeFilterOpts();
   }
 
-  private computeFilterOpts(): HomeFilterOpt[] {
-    const out: HomeFilterOpt[] = [];
+  private computeFilterOpts(): TimelineFilter[] {
     const all: DigestEvent[] = this.todayEvents;
-    out.push({ key: 'all', label: '全部', count: all.length });
-    let starN: number = 0;
-    let itemsN: number = 0;
-    let ideaN: number = 0;
-    let meetN: number = 0;
-    let mediaN: number = 0;
-    const people: Map<string, number> = new Map<string, number>();
-    for (let i = 0; i < all.length; i++) {
-      const e: DigestEvent = all[i];
-      const media: boolean = e.scene === '媒体';
-      if (this.isStarEvent(e)) {
-        starN++;
-      }
-      if (this.eventHasCats(e, ['待办', '约定', '备忘'])) {
-        itemsN++;
-      }
-      if (media) {
-        mediaN++;
-        continue;
-      }
-      if (this.eventHasCats(e, ['灵感'])) {
-        ideaN++;
-      }
-      if (e.scene === '会议') {
-        meetN++;
-      }
-      for (let p = 0; p < e.people.length; p++) {
-        const nm: string = e.people[p].trim();
-        if (nm === '' || nm === '我') {
-          continue;
-        }
-        const old: number | undefined = people.get(nm);
-        people.set(nm, old === undefined ? 1 : old + 1);
-      }
-    }
-    if (starN > 0) {
-      out.push({ key: 'star', label: '重点', count: starN });
-    }
-    if (itemsN > 0) {
-      out.push({ key: 'items', label: '有待办', count: itemsN });
-    }
-    if (ideaN > 0) {
-      out.push({ key: 'idea', label: '灵感', count: ideaN });
-    }
-    if (meetN > 0) {
-      out.push({ key: 'meeting', label: '会议', count: meetN });
-    }
-    if (mediaN > 0) {
-      out.push({ key: 'media', label: '媒体', count: mediaN });
-    }
-    const names: string[] = [];
-    people.forEach((v: number, k: string) => {
-      names.push(k);
-    });
-    names.sort((a: string, b: string): number => {
-      const ca: number | undefined = people.get(a);
-      const cb: number | undefined = people.get(b);
-      return (cb === undefined ? 0 : cb) - (ca === undefined ? 0 : ca);
-    });
-    for (let i = 0; i < names.length && i < 5; i++) {
-      const c: number | undefined = people.get(names[i]);
-      out.push({ key: `p:${names[i]}`, label: names[i], count: c === undefined ? 0 : c });
-    }
+    const out: TimelineFilter[] = filterOptions(TimelineScope.Today, all, this.todayItems, this.rowNoById,
+      (e: DigestEvent): boolean => this.isStarEvent(e));
     // 原版 TimelineFilter.Env：从节奏卡环境图标点进来的筛选放最后，选中状态看得见。
     if (this.timelineFilter.startsWith('env:')) {
       const parts: string[] = this.timelineFilter.split(':');
@@ -2885,9 +2631,9 @@ export struct RecordView {
       if (f === 'star') {
         keep = this.isStarEvent(e);
       } else if (f === 'items') {
-        keep = this.eventHasCats(e, ['待办', '约定', '备忘']);
+        keep = hasEventCategory(e, this.todayItems, this.rowNoById, ['待办', '约定', '备忘']);
       } else if (f === 'idea') {
-        keep = !media && this.eventHasCats(e, ['灵感']);
+        keep = !media && hasEventCategory(e, this.todayItems, this.rowNoById, ['灵感']);
       } else if (f === 'meeting') {
         keep = !media && e.scene === '会议';
       } else if (f === 'media') {
@@ -2911,26 +2657,8 @@ export struct RecordView {
   }
 
   /** 按 partOfDay 分组：保持列表顺序（最新在前），同一时段放同一张白卡。 */
-  private timelineGroups(): HomeTimelineGroup[] {
-    const list: DigestEvent[] = this.filteredTodayEvents();
-    const groups: HomeTimelineGroup[] = [];
-    for (let i = 0; i < list.length; i++) {
-      const e: DigestEvent = list[i];
-      const at: number = e.startMs !== undefined ? e.startMs : 0;
-      const part: string = homePartOfDay(at);
-      let hit: number = -1;
-      for (let g = 0; g < groups.length; g++) {
-        if (groups[g].part === part) {
-          hit = g;
-        }
-      }
-      if (hit >= 0) {
-        groups[hit].events.push(e);
-      } else {
-        groups.push({ part: part, events: [e] });
-      }
-    }
-    return groups;
+  private timelineGroups(): TimelineGroup[] {
+    return groupEvents(this.filteredTodayEvents(), (e: DigestEvent): number => e.startMs ?? 0);
   }
 
   /** #286 预计算当天每件事的展示字段：环境音传缓存转写行，只算一次。 */
@@ -2942,11 +2670,11 @@ export struct RecordView {
         key: `${e.from}-${e.to}`,
         e: e,
         clock: this.eventClock(e),
-        summary: this.eventSummary(e),
+        summary: eventSummary(e),
         placeLine: this.placeLineFor(e, this.todayRows),
         envLine: this.envLineFor(e, this.todayRows),
         starred: this.isStarEvent(e),
-        cats: this.eventCats(e)
+        cats: eventCategories(e, this.todayItems, this.rowNoById).slice(0, 2)
       });
     }
     this.eventViews = views;
@@ -3001,7 +2729,7 @@ export struct RecordView {
         for (let i = 0; i < fviews.length; i++) {
           const v: HomeEventView = fviews[i];
           const at: number = v.e.startMs !== undefined ? v.e.startMs : 0;
-          const part: string = homePartOfDay(at);
+          const part: string = partOfDay(at);
           let list: HomeEventView[] = [];
           const found: HomeEventView[] | undefined = bucket.get(part);
           if (found === undefined) {
@@ -3191,7 +2919,7 @@ export struct RecordView {
     }
     return {
       key: `raw_${rows.length > 0 ? rows[0].id : firstMs}`,
-      part: homePartOfDay(firstMs),
+      part: partOfDay(firstMs),
       startMs: startMs,
       endMs: endMs,
       rows: rows,
@@ -8049,8 +7777,8 @@ export struct RecordView {
             ? (it.kind !== '' ? `待办 · ${it.kind}` : '待办')
             : (it.category !== '' ? it.category : '待办'))
             .fontSize(11).fontWeight(FontWeight.Medium)
-            .fontColor(homeCatColor(it.category !== '' ? it.category : '待办'))
-            .backgroundColor(homeCatBg(it.category !== '' ? it.category : '待办'))
+            .fontColor(categoryColor(it.category !== '' ? it.category : '待办'))
+            .backgroundColor(categoryBackground(it.category !== '' ? it.category : '待办'))
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(12)
             .maxLines(1)
           Blank()
@@ -8099,8 +7827,8 @@ export struct RecordView {
       Column({ space: 8 }) {
         Row({ space: 6 }) {
           Text('寻物')
-            .fontSize(11).fontWeight(FontWeight.Medium).fontColor(homeCatColor('寻物'))
-            .backgroundColor(homeCatBg('寻物'))
+            .fontSize(11).fontWeight(FontWeight.Medium).fontColor(categoryColor('寻物'))
+            .backgroundColor(categoryBackground('寻物'))
             .padding({ left: 8, right: 8, top: 3, bottom: 3 }).borderRadius(12)
           Blank()
           Text(Things.stamp(p.rec.at)).fontSize(10).fontColor(AppColors.primary).maxLines(1)
@@ -8388,9 +8116,9 @@ export struct RecordView {
       this.rawMode = false;
       this.rawExpandedKey = '';
     }
-    const part: string = homePartForHour(h);
+    const part: string = partForHour(h);
     this.rebuildHomeRows();
-    const gs: HomeTimelineGroup[] = this.timelineGroups();
+    const gs: TimelineGroup[] = this.timelineGroups();
     let gi: number = -1;
     for (let i = 0; i < gs.length; i++) {
       if (gs[i].part === part) {
@@ -9361,7 +9089,7 @@ export struct RecordView {
       } else if (this.timelineFilterOpts().length > 1) {
         Scroll() {
           Row({ space: 8 }) {
-            ForEach(this.timelineFilterOpts(), (o: HomeFilterOpt) => {
+            ForEach(this.timelineFilterOpts(), (o: TimelineFilter) => {
               Text(o.key === 'all' ? o.label : `${o.label} ${o.count}`)
                 .fontSize(12)
                 .fontWeight(this.timelineFilter === o.key ? FontWeight.Medium : FontWeight.Regular)
@@ -9374,7 +9102,7 @@ export struct RecordView {
                 .onClick(() => {
                   this.pickTimelineFilter(o.key);
                 })
-            }, (o: HomeFilterOpt) => `${o.key}_${o.count}`)
+            }, (o: TimelineFilter) => `${o.key}_${o.count}`)
           }
           .padding({ left: 2, right: 2, top: 1, bottom: 1 })
         }
@@ -9647,13 +9375,13 @@ export struct RecordView {
           if (row.starred) {
             Text('★').fontSize(11).fontColor(AppColors.primary)
           }
-          ForEach(row.cats, (c: HomeCatCount) => {
+          ForEach(row.cats, (c: CategoryCount) => {
             Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(homeCatColor(c.category))
-              .backgroundColor(homeCatBg(c.category))
+              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
+              .backgroundColor(categoryBackground(c.category))
               .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9)
               .maxLines(1)
-          }, (c: HomeCatCount) => `${c.category}_${c.count}`)
+          }, (c: CategoryCount) => `${c.category}_${c.count}`)
         }.width('100%').alignItems(VerticalAlign.Center)
         if (row.summary !== '') {
           Text(row.summary)
@@ -9715,7 +9443,7 @@ export struct RecordView {
 
   /** 时段分组：`{part} · {count} 件` + 一张白色 RsCard，事件间 0.5dp 分隔线（inset 76/18）。 */
   @Builder
-  timelineGroup(g: HomeTimelineGroup) {
+  timelineGroup(g: TimelineGroup) {
     Column({ space: 8 }) {
       Text(`${g.part} · ${g.events.length} 件`)
         .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
@@ -9776,16 +9504,16 @@ export struct RecordView {
           if (this.isStarEvent(e)) {
             Text('★').fontSize(11).fontColor(AppColors.primary)
           }
-          ForEach(this.eventCats(e), (c: HomeCatCount) => {
+          ForEach(eventCategories(e, this.todayItems, this.rowNoById).slice(0, 2), (c: CategoryCount) => {
             Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(homeCatColor(c.category))
-              .backgroundColor(homeCatBg(c.category))
+              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
+              .backgroundColor(categoryBackground(c.category))
               .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9)
               .maxLines(1)
-          }, (c: HomeCatCount) => `${c.category}_${c.count}`)
+          }, (c: CategoryCount) => `${c.category}_${c.count}`)
         }.width('100%').alignItems(VerticalAlign.Center)
-        if (this.eventSummary(e) !== '') {
-          Text(this.eventSummary(e))
+        if (eventSummary(e) !== '') {
+          Text(eventSummary(e))
             .fontSize(12).fontColor(AppColors.sub).lineHeight(18)
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }
