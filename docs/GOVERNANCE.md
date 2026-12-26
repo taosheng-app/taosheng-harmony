@@ -9,3 +9,10 @@
 - 保存签署所对应的协议版本、用户 ID、签署评论、PR 与合入提交。首次合入后在合入提交打 `community-initial` 标签并记录完整哈希。保留原始作者和第三方声明。
 - 社区版功能和修复持续合入 `community`，新版重构合入 `main`。跨分支迁移在 PR 中关联来源提交、作者和验证结果，避免整仓合并。涉及录音、转写、备份时，用固定样本核对中断恢复、重复处理和数据完整性。
 - 签名、发布凭据和私人诊断材料不得放入公开仓库。正式发行由项目负责人管理。
+
+## 首次交接记录
+
+- [PR #6](https://github.com/taosheng-app/taosheng-harmony/pull/6) 由 JollyX（@a327173196）提交，原始提交为 `6d4ed70c7452093313e16029c75ebc6c4bf69b97`。
+- `community-initial` 指向合入提交 `c8843a2813be6aec69d15a1c13d5af7fb0658355`。两个提交的文件树一致。
+- [签署评论](https://github.com/taosheng-app/taosheng-harmony/pull/6#issuecomment-8095736350) 对应 [CLA v2.1 存档](https://github.com/taosheng-app/taosheng-harmony/blob/a6c6d5c7fc91c69b0e61bfd7995b89ea3095fd61/signatures/harmony-v2.1/cla.json)。
+- 作者报告未签名 HAP 构建成功。接收时复跑五组 Python 检查通过，未独立编译或进行模拟器、真机验证。
