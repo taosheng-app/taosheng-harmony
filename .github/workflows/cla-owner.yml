@@ -1,0 +1,67 @@
+name: Owner CLA check
+on:
+  push:
+    branches: ['checks/owner-main']
+permissions:
+  contents: read
+jobs:
+  owner:
+    name: CLA v2.1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # No checkout, write permissions, artifacts, repository secrets or execution of candidate code.
+      # Fail in the step (a skipped job would otherwise count as successful).
+      - name: Check owner identity and every new commit against the policy on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I - <<'PY'
+          import ast
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+
+          def require(ok, why):
+              if not ok:
+                  raise SystemExit(why)
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          head = os.environ['GITHUB_SHA']
+          require(repo == 'taosheng-app/taosheng-harmony', 'Unexpected repository')
+          require(os.environ['GITHUB_REF'] == 'refs/heads/checks/owner-main', 'Unexpected ref')
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+          base = api('git/ref/heads/main')['object']['sha']
+          policy = api(f'contents/.github/cla/verify.py?ref={base}')
+          values = {n.targets[0].id: n.value.value for n in ast.parse(base64.b64decode(policy['content'])).body
+                    if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+                    and isinstance(n.value, ast.Constant)}
+          require(values['REPO'] == repo and values['CONTEXT'] == 'CLA v2.1', 'Check the current CLA version')
+          owner = values['OWNER']
+          with open(os.environ['GITHUB_EVENT_PATH']) as f:
+              sender = json.load(f)['sender']
+          require(sender['id'] == owner == int(os.environ['GITHUB_ACTOR_ID']) and
+                  sender['login'] == os.environ['GITHUB_TRIGGERING_ACTOR'], 'Only the exempt owner may push here')
+          for ref in (base, head):
+              require(api(f'contents/CLA.md?ref={ref}')['sha'] == values['DOC'], 'CLA has changed')
+          require(api(f'contents/.github/cla/verify.py?ref={head}')['sha'] == policy['sha'], 'CLA policy has changed')
+          delta = api(f'compare/{base}...{head}')
+          commits = delta['commits']
+          require(delta['status'] == 'ahead' and len(commits) == delta['total_commits'] and
+                  0 < len(commits) <= 100, 'Expected a complete fast-forward from main')
+          previous = base
+          for c in commits:
+              require([p['sha'] for p in c['parents']] == [previous], 'Merge or non-linear history')
+              require(all((c.get(k) or {}).get('id') == owner for k in ['author', 'committer']),
+                      'Other or unidentified contributors must use the PR signing process')
+              require(not re.search(r'(?im)^\s*co-authored-by\s*:', c['commit']['message']),
+                      'Co-authored commits must use the PR signing process')
+              previous = c['sha']
+          require(previous == head, 'Commit range does not end at the pushed commit')
+          print(f'Checked {len(commits)} original commit(s) by the exempt owner against the CLA on main.')
+          PY
