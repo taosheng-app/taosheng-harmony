@@ -56,6 +56,7 @@ import { Usage, UsageStats, UsageWindow, UsagePurpose } from '../core/Usage';
 import { Pause } from '../core/Pause';
 import { Quiet } from '../core/Quiet';
 import { PendingJob, SegmentStore } from '../core/SegmentStore';
+import { enqueueImportedAudio } from '../core/AudioImport';
 import { ACT_START, Widget } from '../core/Widget';
 import { emptyHealthReport, factsText, healthReport, HealthInputs, HealthIssue, HealthReport,
   HealthSeverity, STALE_PENDING_MS } from '../core/SettingsHealth';
@@ -414,6 +415,7 @@ export struct SettingsView {
   @State hdrDirty: boolean = false;
   @State hdrMsg: string = '';
   @State asrImportMsg: string = '';
+  @State importingAudio: boolean = false;
   @State asrCapability: string = '';
   @State asrPulling: boolean = false;
   @State asrModelList: string[] = [];
@@ -1669,7 +1671,11 @@ export struct SettingsView {
 
   /** #247 导入录音：系统文件选择器选一段音频，复制进应用私有目录并排进转写队列。 */
   private async importAudio(): Promise<void> {
+    if (this.importingAudio) {
+      return;
+    }
     const ctx = getContext() as common.UIAbilityContext;
+    this.importingAudio = true;
     this.asrImportMsg = '';
     try {
       const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
@@ -1680,39 +1686,7 @@ export struct SettingsView {
       if (urls.length === 0) {
         return;
       }
-      const uri: string = urls[0];
-      const lower: string = uri.toLowerCase();
-      let ext: string = 'wav';
-      if (lower.endsWith('.m4a')) {
-        ext = 'm4a';
-      } else if (lower.endsWith('.mp3')) {
-        ext = 'mp3';
-      } else if (lower.endsWith('.ogg')) {
-        ext = 'ogg';
-      }
-      if (ext !== 'wav') {
-        const src: string = AsrRouter.current();
-        if (src !== ASR_CUSTOM || (AppFlags.asrApi === 'qwen' && ext === 'mp3')) {
-          this.asrImportMsg = '导入 MP3/M4A/OGG 需要先切到自建服务（阿里百炼支持 m4a/ogg/wav，不支持 mp3）';
-          return;
-        }
-      }
-      const dir: string = `${ctx.filesDir}/imports`;
-      if (!fileIo.accessSync(dir)) {
-        fileIo.mkdirSync(dir);
-      }
-      const now: number = Date.now();
-      const dest: string = `${dir}/import_${now}.${ext}`;
-      const srcFile: fileIo.File = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-      fileIo.copyFileSync(srcFile.fd, dest);
-      fileIo.closeSync(srcFile);
-      const job: PendingJob = {
-        id: `imp_${now}`, path: dest, day: SegmentStore.dayOf(now), startMs: now,
-        attempts: 0, spkName: '', spkScore: 0, overlap: false, peakDb: 0,
-      };
-      const old: PendingJob[] = SegmentStore.loadPending(ctx);
-      const merged: PendingJob[] = [job].concat(old);
-      SegmentStore.savePending(ctx, merged);
+      await enqueueImportedAudio(ctx, urls[0]);
       if (Runtime.asrHook !== null) {
         Runtime.asrHook('reload');
       }
@@ -1721,6 +1695,8 @@ export struct SettingsView {
     } catch (e) {
       const be: Error = e as Error;
       this.asrImportMsg = `导入没成功：${be.message}`;
+    } finally {
+      this.importingAudio = false;
     }
   }
 
@@ -4394,7 +4370,8 @@ export struct SettingsView {
           .onClick(() => {
             this.tapAsrNow();
           })
-        Button('导入录音').height(34).fontSize(12)
+        Button(this.importingAudio ? '正在导入…' : '导入录音').height(34).fontSize(12)
+          .enabled(!this.importingAudio)
           .backgroundColor(AppColors.cardSoft).fontColor(AppColors.text).borderRadius(17)
           .onClick(() => {
             this.importAudio();
