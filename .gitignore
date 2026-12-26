@@ -1,10 +1,24 @@
+# Editors / OS
 .DS_Store
 .idea/
+.vscode/
+.clangd
+.clang-format
+.clang-tidy
+.appanalyzer/
+
+# Build outputs / caches
 .hvigor/
-oh_modules/
+**/build/
+**/.cxx/
+**/.preview/
+**/.test/
 node_modules/
-build/
+oh_modules/
 local.properties
+.model-cache/
+
+# Signing & local-only files
 .env
 .env.*
 *.p12
@@ -15,11 +29,35 @@ local.properties
 *.cer
 *.key
 *.pem
+secrets.json
+local_secrets.json
+agconnect-services.json
+patch_build*.py
+*.bak
+*.bak*
+*_bak*
+
+# Packaged outputs / third-party archives
 *.hap
 *.hsp
 *.app
+*.har
+
+# Large model binaries, generated intermediates and raw audio fixtures
 *.onnx
 *.om
-agconnect-services.json
-secrets.json
-local_secrets.json
+*.ms
+*.wav
+*.pcm
+entry/src/main/resources/rawfile/npu_om/
+entry/src/main/resources/rawfile/npu_om128/
+entry/src/main/resources/rawfile/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
+entry/src/main/resources/rawfile/sherpa-onnx-paraformer-zh-small-2024-03-09/
+entry/src/main/resources/rawfile/speakers-v2/
+entry/src/main/resources/rawfile/env-tagging/
+entry/src/main/resources/rawfile/segments/
+entry/src/main/resources/rawfile/segment-spool/
+
+# Real user data / local seed dumps
+entry/src/main/resources/rawfile/doc_ids_seed.json
+entry/src/main/resources/rawfile/secrets.json
