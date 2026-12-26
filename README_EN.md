@@ -7,3 +7,5 @@ Thanks to [@a327173196](https://github.com/a327173196) for the initial implement
 Read the [contribution guide](CONTRIBUTING.md) and [CLA v2.1](CLA.md) before contributing. Merged code contributions require a royalty-free assignment of transferable economic copyrights to 0xCoach personally.
 
 [License (FSL-1.1-MIT)](LICENSE.md) · [Security](SECURITY.md) · [中文](README.md)
+
+[Maintenance and handoff (Chinese)](docs/GOVERNANCE.md)

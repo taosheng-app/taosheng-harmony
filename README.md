@@ -16,3 +16,5 @@
 项目采用 [FSL-1.1-MIT](LICENSE.md)。第三方组件和模型依各自许可使用。请通过[安全报告说明](SECURITY.md)反馈敏感问题。
 
 [English](README_EN.md)
+
+[维护与交接](docs/GOVERNANCE.md)
