@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""检查事先构建的涛声 HAP。只读包内数据，不下载模型，也不处理签名。"""
+
+import argparse
+import hashlib
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+from fetch_models import CHUNK, GROUPS, REPO_ROOT
+
+DEFAULT_HAP = REPO_ROOT / "entry/build/default/outputs/default/entry-default-unsigned.hap"
+BUNDLE = "app.resound.hmos"
+RUNTIME_FILES = (
+    "ets/modules.abc",
+    "ets/widgets.abc",
+    "libs/arm64-v8a/libtaoaac.so",
+    "libs/arm64-v8a/libsherpa_onnx.so",
+    "libs/arm64-v8a/libsherpa-onnx-c-api.so",
+    "libs/arm64-v8a/libonnxruntime.so",
+)
+
+
+def check_hap(path: Path) -> None:
+    with zipfile.ZipFile(path) as hap:
+        manifest = json.loads(hap.read("module.json"))
+        app = manifest["app"]
+        if app["bundleName"] != BUNDLE or manifest["module"]["name"] != "entry":
+            raise ValueError("应用包名或入口模块不符")
+        print(f"{BUNDLE} {app['versionName']} ({app['versionCode']})")
+        for name in RUNTIME_FILES:
+            if hap.getinfo(name).file_size == 0:
+                raise ValueError(f"{name} 为空")
+        for group in GROUPS:
+            for model in group.files:
+                name = "resources/rawfile/" + model.path
+                if hap.getinfo(name).file_size != model.size:
+                    raise ValueError(f"{name} 大小不符")
+                digest = hashlib.sha256()
+                with hap.open(name) as src:
+                    for chunk in iter(lambda: src.read(CHUNK), b""):
+                        digest.update(chunk)
+                if digest.hexdigest() != model.sha256:
+                    raise ValueError(f"{name} SHA-256 不符")
+            print(f"OK  {group.name} ({len(group.files)})")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("hap", type=Path, nargs="?", default=DEFAULT_HAP)
+    args = parser.parse_args()
+    try:
+        check_hap(args.hap)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as error:
+        print(f"HAP 检查失败，{error}", file=sys.stderr)
+        return 1
+    print("应用标识、运行库和标准模型检查通过。签名与设备运行需另行验证。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
