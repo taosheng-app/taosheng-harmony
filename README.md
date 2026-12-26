@@ -1,6 +1,14 @@
 # 涛声 · HarmonyOS
 
-涛声的鸿蒙原生客户端，使用 ArkTS、ArkUI 和 C++。社区版已完成首次交接，尚无可安装的正式版本。
+涛声的鸿蒙原生客户端，使用 ArkTS、ArkUI 和 C++。从「今天」查看记录，回听原话，用「问问」查找线索，在「记忆」和「待办」里整理后续事项。保留鸿蒙版的环境声音、夜间睡眠和桌面卡片等功能。
+
+当前为 `0.1.0` 开发版本，包名 `app.resound.hmos`。社区版 `app.resound.harmony` 使用独立的数据目录。尚未发布正式安装包。
+
+## 开始开发
+
+- [命令行构建和模型校验](docs/BUILD.md)
+- [模块入口和维护顺序](docs/ARCHITECTURE.md)
+- [鸿蒙平台经验](docs/HARMONY_NOTES.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
 ## 开发与交接
 

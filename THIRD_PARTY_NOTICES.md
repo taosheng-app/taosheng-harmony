@@ -32,6 +32,7 @@
 ## 可选 NPU 模型
 
 `entry/src/main/resources/rawfile/npu_om/` 与 `npu_om128/` 下的 `.om` 文件是针对特定麒麟设备离线转换的模型，不属于本仓库源码与默认下载内容；如自行生成或分发，请同时遵守原 SenseVoice / FunASR 模型的许可条款。
+
 ## 鸿蒙实现来源
 
 鸿蒙应用实现基于 JollyX（[@a327173196](https://github.com/a327173196)）的[首次交接](https://github.com/taosheng-app/taosheng-harmony/pull/6)，源提交 `6d4ed70c7452093313e16029c75ebc6c4bf69b97`。项目接收后保留其作者署名、许可和平台适配记录。功能参照 [TaoSheng Android](https://github.com/0xCoach/TaoSheng)。

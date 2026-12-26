@@ -1,0 +1,40 @@
+# 命令行构建与验证
+
+在仓库根目录执行。这里是鸿蒙原生工程，包名为 `app.resound.hmos`。社区版保留 `app.resound.harmony`，两个应用使用不同的沙箱。首次迁移请先备份，保留旧应用和原始备份。
+
+## 工具链
+
+本轮在 macOS 通过命令行构建。工具链使用 HarmonyOS SDK 26.0.1.130（API 26）、ohpm 26.0.1.220、Hvigor 6.26.22 和 DevEco 配套的 JBR。项目的目标 SDK 为 26.0.0，兼容版本为 6.1.1（API 24），自编译原生库面向 arm64-v8a。
+
+将 `ohpm`、`hvigorw`、`java` 加入 PATH，配置好 `DEVECO_SDK_HOME` 和 `JAVA_HOME`。不需要打开 IDE 窗口。模型工具只使用 Python 3 的标准库。
+
+## 构建含本机模型的调试包
+
+```sh
+ohpm install --all
+python3 -B scripts/fetch_models.py
+python3 -B scripts/fetch_models.py --check
+hvigorw assembleHap --no-daemon
+python3 -B scripts/check_hap.py
+```
+
+输出文件为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。检查其他包时给 `check_hap.py` 传入 HAP 路径。脚本读取包内的应用标识、主模块、卡片、arm64 运行库，对照下载清单逐个校验模型的长度和 SHA-256。
+
+- 默认下载 5 组共 9 个文件，包括 SenseVoice、Paraformer、说话人分段、环境声音、Silero VAD 和 CAM++。缓存位置可用 `--cache-dir` 指定。下载异常时按需使用 `--only sensevoice` 等选项。
+- 只编译时可以省略模型下载，但这样的包不能用于本机识别验收。可选的麒麟 NPU 专用 OM 文件不在标准下载清单中。保留现有 CPU 路径。模型来源与许可见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+- 模型、签名、个人配置和 HAP 保持在本机。Git 中的 `signingConfigs` 为空。设备验证需要另外配置与包名匹配的调试签名。
+
+## 只验证改动影响的功能
+
+在没有本地大文件的源码目录运行 `python3 -B tests/test_privacy_guards.py`。这项检查会扫描目录中的文件，最好在下载模型前运行。其余脚本按改动选用。
+
+| 修改范围 | 现有检查 |
+| --- | --- |
+| 录音落盘与中断恢复 | `tests/test_durable_write.py` |
+| 后台任务和位置开关 | `tests/test_location_longtask.py` |
+| 定时整理 | `tests/test_digest_schedule.py` |
+| 标注和回听 | `tests/test_label_playback.py` |
+
+这些脚本主要检查源码约束和状态模拟。涉及麦克风、锁屏、系统卡片或硬件时，单列设备型号、系统版本、实际动作和结果。使用签名包和虚构样本，避免把私人录音、账号、备份和真实密钥带入共享设备。
+
+本轮建议先在一台设备上完成首次授权、聆听、切页、锁屏、返回、停止和回听。切换夜间监测后确认能回到普通聆听。设备未提供可用麦克风时，单独记录能验证的界面和文件导入，再由持有实机的维护者补测采集。其他平台事项见[鸿蒙经验](HARMONY_NOTES.md)。

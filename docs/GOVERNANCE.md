@@ -16,3 +16,9 @@
 - `community-initial` 指向合入提交 `c8843a2813be6aec69d15a1c13d5af7fb0658355`。两个提交的文件树一致。
 - [签署评论](https://github.com/taosheng-app/taosheng-harmony/pull/6#issuecomment-8095736350) 对应 [CLA v2.1 存档](https://github.com/taosheng-app/taosheng-harmony/blob/a6c6d5c7fc91c69b0e61bfd7995b89ea3095fd61/signatures/harmony-v2.1/cla.json)。
 - 作者报告未签名 HAP 构建成功。接收时复跑五组 Python 检查通过，未独立编译或进行模拟器、真机验证。
+
+## 原生工程接入验证
+
+2026-12-27 从 `community-initial` 独立构建社区版源码，随后从原生分支的干净源码构建 `app.resound.hmos` 调试 HAP。标准模型已逐项校验入包，五组 Python 检查通过。对照了时间线展示和筛选，用本地文件模拟验证了录音恢复失败后的重试。
+
+本轮未生成签名、未运行模拟器或在设备上安装新版。社区作者的设备记录只适用于其验证的版本。构建方式和设备复核范围见[构建指南](BUILD.md)。
