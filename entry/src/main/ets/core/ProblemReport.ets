@@ -25,6 +25,7 @@ import { Pause } from './Pause';
 import { AsrRouter } from './AsrRouter';
 import { CaptureStats, DayData, DayStats, WatchdogEvent, dayKeyOf } from './CaptureStats';
 import { CaptureMark } from './CaptureMark';
+import { RecordingStateFile } from './RecordingState';
 import { Storage, StorageUsage, UsageRow } from './Storage';
 import { Usage, UsageSummary } from './Usage';
 import { EnvSound } from './EnvSound';
@@ -162,19 +163,12 @@ function lastHeartbeat(ctx: common.Context): LastHeartbeat | null {
   }
 }
 
-interface RecStateLite {
-  session?: string;
-  startedAt?: number;
-  mode?: string;
-}
-
 function recordingStateText(ctx: common.Context): string {
-  const text: string = readAll(`${ctx.filesDir}/recording_state.json`);
-  if (text.trim() === '') {
-    return '无状态文件';
-  }
   try {
-    const r: RecStateLite = JSON.parse(text) as RecStateLite;
+    const r = new RecordingStateFile(ctx).read();
+    if (r === null) {
+      return '无状态文件';
+    }
     let sess: string = r.session !== undefined ? r.session : '';
     const slash: number = sess.lastIndexOf('/');
     if (slash >= 0) {

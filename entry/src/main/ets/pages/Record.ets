@@ -76,6 +76,7 @@ import { SleepSession, SleepStore } from '../core/SleepStore';
 import { NightTrend, NightPoint, NightHomeSpan, NightHomeHour } from '../core/NightTrend';
 import { SleepAsr } from '../core/SleepAsr';
 import { CaptureMark } from '../core/CaptureMark';
+import { RecordingStateFile } from '../core/RecordingState';
 import { CrashLog, CrashEntry } from '../core/CrashLog';
 import { Diagnostics } from '../core/Diagnostics';
 import { LocationTracker } from '../core/LocationStore';
@@ -292,12 +293,6 @@ function newHomeLazyRow(kind: string, key: string, day: string): HomeLazyRow {
     kind: kind, key: key, day: day, part: '', partCount: 0, ev: null, clock: '', summary: '',
     placeLine: '', envLine: '', starred: false, cats: [], rawItem: null, first: false, last: false
   };
-}
-
-interface RecordingState {
-  session: string;
-  startedAt: number;
-  mode: string;
 }
 
 interface HeartbeatRow {
@@ -778,7 +773,7 @@ export struct RecordView {
   private lastPcmAt: number = 0;
   private currentSink: PcmSink | undefined = undefined;
   private recordingShared: boolean = false;
-  private statePath: string = '';
+  private stateFile: RecordingStateFile | undefined = undefined;
   private mode: string = 'day';
   private watchdogCount: number = 0;
   @State keepAlive: string = '';
@@ -835,8 +830,8 @@ export struct RecordView {
     this.tier = Runtime.tier;
     this.pendingSelftest = Runtime.selftest;
     this.pendingAutoStart = Runtime.autoStartForce || AppFlags.autoStart;
-    this.statePath = `${ctx.filesDir}/recording_state.json`;
-    if (fileIo.accessSync(this.statePath)) {
+    this.stateFile = new RecordingStateFile(ctx);
+    if (this.stateFile?.exists()) {
       log('resume_pending', 1);
     }
     this.mode = this.currentMode();
@@ -4549,7 +4544,7 @@ export struct RecordView {
       const cur: SleepSession | undefined = this.sleepTracker.current();
       log('selftest_switch_result', `${ok ? 1 : 0}:${this.sleeping ? 1 : 0}:` +
         `${this.capture.sinkCount()}:${cur !== undefined ? cur.id : ''}:` +
-        `rec=${this.recording ? 1 : 0}:state=${fileIo.accessSync(this.statePath) ? 1 : 0}`);
+        `rec=${this.recording ? 1 : 0}:state=${this.stateFile?.exists() ? 1 : 0}`);
       this.autoLog('selftest_switch', `${ok ? 1 : 0}:${this.sleeping ? 1 : 0}:` +
         `${this.capture.sinkCount()}`);
       if (ok) {
@@ -5783,7 +5778,7 @@ export struct RecordView {
         }, 8000);
       }
       this.mode = this.currentMode();
-      this.writeState(ctx);
+      this.writeState();
       this.startVitals(ctx);
       log('record_start', this.store.dir);
       this.autoLog('record_start', this.store.dir);
@@ -6785,7 +6780,7 @@ export struct RecordView {
     }
     const ok: boolean = await this.startSleep(true);
     const enterInfo: string = `${tag}:${ok ? 1 : 0}:${this.recording ? 1 : 0}:` +
-      `${this.sleeping ? 1 : 0}:${fileIo.accessSync(this.statePath) ? 1 : 0}:parallel=${parallel ? 1 : 0}`;
+      `${this.sleeping ? 1 : 0}:${this.stateFile?.exists() ? 1 : 0}:parallel=${parallel ? 1 : 0}`;
     log('sleep_enter_from_record', enterInfo);
     // NightCheck 只读 auto.log（hilog 会滚掉）：进入拓扑必须落持久盘，否则自检永远判不出
     // 这次是并行进入还是互斥进入（build 后真机接线断言见 d209_parallel_contract_sim.py）。
@@ -7083,15 +7078,9 @@ export struct RecordView {
     this.publishWidget(true);
   }
 
-  private writeState(ctx: common.UIAbilityContext): void {
+  private writeState(): void {
     try {
-      const body: string = JSON.stringify({
-        session: this.store.dir,
-        startedAt: this.startMs,
-        mode: this.mode,
-      } as RecordingState);
-      // #313 原子写：闪退不会把状态文件清成半截 JSON，重启/外部体检能读到完整状态。
-      AtomicFile.writeText(this.statePath, body);
+      this.stateFile?.save({ session: this.store.dir, startedAt: this.startMs, mode: this.mode });
       log('state_written', this.mode);
     } catch (e) {
       const err = e as BusinessError;
@@ -7101,9 +7090,7 @@ export struct RecordView {
 
   private clearState(): void {
     try {
-      if (fileIo.accessSync(this.statePath)) {
-        fileIo.unlinkSync(this.statePath);
-      }
+      this.stateFile?.clear();
       log('state_cleared', 1);
     } catch (e) {
       const err = e as BusinessError;
@@ -7171,7 +7158,7 @@ export struct RecordView {
     if (newMode !== this.mode) {
       // 跨过 07:00/23:00 时心跳里的 mode 已变，但 recording_state.json 还停在旧值；落一次盘保持一致。
       this.mode = newMode;
-      this.writeState(ctx);
+      this.writeState();
     }
     const row: string = JSON.stringify({
       at: Date.now(),

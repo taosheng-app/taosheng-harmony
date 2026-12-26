@@ -68,7 +68,9 @@ import {
 } from '../core/EnvSoundRules';
 import { Diagnostics } from '../core/Diagnostics';
 import { CaptureStats, DayData, DayStats, WatchdogEvent, dayKeyOf } from '../core/CaptureStats';
-import { CaptureWave } from '../common/CaptureWave';
+import { RecordingStateFile } from '../core/RecordingState';
+import { CaptureStatusCard } from '../features/settings/CaptureStatusCard';
+import { captureLockDone, captureStatus, markCaptureLockDone, CaptureStatus } from '../features/settings/CaptureSettings';
 import { CaptureStoreSection } from '../common/CaptureStoreSection';
 import { QuietSectionView } from '../common/QuietSectionView';
 import { Marks, MarkSettings, MARK_RANGE_OPTIONS } from '../core/Marks';
@@ -95,77 +97,6 @@ interface HeaderDraft {
 function backupWhen(ms: number): string {
   const d: Date = new Date(ms);
   return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-}
-
-/** recording_state.json 只需要 startedAt 这一个字段。 */
-interface CapStateFile {
-  startedAt?: number;
-}
-
-/** 录音管理后台设置勾选（鸿蒙版设置引导的手动完成项，落本地文件）。 */
-interface CapSetupPrefs {
-  lockDone: boolean;
-}
-
-function capSetupPath(ctx: common.Context): string {
-  return `${ctx.filesDir}/capture_setup.json`;
-}
-
-function loadCapSetup(ctx: common.Context): CapSetupPrefs {
-  try {
-    const p: string = capSetupPath(ctx);
-    if (fileIo.accessSync(p)) {
-      const rd: CapSetupPrefs = JSON.parse(fileIo.readTextSync(p)) as CapSetupPrefs;
-      if (rd !== null && rd !== undefined) {
-        return { lockDone: rd.lockDone === true };
-      }
-    }
-  } catch (_e) {
-  }
-  return { lockDone: false };
-}
-
-function saveCapSetup(ctx: common.Context, p: CapSetupPrefs): void {
-  try {
-    const f: fileIo.File = fileIo.openSync(capSetupPath(ctx),
-      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-    fileIo.writeSync(f.fd, JSON.stringify(p));
-    fileIo.closeSync(f);
-  } catch (_e) {
-  }
-}
-
-/** 对齐原版 VerifyScreen.formatDuration。 */
-function capFmtDuration(ms: number, seconds: boolean = false): string {
-  const totalSec: number = Math.max(0, Math.floor(ms / 1000));
-  const h: number = Math.floor(totalSec / 3600);
-  const m: number = Math.floor((totalSec % 3600) / 60);
-  const s: number = totalSec % 60;
-  if (h > 0) {
-    return `${h}小时${m}分`;
-  }
-  if (m > 0) {
-    return seconds ? `${m}分${s}秒` : `${m}分钟`;
-  }
-  return seconds ? `${s}秒` : '0分钟';
-}
-
-/** 对齐原版 formatUpcoming：今天只写 HH:mm，明天写“明天 HH:mm”，更远写“M月d日 HH:mm”。 */
-function capFmtUpcoming(ms: number, now: number): string {
-  const d: Date = new Date(ms);
-  const n: Date = new Date(now);
-  const dayMs: number = 24 * 3600 * 1000;
-  const today: number = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
-  const that: number = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const diff: number = Math.round((that - today) / dayMs);
-  const hm: string = clock(ms);
-  if (diff === 0) {
-    return hm;
-  }
-  if (diff === 1) {
-    return `明天 ${hm}`;
-  }
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
 /** 打点范围文案（对齐原版 MarkRangeSection options）。 */
@@ -693,8 +624,7 @@ export struct SettingsView {
   /** 进入「录音管理」：刷新状态卡/后台设置/打点范围并启动 1 秒刷新（只在本页前台时跑）。 */
   private enterCaptureUi(): void {
     const ctx = getContext() as common.UIAbilityContext;
-    const p: CapSetupPrefs = loadCapSetup(ctx);
-    this.capSetupLock = p.lockDone;
+    this.capSetupLock = captureLockDone(ctx);
     const st: MarkSettings = Marks.loadSettings(ctx);
     this.markBeforeMs = st.beforeMs;
     this.markAfterMs = st.afterMs;
@@ -724,22 +654,6 @@ export struct SettingsView {
     }
   }
 
-  /** 读 recording_state.json 里的 startedAt（仅录音刚起且尚未拿到时读一次）。 */
-  private readCapSince(ctx: common.UIAbilityContext): number {
-    try {
-      const p: string = `${ctx.filesDir}/recording_state.json`;
-      if (!fileIo.accessSync(p)) {
-        return 0;
-      }
-      const rd: CapStateFile = JSON.parse(fileIo.readTextSync(p)) as CapStateFile;
-      if (rd !== null && rd !== undefined && typeof rd.startedAt === 'number' && rd.startedAt > 0) {
-        return rd.startedAt;
-      }
-    } catch (_e) {
-    }
-    return 0;
-  }
-
   private capRefresh(): void {
     if (this.page !== 'capture') {
       return;
@@ -754,102 +668,18 @@ export struct SettingsView {
     }
     if (this.recRunning) {
       if (this.capSince === 0) {
-        this.capSince = this.readCapSince(ctx);
+        this.capSince = new RecordingStateFile(ctx).startedAt();
       }
     } else {
       this.capSince = 0;
     }
   }
 
-  /** 状态：noperm / paused / sleeping / recording / listening / stopped（对齐原版 CaptureState）。 */
-  private capState(): string {
-    if (!this.capMicOk) {
-      return 'noperm';
-    }
-    const now: number = this.capNow > 0 ? this.capNow : Date.now();
-    const q = Quiet.active(now);
-    const quietUntil: number = q !== null ? q.endsAt : 0;
-    const quietName: string = q !== null ? q.rule.name : '';
-    const plan = Pause.plan(now, Pause.until(), quietUntil, quietName);
-    if (plan !== null) {
-      return 'paused';
-    }
-    if (this.recRunning) {
-      return this.capVad ? 'recording' : 'listening';
-    }
-    if (this.sleepingNow) {
-      return 'sleeping';
-    }
-    return 'stopped';
-  }
-
-  private capTitle(): string {
-    const st: string = this.capState();
-    if (st === 'noperm') {
-      return '缺少权限';
-    }
-    if (st === 'paused') {
-      const now: number = this.capNow > 0 ? this.capNow : Date.now();
-      const q = Quiet.active(now);
-      const plan = Pause.plan(now, Pause.until(), q !== null ? q.endsAt : 0, q !== null ? q.rule.name : '');
-      if (plan !== null && plan.quietName !== '') {
-        return `${plan.quietName}中`;
-      }
-      return '已暂停';
-    }
-    if (st === 'sleeping') {
-      return '夜间监测中';
-    }
-    if (st === 'recording') {
-      return '正在录音';
-    }
-    if (st === 'listening') {
-      return '正在聆听';
-    }
-    return '未开启';
-  }
-
-  private capDetail(): string {
-    const st: string = this.capState();
-    const now: number = this.capNow > 0 ? this.capNow : Date.now();
-    if (st === 'noperm') {
-      return '需要麦克风和通知权限';
-    }
-    if (st === 'paused') {
-      const q = Quiet.active(now);
-      const plan = Pause.plan(now, Pause.until(), q !== null ? q.endsAt : 0, q !== null ? q.rule.name : '');
-      if (plan !== null) {
-        return `将在 ${capFmtUpcoming(plan.until, now)} 自动恢复`;
-      }
-      return '手动暂停中';
-    }
-    if (st === 'sleeping') {
-      return '正在记录睡眠声音；停止后回普通录音';
-    }
-    if (st === 'recording') {
-      return `检测到人声 · 本段 ${capFmtDuration(now - this.capSince, true)}`;
-    }
-    if (st === 'listening') {
-      return `安静中 · 已持续 ${capFmtDuration(now - this.capSince, false)}`;
-    }
-    return '点“开始聆听”后，有人说话才会录';
-  }
-
-  private capDotColor(): Resource {
-    const st: string = this.capState();
-    if (st === 'noperm') {
-      return AppColors.danger;
-    }
-    if (st === 'paused') {
-      return AppColors.amber;
-    }
-    if (st === 'recording') {
-      return AppColors.primary;
-    }
-    if (st === 'listening' || st === 'sleeping') {
-      return AppColors.success;
-    }
-    return AppColors.faint;
+  private captureSnapshot(): CaptureStatus {
+    return captureStatus({
+      micGranted: this.capMicOk, running: this.recRunning, speaking: this.capVad,
+      sleeping: this.sleepingNow, since: this.capSince, now: this.capNow
+    });
   }
 
   private sendCaptureCmd(cmd: string): void {
@@ -906,8 +736,11 @@ export struct SettingsView {
     if (kind !== 'lock') {
       return;
     }
-    this.capSetupLock = true;
-    saveCapSetup(ctx, { lockDone: this.capSetupLock });
+    if (markCaptureLockDone(ctx)) {
+      this.capSetupLock = true;
+    } else {
+      this.msg = '未能保存后台设置，请稍后重试';
+    }
   }
 
   private capSetupDoneCount(): number {
@@ -4082,89 +3915,6 @@ export struct SettingsView {
     }.width('100%').margin({ bottom: 18 })
   }
 
-  @Builder
-  capStatusCard() {
-    Column() {
-      Row({ space: 8 }) {
-        Row().width(9).height(9).borderRadius(5).backgroundColor(this.capDotColor())
-        Text(this.capTitle())
-          .fontSize(16).lineHeight(22).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-          .maxLines(1).layoutWeight(1)
-        Text('手机麦克风').fontSize(12).fontColor(AppColors.faint).maxLines(1)
-      }.width('100%').alignItems(VerticalAlign.Center)
-
-      Column() {
-        Text(this.capDetail())
-          .fontSize(13).lineHeight(18).fontColor(AppColors.sub).width('100%')
-      }.width('100%').padding({ left: 17, top: 4 }).alignItems(HorizontalAlign.Start)
-
-      Column() {
-        CaptureWave({
-          visible: this.active,
-          active: this.capState() === 'listening' || this.capState() === 'recording' || this.capState() === 'sleeping',
-          speaking: this.capState() === 'recording'
-        })
-      }.width('100%').height(84).padding({ top: 10, bottom: 10 })
-
-      Row({ space: 10 }) {
-        if (this.capState() === 'stopped' || this.capState() === 'noperm') {
-          Button('开始聆听')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(19)
-            .onClick(() => {
-              this.capStart();
-            })
-        } else if (this.capState() === 'paused') {
-          Button('现在恢复')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(19)
-            .onClick(() => {
-              this.sendCaptureCmd('resume');
-            })
-          Button('停止')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(19)
-            .onClick(() => {
-              this.sendCaptureCmd('stop');
-            })
-        } else if (this.capState() === 'sleeping') {
-          Button('停止')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(19)
-            .onClick(() => {
-              this.sendCaptureCmd('stopSleep');
-            })
-        } else {
-          Button('暂停 1 小时')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(19)
-            .onClick(() => {
-              this.sendCaptureCmd('pause60');
-            })
-          Button('停止')
-            .height(38).fontSize(13).padding({ left: 16, right: 16 })
-            .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(19)
-            .onClick(() => {
-              this.sendCaptureCmd('stop');
-            })
-        }
-      }.width('100%').alignItems(VerticalAlign.Center)
-
-      if (this.msg !== '') {
-        Text(this.msg)
-          .fontSize(12).lineHeight(16).fontColor(AppColors.primary)
-          .width('100%').margin({ top: 10 })
-      }
-    }
-    .width('100%')
-    .padding({ left: 20, right: 20, top: 20, bottom: 18 })
-    .backgroundColor(AppColors.card)
-    .borderRadius(AppMetrics.cardRadius)
-    .shadow({ radius: 10, color: AppColors.shadow, offsetX: 0, offsetY: 0 })
-    .border({ width: this.isDark ? 0.5 : 0, color: AppColors.line })
-    .alignItems(HorizontalAlign.Start)
-  }
-
   private capSetupIsDone(kind: string): boolean {
     if (kind === 'mic') {
       return this.capMicOk;
@@ -4348,7 +4098,13 @@ export struct SettingsView {
   @Builder
   capturePage() {
     Column({ space: 22 }) {
-      this.capStatusCard()
+      CaptureStatusCard({
+        active: this.active,
+        status: this.captureSnapshot(),
+        message: this.msg,
+        onStart: (): void => this.capStart(),
+        onCommand: (cmd: string): void => this.sendCaptureCmd(cmd)
+      })
 
       CaptureStoreSection()
 

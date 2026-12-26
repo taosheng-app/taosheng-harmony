@@ -220,8 +220,12 @@ check('Record 初始化：先 recoverSpool 再 loadPending', rec_init_pos > 0 an
 start_block = block(record, 'async startRecording(userInitiated', 'private inAutoWindow')
 check('startRecording 开录前补回收上一轮 stop 遗留 .pcm', 'SegmentStore.recoverSpool(ctx)' in start_block and
       start_block.find('recoverSpool(ctx)') < start_block.find('this.store.open(ctx'))
-check('recording_state.json 原子写', "AtomicFile.writeText(this.statePath, body);" in record and
-      'OpenMode.TRUNC' not in block(record, 'private writeState(', 'private clearState('))
+state_file = read(os.path.join(SRC, 'core', 'RecordingState.ets'))
+check('录音状态共用原子读写，停录清理备份',
+      'this.stateFile?.save(' in record and 'this.stateFile?.clear();' in record and
+      'AtomicFile.writeText(this.path, JSON.stringify(state));' in state_file and
+      'AtomicFile.readText(this.path);' in state_file and '`${this.path}.bak`' in state_file and
+      'OpenMode.TRUNC' not in state_file)
 check('heartbeats.jsonl 原子追加（补换行 + fsync）', 'AtomicFile.appendLine(path, row);' in record)
 check('真机自检钩子 --ps spooltest：入口参数 → Runtime → Record 真 spool/恢复/清理',
       "Runtime.spoolTest = `${want.parameters?.['spooltest']}` === '1';" in read(os.path.join(SRC, 'entryability', 'EntryAbility.ets')) and
