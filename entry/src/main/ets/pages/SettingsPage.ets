@@ -5049,7 +5049,10 @@ export struct SettingsView {
     if (this.pvIsPrimary(r)) {
       return;
     }
-    Providers.setPrimary(ctx, r.id);
+    if (!Providers.setPrimary(ctx, r.id)) {
+      this.msg = '切换失败，原模型仍生效';
+      return;
+    }
     Digest.refreshProviders(ctx);
     this.refreshModelUi(ctx);
     this.msg = `已切换主用模型：${r.name}`;
@@ -5119,11 +5122,9 @@ export struct SettingsView {
   private pvSave(ctx: common.UIAbilityContext): void {
     const rec: ProviderRec = this.pvDraftRec();
     if (!Providers.upsert(ctx, rec)) {
-      this.pvTestMsg = '请填完整：名称、http(s) 接口地址、模型名和密钥';
+      this.pvTestMsg = Providers.readFailed ? '无法读取已保存的模型，请解锁后重试。原设置已保留。' :
+        '保存失败，请检查名称、接口地址、模型和密钥，并确认系统安全存储可用';
       return;
-    }
-    if (this.pvRows.length === 0 || this.pvDraft && Providers.primary === '') {
-      Providers.setPrimary(ctx, rec.id);
     }
     Digest.refreshProviders(ctx);
     this.refreshModelUi(ctx);
@@ -5142,6 +5143,8 @@ export struct SettingsView {
       this.refreshModelUi(ctx);
       this.msg = `已删除服务商：${name}`;
       this.pvCancelEdit();
+    } else {
+      this.pvTestMsg = '删除失败，原配置已保留';
     }
   }
 

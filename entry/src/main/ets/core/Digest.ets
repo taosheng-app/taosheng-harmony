@@ -1,8 +1,10 @@
 /**
- * 本地整理：把当天转写交给 MiniMax（主）/ 火山方舟（备用），按原版 digest.md 产出 events/items/done_hints。
- * 主模型 429/HTTP/网络/坏 JSON 自动切备用；输出 JSON 落 files/digest/<day>.json；失败只记录，不阻塞录音。
+ * 整理、回顾、问答共用模型适配。每次整理固定自己的模型顺序与原话行号，
+ * 同时运行的专题、今天、合并与问问互不改写。请求失败保留既有结果。
  */
+import { AtomicFile } from './AtomicFile';
 import { http } from '@kit.NetworkKit';
+import { applyModelOptions, modelFailure, ModelRequest } from './ModelProtocol';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
@@ -32,15 +34,6 @@ const USER_RULES_MAX: number = 500;
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
 }
 
 export interface DigestEvent {
@@ -122,6 +115,7 @@ interface BatchOutcome {
   items: DigestItem[];
   doneIds: number[];
   failKind: string;
+  detail?: string;
   hints?: DigestDoneHint[];
   /** #246 模型返回的 token 用量（缺省按 0，兼容不返回 usage 的服务商）。 */
   promptTokens?: number;
@@ -375,29 +369,13 @@ interface ChatMessage {
   content: string;
 }
 
-interface ThinkingCfg {
-  type: string;
-}
-
-interface ChatBody {
-  model: string;
+interface ChatBody extends ModelRequest {
   messages: ChatMessage[];
-  temperature: number;
-  max_tokens: number;
-  reasoning_effort?: string;
-  thinking?: ThinkingCfg;
-  /** #261 整理请求走流式（对齐原版 NetLlmClient：边收边看思考进度，不被总超时打断）。 */
-  stream?: boolean;
 }
 
-/** 带工具请求的 body：messages 用 ChatTurn（可以有 tool 角色），tools 是 schema 数组。 */
-interface ToolBody {
-  model: string;
+interface ToolBody extends ModelRequest {
   messages: ChatTurn[];
-  temperature: number;
-  max_tokens: number;
   tools?: Object[];
-  reasoning_effort?: string;
 }
 
 interface RawToolFn {
@@ -478,20 +456,29 @@ interface RawDoneHint {
   line_id?: number;
 }
 
+class DigestSession {
+  providers: DigestProvider[] = [];
+  spent: Set<string> = new Set();
+  rowNo: Map<string, number> = new Map();
+  deep: boolean = false;
+
+  constructor(providers: DigestProvider[], rows: TranscriptRow[]) {
+    this.providers = providers;
+    this.deep = AppFlags.digestDeepThinking;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].id) {
+        this.rowNo.set(rows[i].id, i + 1);
+      }
+    }
+  }
+}
+
 export class Digest {
   static providers: DigestProvider[] = [];
   static model: string = '';
   static prompt: string = '';
   static userRules: string = '';
   static loaded: boolean = false;
-  /** 单次整理优先使用的整理模型 id（重做时可选）；空串=按主备默认顺序。 */
-  static preferProviderId: string = '';
-  /**
-   * 本次整理里已经确认额度耗尽的 provider。
-   * 一次整理要跑好几批，额度用完不会自己恢复；不记住就会每批都先撞一次 429 再切备用，
-   * 白等一圈还可能把备用模型也带进同一个坑。每次 run 开始清空。
-   */
-  static spent: string[] = [];
   /**
    * #261 流式请求在本机/服务商不被支持（参数错误等非网络原因）时置位，本次进程内整理改回一次性请求。
    * 网络超时不算——那是正常的失败路径，仍走拆批/切备用。
@@ -534,11 +521,11 @@ export class Digest {
     try {
       const rp: string = `${ctx.filesDir}/digest_rules.txt`;
       if (fileIo.accessSync(rp)) {
-        Digest.userRules = readText(rp).trim().substring(0, USER_RULES_MAX);
+        Digest.userRules = AtomicFile.readText(rp).trim().substring(0, USER_RULES_MAX);
       }
     } catch (e) {
       const err = e as BusinessError;
-      log('digest_rules_error', `${err.code}:${err.message}`);
+      log('digest_rules_error', `${err.code}`);
     }
   }
 
@@ -554,17 +541,16 @@ export class Digest {
       return true;
     } catch (e) {
       const err = e as BusinessError;
-      log('digest_rules_save_error', `${err.code}:${err.message}`);
+      log('digest_rules_save_error', `${err.code}`);
       return false;
     }
   }
 
   /** 把 Providers 的当前顺序映射成整理链路用的列表；主用第一，其余按顺序兜底。 */
-  private static syncProviders(ctx: common.Context): void {
+  private static candidates(ctx: common.Context, prefer: string = ''): DigestProvider[] {
     Providers.load(ctx);
     const list: ProviderRec[] = Providers.ordered();
     const ps: DigestProvider[] = [];
-    const prefer: string = Digest.preferProviderId;
     // 指定了优先模型：把它提到第一位，其余按主备顺序保留；失败仍兜底其余。
     const pinned: ProviderRec[] = [];
     const rest: ProviderRec[] = [];
@@ -574,6 +560,9 @@ export class Digest {
       } else {
         rest.push(list[i]);
       }
+    }
+    if (prefer && pinned.length === 0) {
+      throw new Error('所选整理模型已停用或移除，请重新选择');
     }
     let ordered: ProviderRec[] = pinned.concat(rest);
     // #246 对齐原版 LlmFailover：关闭后只用当前主用（或本次指定的模型），不自动换备用。
@@ -586,6 +575,11 @@ export class Digest {
         apiKey: ordered[i].apiKey, model: ordered[i].model,
       });
     }
+    return ps;
+  }
+
+  private static syncProviders(ctx: common.Context): void {
+    const ps: DigestProvider[] = Digest.candidates(ctx);
     Digest.providers = ps;
     Digest.model = ps.length > 0 ? ps[0].model : '';
     Digest.loaded = ps.length > 0;
@@ -594,8 +588,7 @@ export class Digest {
   /** 用户在设置里改了 provider：立刻重建列表，不必重启 App。 */
   static refreshProviders(ctx: common.Context): void {
     Digest.loaded = false;
-    Digest.syncProviders(ctx);
-    log('digest_providers_refresh', Digest.providerSummary());
+    Digest.load(ctx);
   }
 
   static load(ctx: common.Context): boolean {
@@ -622,7 +615,7 @@ export class Digest {
       return Digest.loaded;
     } catch (e) {
       const err = e as BusinessError;
-      log('digest_cfg_error', `${err.code}:${err.message}`);
+      log('digest_cfg_error', `${err.code}`);
       return false;
     }
   }
@@ -675,15 +668,6 @@ export class Digest {
    * 切点挑在“这批后三成里停顿最长的地方”（≥5 秒才挪），少把一场对话从中间劈开——
    * 劈开的两段各自整理，衔接处的事件、待办会重复或断裂。
    */
-  /**
-   * 本次整理用的「行 id → 当天行号（1 起）」。
-   *
-   * 模型的 events.from/to 和 items.line 一样都是「本批编号」，落盘前必须换成
-   * 当天原话列表里的真实行号：星标按 (day,from,to) 记账、事件详情按行号回跳原话，
-   * 三处必须是同一套坐标，否则重点会指到别人身上。
-   */
-  private static rowNo: Map<string, number> = new Map<string, number>();
-
   static planBatches(feed: TranscriptRow[], maxChars: number): Batch[] {
     const out: Batch[] = [];
     if (feed.length === 0) {
@@ -739,11 +723,10 @@ export class Digest {
 
   static async run(ctx: common.Context, rows: TranscriptRow[], day: string,
     todos: DigestTodo[], ignored: DigestIgnored[], marksOverride?: MarkRec[],
-    persist?: boolean, preferProviderId?: string, tracked?: boolean): Promise<DigestResult> {
-    // 单次整理优先指定整理模型（重做时可选）；空串=主备默认。置 loaded=false 触发重排。
-    Digest.preferProviderId = preferProviderId !== undefined ? preferProviderId : '';
+    persist?: boolean, preferProviderId?: string, tracked?: boolean, dayRows?: TranscriptRow[]): Promise<DigestResult> {
     Digest.loaded = false;
     Digest.load(ctx);
+    const session = new DigestSession(Digest.candidates(ctx, preferProviderId ?? ''), dayRows ?? rows);
     const empty: DigestResult = { events: [], items: [], doneIds: [] };
     if (!Digest.loaded || rows.length === 0) {
       return empty;
@@ -754,14 +737,6 @@ export class Digest {
     const attr: AttrDay = Attribution.admit(rows);
     const feed: TranscriptRow[] = attr.filed;
     const media: MediaRange[] = attr.ranges;
-    // 事件的 from/to 要换成当天行号，先把「行 id → 行号」建起来（rows 是当天全量）。
-    Digest.rowNo = new Map<string, number>();
-    for (let i = 0; i < rows.length; i++) {
-      const rid: string = rows[i].id ? rows[i].id : '';
-      if (rid !== '') {
-        Digest.rowNo.set(rid, i + 1);
-      }
-    }
     if (feed.length === 0) {
       log('digest_admit_empty', `${rows.length}:all-broadcast`);
       return { events: [], items: [], doneIds: [], note: 'broadcast' };
@@ -772,15 +747,14 @@ export class Digest {
     const allHints: DigestDoneHint[] = [];
     const seen: string[] = [];
     // 批大小不再写死行数：按模型实测能吃下的字数切，慢模型自动变小批。
-    const deep: boolean = AppFlags.digestDeepThinking;
-    const primary: DigestProvider = Digest.providers[0];
+    const deep: boolean = session.deep;
+    const primary: DigestProvider = session.providers[0];
     const budget: number = LlmBudget.chars(ctx, primary.name, primary.model, deep);
     const plan: Batch[] = Digest.planBatches(feed, budget);
     if (tracked === true) {
       DigestRun.setPlan(feed.length, plan.length);
     }
-    Digest.spent = [];
-    DigestRun.serving(Digest.providers[0].name, '');
+    DigestRun.serving(session.providers[0].name, '');
     log('digest_plan', `${feed.length}行/${plan.length}批/${budget}字`);
     for (let bi = 0; bi < plan.length; bi++) {
       const b0: Batch = plan[bi];
@@ -790,7 +764,7 @@ export class Digest {
       if (tracked === true) {
         DigestRun.beginBatch(bi + 1);
       }
-      const b: BatchOutcome = await Digest.runRange(ctx, feed, day, start, end, todos, ignored, media, marksOverride);
+      const b: BatchOutcome = await Digest.runRange(session, ctx, feed, day, start, end, todos, ignored, media, marksOverride);
       if (!b.ok) {
         if (b.failKind === 'net') {
           // 超时＝这批对「实际出力的那家」太重，缩它的预算（#261：以前错缩主模型，备用永远学不会小批）。
@@ -798,10 +772,9 @@ export class Digest {
           const slowModel: string = b.providerModel !== undefined && b.providerModel !== '' ? b.providerModel : primary.model;
           LlmBudget.slower(ctx, slowName, slowModel, deep);
         }
-        const why: string = b.failKind === 'quota'
-          ? '主模型额度已用完，备用模型也未成功；请检查 MiniMax Token Plan / 火山方舟额度或 Key'
-          : (b.failKind === 'net' ? '模型响应超时（已自动拆小重试仍失败，下次整理会按更小的批走）'
-            : (b.failKind === 'resize' ? '备用模型接不下这一批的大小' : `返回格式错误（${b.failKind}）`));
+        const why: string = b.detail ?? (b.failKind === 'quota' ? '额度不足或请求过于频繁，请检查服务商状态'
+          : (b.failKind === 'net' ? '网络连接失败或响应超时'
+            : (b.failKind === 'resize' ? '本批原话过长' : '模型未返回完整的整理结果')));
         const done: string = bi > 0 ? `前 ${bi} 批已算完` : '尚未产出';
         throw new Error(`整理失败：第 ${bi + 1}/${plan.length} 批（${start + 1}-${end} 行），${why}；${done}，已保留原整理`);
       }
@@ -851,7 +824,7 @@ export class Digest {
     }
     // 对齐原版 DigestCoalesce：相邻、短间隔、同场合的碎片事件兜底合成一件。
     const settled = Coalesce.coalesce(allEvents, allItems);
-    Digest.reconcilePlaces(ctx, day, settled.events, rows);
+    Digest.reconcilePlaces(ctx, day, settled.events, dayRows ?? rows);
     const out: DigestResult = { events: settled.events, items: settled.items, doneIds: allDone, hints: allHints };
     // 专题整理只是借这套分块链路算一次，产出要由专题自己合并进当天，不能直接覆盖整天整理结果
     if (persist !== false) {
@@ -911,10 +884,10 @@ export class Digest {
   }
 
   /** 单批失败就折半重试：格式坏、或者超时，都说明“这一批对这个模型太重/太长”。 */
-  private static async runRange(ctx: common.Context, rows: TranscriptRow[], day: string,
+  private static async runRange(session: DigestSession, ctx: common.Context, rows: TranscriptRow[], day: string,
     start: number, end: number, todos: DigestTodo[], ignored: DigestIgnored[],
     media: MediaRange[], marksOverride?: MarkRec[]): Promise<BatchOutcome> {
-    const b: BatchOutcome = await Digest.runBatch(ctx, rows, day, start, end, todos, ignored, media, marksOverride);
+    const b: BatchOutcome = await Digest.runBatch(session, ctx, rows, day, start, end, todos, ignored, media, marksOverride);
     if (b.ok) {
       return b;
     }
@@ -927,11 +900,11 @@ export class Digest {
     }
     const mid: number = start + Math.floor((end - start) / 2);
     log('digest_split', `${start + 1}-${end}(${b.failKind})->${start + 1}-${mid}/${mid + 1}-${end}`);
-    const left: BatchOutcome = await Digest.runRange(ctx, rows, day, start, mid, todos, ignored, media, marksOverride);
+    const left: BatchOutcome = await Digest.runRange(session, ctx, rows, day, start, mid, todos, ignored, media, marksOverride);
     if (!left.ok) {
       return left;
     }
-    const right: BatchOutcome = await Digest.runRange(ctx, rows, day, mid, end, todos, ignored, media, marksOverride);
+    const right: BatchOutcome = await Digest.runRange(session, ctx, rows, day, mid, end, todos, ignored, media, marksOverride);
     if (!right.ok) {
       return right;
     }
@@ -1026,11 +999,11 @@ export class Digest {
       if (AppFlags.includeSituation && (i === start || group !== lastGroup || situation !== lastSituation) &&
         situation !== '') {
         transcript += `${situation}\n`;
-        log('digest_situation', `${i + 1}:${situation}`);
+        log('digest_situation', i - start + 1);
       }
       lastGroup = group;
       lastSituation = situation;
-      transcript += `[${i + 1}] ${clockSec(r.startMs)} ${nm}：${txt}\n`;
+      transcript += `[${i - start + 1}] ${clockSec(r.startMs)} ${nm}：${txt}\n`;
     }
     return transcript;
   }
@@ -1061,7 +1034,7 @@ export class Digest {
     return out;
   }
 
-  private static async runBatch(ctx: common.Context, rows: TranscriptRow[], day: string,
+  private static async runBatch(session: DigestSession, ctx: common.Context, rows: TranscriptRow[], day: string,
     start: number, end: number, todos: DigestTodo[], ignored: DigestIgnored[],
     media: MediaRange[], marksOverride?: MarkRec[]): Promise<BatchOutcome> {
     const fail: BatchOutcome = { ok: false, events: [], items: [], doneIds: [], failKind: 'format' };
@@ -1090,19 +1063,19 @@ export class Digest {
     }
     user += transcript;
     const system: string = Digest.promptFor(day);
-    if (Digest.providers.length === 0) {
+    if (session.providers.length === 0) {
       return fail;
     }
     let lastKind: string = 'format';
-    for (let pi = 0; pi < Digest.providers.length; pi++) {
-      const provider: DigestProvider = Digest.providers[pi];
-      if (Digest.spent.includes(provider.name)) {
+    for (let pi = 0; pi < session.providers.length; pi++) {
+      const provider: DigestProvider = session.providers[pi];
+      if (session.spent.has(provider.id)) {
         // 本次整理里它已经回 429 了，额度不会在这几分钟内恢复，不必再撞。
         log('digest_skip_spent', provider.name);
         lastKind = 'quota';
         continue;
       }
-      const deep: boolean = AppFlags.digestDeepThinking;
+      const deep: boolean = session.deep;
       if (pi > 0) {
         // #261 对齐原版 DigestRunner.batches：备用模型必须能接下这一批，接不下就先拆（ResizeBatch），
         // 不能拿主模型的预算去喂慢得多的备用，否则一撞就是整段超时白等。
@@ -1114,9 +1087,9 @@ export class Digest {
             provider: provider.name, providerModel: provider.model };
           return rz;
         }
-        const primaryName: string = Digest.providers[0].name;
+        const primaryId: string = session.providers[0].id;
         // 首页主卡行宽只有八九个字：备用是谁由模型胶囊和进度行显示，这里只说“为什么”。
-        DigestRun.serving(provider.name, Digest.spent.includes(primaryName) ?
+        DigestRun.serving(provider.name, session.spent.has(primaryId) ?
           '主模型额度用完' : '主模型没出结果');
       } else {
         DigestRun.serving(provider.name, '');
@@ -1128,23 +1101,11 @@ export class Digest {
           { role: 'user', content: user },
         ],
         temperature: 0.2,
-        max_tokens: deep ? 32768 : 12000,
+        max_tokens: 12000,
         stream: !Digest.streamDisabled,
       };
-      if (provider.name === '火山方舟') {
-        // 思考开着时单请求明显变慢：批大小由 LlmBudget 按实测收敛，不在这里写死行数。
-        if (deep) {
-          body.thinking = { type: 'enabled' };
-        } else {
-          body.thinking = { type: 'disabled' };
-        }
-      } else {
-        // #261 对齐原版 NetOptions：MiniMax M3.1 的思考关不掉，整理固定 low（原版不随“先思考”开关提到 high，
-        // high 会让一批从几十秒变成几分钟）；其他模型按开关调深度。
-        body.reasoning_effort = provider.model.toLowerCase().startsWith('minimax-m3.1') ? 'low' : (deep ? 'high' : 'low');
-      }
-      log('digest_thinking', `${provider.name}:${deep ? 1 : 0}:${deep ? 32768 : 12000}:${body.stream ? 'stream' : 'plain'}`);
-      const out: BatchOutcome = await Digest.callProvider(ctx, provider, body, rows, start, end);
+      applyModelOptions(provider.baseUrl, body, deep, true);
+      const out: BatchOutcome = await Digest.callProvider(session, ctx, provider, body, rows, start, end);
       if (out.ok) {
         if (pi > 0) {
           Providers.noteSwitch(ctx, '整理', provider.name, lastKind);
@@ -1154,11 +1115,11 @@ export class Digest {
       }
       lastKind = out.failKind;
       log('digest_provider_fail', `${provider.name}:${out.failKind}`);
-      if (out.failKind === 'quota' && !Digest.spent.includes(provider.name)) {
-        Digest.spent.push(provider.name);
+      if (out.failKind === 'quota' && !session.spent.has(provider.id)) {
+        session.spent.add(provider.id);
       }
-      if (pi + 1 < Digest.providers.length) {
-        log('digest_fallback', `${provider.name}->${Digest.providers[pi + 1].name}:${out.failKind}`);
+      if (pi + 1 < session.providers.length) {
+        log('digest_fallback', `${provider.name}->${session.providers[pi + 1].name}:${out.failKind}`);
       } else {
         return out;
       }
@@ -1173,43 +1134,13 @@ export class Digest {
    */
   static async ask(ctx: common.Context, system: string, user: string,
     purpose: string = '问问', preferProviderId: string = ''): Promise<AskReply> {
-    // 指定整理模型（重做/合并面板里选的）：仅本次调用优先用它，失败仍按主备顺序兜底其余。
-    let providers: DigestProvider[] = Digest.providers;
-    if (preferProviderId !== '') {
-      let picked: DigestProvider | undefined = undefined;
-      for (let i = 0; i < providers.length; i++) {
-        if (providers[i].id === preferProviderId) {
-          picked = providers[i];
-          break;
-        }
-      }
-      if (picked === undefined) {
-        Digest.loaded = false;
-        Digest.preferProviderId = preferProviderId;
-        Digest.load(ctx);
-        providers = Digest.providers;
-      } else {
-        const rest: DigestProvider[] = [picked];
-        for (let i = 0; i < providers.length; i++) {
-          if (providers[i].id !== preferProviderId) {
-            rest.push(providers[i]);
-          }
-        }
-        providers = rest;
-      }
-    }
+    const providers: DigestProvider[] = Digest.candidates(ctx, preferProviderId);
     if (!Digest.loaded || providers.length === 0) {
       throw new Error('整理模型未配置');
     }
     let last: string = '';
     for (let pi = 0; pi < providers.length; pi++) {
       const provider: DigestProvider = providers[pi];
-      if (Digest.spent.includes(provider.name)) {
-        // 同一进程里它已经回 429 了，额度不会在几分钟内恢复：直接切下一个，别再白等一次。
-        log('ask_skip_spent', provider.name);
-        last = '主模型额度已用完，备用模型也没成功';
-        continue;
-      }
       const body: ChatBody = {
         model: provider.model,
         messages: [
@@ -1220,6 +1151,7 @@ export class Digest {
         // 回顾要覆盖一天 15~40 件事，4000 会被截断后退回备用，白等一轮；给足 8000。
         max_tokens: 8000,
       };
+      applyModelOptions(provider.baseUrl, body);
       const req = http.createHttp();
       const t0: number = Date.now();
       try {
@@ -1237,14 +1169,8 @@ export class Digest {
         const raw: string = typeof resp.result === 'string' ? resp.result as string : '';
         log('ask_http', `${provider.name}:${resp.responseCode}:${Date.now() - t0}ms`);
         if (resp.responseCode !== 200) {
-          const quota: boolean = resp.responseCode === 429 || raw.includes('用量上限') ||
-            raw.includes('rate_limit_error');
-          last = quota ? '主模型额度已用完，备用模型也没成功' : `HTTP ${resp.responseCode}`;
+          last = modelFailure(resp.responseCode);
           log('ask_retry', `${provider.name}:http${resp.responseCode}`);
-          if (quota && !Digest.spent.includes(provider.name)) {
-            // 额度用尽：记下来，后面同一进程里的提问直接跳过它，不再白等一次。
-            Digest.spent.push(provider.name);
-          }
           continue;
         }
         const cr: ChatResp = JSON.parse(raw) as ChatResp;
@@ -1273,7 +1199,7 @@ export class Digest {
       } catch (e) {
         const err = e as BusinessError;
         last = `网络或请求失败（${err.code}）`;
-        log('ask_error', `${provider.name}:${err.code}:${err.message}`);
+        log('ask_error', `${provider.name}:${err.code}`);
       } finally {
         req.destroy();
       }
@@ -1285,25 +1211,21 @@ export class Digest {
    * 带工具的一轮问答（对齐原版 ask/core/AskEngineCore 里 `model.call(messages, tools, …)` 那一层）：
    * 一次请求 = 一整段对话历史 + 工具 schema；回来可能是正文、也可能是一串 tool_calls。
    *
-   * 与 `ask()` 的差别只在「多发一个 tools、多收一个 tool_calls」；provider 轮换、429 记 spent、
+   * 与 `ask()` 的差别只在「多发一个 tools、多收一个 tool_calls」；provider 轮换、错误处理和
    * 读超时都沿用 `ask()` 的同一套口径，免得两处行为不一致。
    *
    * 上游回 400/404/422 且我们又发了 tools 时，说明这家不认函数调用：
    * 抛 `ASK_TOOLS_UNSUPPORTED`，让调用方回落到 Prefetch 一支（原版 AskPrefetchRequired 的位置）。
    */
   static async chat(ctx: common.Context, turns: ChatTurn[], tools: string): Promise<ChatReply> {
-    if (!Digest.loaded || Digest.providers.length === 0) {
+    const providers: DigestProvider[] = Digest.candidates(ctx);
+    if (!Digest.loaded || providers.length === 0) {
       throw new Error('整理模型未配置');
     }
     const schema: Object[] = tools !== '' ? JSON.parse(tools) as Object[] : [];
     let last: string = '';
-    for (let pi = 0; pi < Digest.providers.length; pi++) {
-      const provider: DigestProvider = Digest.providers[pi];
-      if (Digest.spent.includes(provider.name)) {
-        log('chat_skip_spent', provider.name);
-        last = '主模型额度已用完，备用模型也没成功';
-        continue;
-      }
+    for (let pi = 0; pi < providers.length; pi++) {
+      const provider: DigestProvider = providers[pi];
       const body: ToolBody = {
         model: provider.model,
         messages: turns,
@@ -1313,6 +1235,7 @@ export class Digest {
       if (schema.length > 0) {
         body.tools = schema;
       }
+      applyModelOptions(provider.baseUrl, body);
       const req = http.createHttp();
       const t0: number = Date.now();
       try {
@@ -1331,18 +1254,13 @@ export class Digest {
         const raw: string = typeof resp.result === 'string' ? resp.result as string : '';
         log('chat_http', `${provider.name}:${resp.responseCode}:${Date.now() - t0}ms:${schema.length > 0 ? 1 : 0}`);
         if (resp.responseCode !== 200) {
-          const quota: boolean = resp.responseCode === 429 || raw.includes('用量上限') ||
-            raw.includes('rate_limit_error');
           if (schema.length > 0 && (resp.responseCode === 400 || resp.responseCode === 404 ||
             resp.responseCode === 422)) {
             log('chat_tools_unsupported', `${provider.name}:${resp.responseCode}`);
             throw new Error(ASK_TOOLS_UNSUPPORTED);
           }
-          last = quota ? '主模型额度已用完，备用模型也没成功' : `HTTP ${resp.responseCode}`;
+          last = modelFailure(resp.responseCode);
           log('chat_retry', `${provider.name}:http${resp.responseCode}`);
-          if (quota && !Digest.spent.includes(provider.name)) {
-            Digest.spent.push(provider.name);
-          }
           continue;
         }
         const cr: ChatResp2 = JSON.parse(raw) as ChatResp2;
@@ -1390,7 +1308,7 @@ export class Digest {
         }
         const err = e as BusinessError;
         last = `网络或请求失败（${err.code}）`;
-        log('chat_error', `${provider.name}:${err.code}:${err.message}`);
+        log('chat_error', `${provider.name}:${err.code}`);
       } finally {
         req.destroy();
       }
@@ -1403,14 +1321,14 @@ export class Digest {
    * 一次调用外面套一层用量记账：成功/失败、耗时、喂进去的字数都要落盘，
    * 设置页的“本月用量”和排障都读这份记录。记账失败不影响整理。
    */
-  private static async callProvider(ctx: common.Context, provider: DigestProvider,
+  private static async callProvider(session: DigestSession, ctx: common.Context, provider: DigestProvider,
     body: ChatBody, feed: TranscriptRow[], start: number, end: number): Promise<BatchOutcome> {
     const t0: number = Date.now();
     let chars: number = 0;
     if (body.messages.length > 1 && typeof body.messages[1].content === 'string') {
       chars = (body.messages[1].content as string).length;
     }
-    const out: BatchOutcome = await Digest.callProviderRaw(ctx, provider, body, feed, start, end);
+    const out: BatchOutcome = await Digest.callProviderRaw(session, ctx, provider, body, feed, start, end);
     Usage.record(ctx, {
       at: t0, provider: provider.name, ok: out.ok, ms: Date.now() - t0, chars: chars,
       events: out.events.length, items: out.items.length, failKind: out.failKind,
@@ -1419,7 +1337,7 @@ export class Digest {
     return out;
   }
 
-  private static async callProviderRaw(ctx: common.Context, provider: DigestProvider,
+  private static async callProviderRaw(session: DigestSession, ctx: common.Context, provider: DigestProvider,
     body: ChatBody, feed: TranscriptRow[], start: number, end: number): Promise<BatchOutcome> {
     const fail: BatchOutcome = { ok: false, events: [], items: [], doneIds: [], failKind: 'format',
       provider: provider.name, providerModel: provider.model };
@@ -1437,17 +1355,17 @@ export class Digest {
       if (fr.status !== 200) {
         const errBody: string = fr.raw;
         log('digest_error_body', `${provider.name}:chars=${errBody.length}`);
-        const quota: boolean = fr.status === 429 || errBody.includes('用量上限') ||
+        const quota: boolean = fr.status === 429 || fr.status === 402 || errBody.includes('用量上限') ||
           errBody.includes('rate_limit_error');
         return { ok: false, events: [], items: [], doneIds: [], failKind: quota ? 'quota' : 'http',
-          provider: provider.name, providerModel: provider.model };
+          provider: provider.name, providerModel: provider.model, detail: modelFailure(fr.status) };
       }
       let content: string = fr.content;
       let finish: string = fr.finish;
       let usage: ApiUsage | undefined | null = fr.usage;
       if (fr.sse) {
         if (fr.errorText !== '') {
-          log('digest_error_body', `${provider.name}:${fr.errorText}`);
+          log('digest_error_body', `sse:${fr.errorText.length}`);
           return { ok: false, events: [], items: [], doneIds: [], failKind: 'http',
             provider: provider.name, providerModel: provider.model };
         }
@@ -1458,7 +1376,7 @@ export class Digest {
         try {
           cr = JSON.parse(raw) as ChatResp;
         } catch (pe) {
-          log('digest_parse_error', `${tag}:${provider.name}:${(pe as BusinessError).message}`);
+          log('digest_parse_error', `${tag}:${provider.name}:invalid_json`);
           return fail;
         }
         if (!cr.choices || cr.choices.length === 0 || !cr.choices[0].message) {
@@ -1485,11 +1403,20 @@ export class Digest {
       try {
         rd = JSON.parse(content) as RawDigest;
       } catch (pe) {
-        Digest.dumpRaw(ctx, `${provider.name}\n${content}`);
-        log('digest_parse_error', `${start + 1}-${end}:${provider.name}:${(pe as BusinessError).message}`);
+        log('digest_parse_error', `${start + 1}-${end}:${provider.name}:invalid_json`);
         return fail;
       }
-      const out: DigestResult = Digest.normalize(rd, feed, start);
+      // 模型只能引用本批的行，越界编号不能指到下一批的录音。
+      if (!rd || !Array.isArray(rd.events) || !Array.isArray(rd.items)) {
+        return fail;
+      }
+      const batchRows: TranscriptRow[] = feed.slice(start, end);
+      let out: DigestResult;
+      try {
+        out = Digest.normalize(session, rd, batchRows, 0);
+      } catch (e) {
+        return fail;
+      }
       // 出处遵守率：模型漏给 line 时这条只能靠文字兜底定位，命中率会掉。用日志盯住提示词有没有被遵守。
       let withLine: number = 0;
       const rawItems: RawItem[] = rd.items ? rd.items : [];
@@ -1510,7 +1437,7 @@ export class Digest {
             // line_id 是 buildTranscript 里本批的 [n]；原话就在这里按 feed+start 取回，
             // 不能等到 run() 再拿全量 rows 按编号取（分批时编号是批内的，会串行）。
             const ln: number = Number(rd.done_hints[i].line_id);
-            const rowId: string = Digest.lineRowId(feed, start, Number.isNaN(ln) ? undefined : ln);
+            const rowId: string = Digest.lineRowId(batchRows, 0, ln);
             let text: string = '';
             if (rowId !== '') {
               const at: number = start + ln - 1;
@@ -1521,7 +1448,7 @@ export class Digest {
                 }
               }
             }
-            hints.push({ itemId: n, lineId: Number.isNaN(ln) ? 0 : ln, text: text });
+            hints.push({ itemId: n, lineId: session.rowNo.get(rowId) ?? 0, text: text });
           }
         }
       }
@@ -1534,7 +1461,7 @@ export class Digest {
         provider: provider.name, providerModel: provider.model };
     } catch (e) {
       const err = e as BusinessError;
-      log('digest_net_error', `${start + 1}-${end}:${provider.name}:${err.code}:${err.message}`);
+      log('digest_net_error', `${start + 1}-${end}:${provider.name}:${err.code}`);
       return { ok: false, events: [], items: [], doneIds: [], failKind: 'net',
         provider: provider.name, providerModel: provider.model };
     }
@@ -1658,12 +1585,12 @@ export class Digest {
       status = code;
       settle();
     }, (e: BusinessError) => {
-      log('digest_stream_error', `${tag}:${e.code}:${e.message}`);
+      log('digest_stream_error', `${tag}:${e.code}`);
       // 参数/协议类错误（401 参数错、2300001 协议不支持）= 这台机子或这家不支持流式，本进程退回一次性请求。
       if (e.code === 401 || e.code === 2300001) {
         Digest.streamDisabled = true;
       }
-      abort(`${e.code}:${e.message}`);
+      abort(`${e.code}`);
     });
     const r: FetchReply = await done;
     try {
@@ -1680,10 +1607,10 @@ export class Digest {
 
   /** 一次性请求（流式不可用时）：口径与 #261 之前一致，开思考给 10 分钟读超时。 */
   private static async fetchPlain(provider: DigestProvider, body: ChatBody): Promise<FetchReply> {
-    const plain: ChatBody = {
-      model: body.model, messages: body.messages, temperature: body.temperature, max_tokens: body.max_tokens,
-      reasoning_effort: body.reasoning_effort, thinking: body.thinking,
-    };
+    // 流式不可用时沿用同一请求的模型参数，不能吞掉 enable_thinking 或 max_completion_tokens。
+    const plain: ChatBody = JSON.parse(JSON.stringify(body)) as ChatBody;
+    plain.stream = undefined;
+    plain.tool_stream = undefined;
     const req = http.createHttp();
     try {
       const resp = await req.request(`${provider.baseUrl}/chat/completions`, {
@@ -1694,7 +1621,7 @@ export class Digest {
         },
         extraData: JSON.stringify(plain),
         connectTimeout: 30000,
-        readTimeout: body.max_tokens >= 32768 ? 600000 : 240000,
+        readTimeout: (body.max_tokens ?? body.max_completion_tokens ?? 0) >= 32768 ? 600000 : 240000,
         expectDataType: http.HttpDataType.STRING,
       });
       const raw: string = typeof resp.result === 'string' ? resp.result as string : '';
@@ -1703,20 +1630,9 @@ export class Digest {
     } catch (e) {
       const err = e as BusinessError;
       return { ok: false, status: -1, content: '', finish: '', usage: undefined, reasoningChars: 0,
-        raw: '', sse: false, errorText: '', errMsg: `${err.code}:${err.message}` };
+        raw: '', sse: false, errorText: '', errMsg: `${err.code}` };
     } finally {
       req.destroy();
-    }
-  }
-
-  private static dumpRaw(ctx: common.Context, content: string): void {
-    try {
-      const f: fileIo.File = fileIo.openSync(`${ctx.filesDir}/digest_last_raw.txt`,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, content);
-      fileIo.closeSync(f);
-    } catch (e) {
-      log('digest_dump_error', `${e}`);
     }
   }
 
@@ -1740,17 +1656,20 @@ export class Digest {
    * 模型给的 items.line / done_hints.line_id 都是「本批编号（从 1 开始）」，
    * 必须在这里翻译成当天转写行 id，否则落盘后没有任何办法再找回那句原话。
    */
-  private static normalize(rd: RawDigest, feed: TranscriptRow[], start: number): DigestResult {
+  private static normalize(session: DigestSession, rd: RawDigest, feed: TranscriptRow[], start: number): DigestResult {
     const out: DigestResult = { events: [], items: [], doneIds: [] };
     if (rd.events) {
       for (let i = 0; i < rd.events.length; i++) {
         const e: RawEvent = rd.events[i];
         // 本批编号 → 当天行号（与 items.line 同一套翻译），再取这段原话的真实起止。
-        const nf: number = Digest.dayRowNo(feed, start, e.from);
-        const ntRaw: number = Digest.dayRowNo(feed, start, e.to);
+        const nf: number = Digest.dayRowNo(session, feed, start, e.from);
+        const ntRaw: number = Digest.dayRowNo(session, feed, start, e.to);
         const nt: number = ntRaw > nf ? ntRaw : nf;
-        const atF: number = start + (e.from ? e.from : 0) - 1;
-        const atT: number = start + (e.to ? e.to : 0) - 1;
+        if (nf === 0 || ntRaw < nf) {
+          throw new Error('invalid_event_range');
+        }
+        const atF: number = start + Number(e.from) - 1;
+        const atT: number = ntRaw > 0 ? start + Number(e.to) - 1 : atF;
         const lastAt: number = atT >= atF && atT < feed.length ? atT : atF;
         let sMs: number = 0;
         let eMs: number = 0;
@@ -1796,12 +1715,12 @@ export class Digest {
   }
 
   /** 本批编号 → 当天行号（1 起）；越界或找不到返回 0（不猜）。 */
-  private static dayRowNo(feed: TranscriptRow[], start: number, line?: number): number {
+  private static dayRowNo(session: DigestSession, feed: TranscriptRow[], start: number, line?: number): number {
     const id: string = Digest.lineRowId(feed, start, line);
     if (id === '') {
       return 0;
     }
-    const v: number | undefined = Digest.rowNo.get(id);
+    const v: number | undefined = session.rowNo.get(id);
     return v !== undefined ? v : 0;
   }
 
@@ -1811,7 +1730,7 @@ export class Digest {
       return '';
     }
     const n: number = Number(line);
-    if (Number.isNaN(n) || n < 1) {
+    if (!Number.isInteger(n) || n < 1) {
       return '';
     }
     const at: number = start + n - 1;
@@ -1838,33 +1757,32 @@ export class Digest {
       e.points = AnonSpeakers.cleanList(e.points);
     }
     const events: DigestEvent[] = out.events.slice(0, out.events.length);
-    if (fileIo.accessSync(path)) {
-      try {
-        const old = JSON.parse(readText(path)) as Record<string, Object>;
-        const ev = old.events;
-        if (ev !== undefined && ev !== null) {
-          const arr: DigestEvent[] = ev as DigestEvent[];
-          for (let i = 0; i < arr.length; i++) {
-            const tid: number = arr[i].topicId !== undefined ? arr[i].topicId as number : 0;
-            if (tid > 0) {
-              events.push(arr[i]);
-            }
-          }
+    AtomicFile.recover(path);
+    if (fileIo.accessSync(path) || fileIo.accessSync(path + '.bak')) {
+      const old = JSON.parse(AtomicFile.readText(path)) as SavedDigest;
+      if (!Array.isArray(old.events) || (old.items !== undefined && !Array.isArray(old.items))) {
+        throw new Error('原整理数据不完整，已停止保存');
+      }
+      const kept: Set<number> = new Set();
+      for (let current of events) {
+        if (current.topicId) {
+          kept.add(current.topicId);
         }
-      } catch (e) {
-        // 旧文件坏了就当没有：这次重算的结果照样写下去
+      }
+      for (let prev of old.events) {
+        if (prev.topicId && !kept.has(prev.topicId)) {
+          events.push(prev);
+          kept.add(prev.topicId);
+        }
       }
     }
-    const f: fileIo.File = fileIo.openSync(path,
-      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
     // 记下这一批产出用的是哪版提示词，事后能追“为什么这次整理口径变了”。
     const ver: PromptVer = {
       stamp: promptStamp(Digest.prompt),
       customized: Prompts.customized(ctx, 'digest'),
     };
     const saved: SavedDigest = { events: events, items: out.items, promptVer: ver };
-    fileIo.writeSync(f.fd, JSON.stringify(saved));
-    fileIo.closeSync(f);
+    AtomicFile.writeText(path, JSON.stringify(saved));
     log('digest_saved', `${out.events.length}e/${out.items.length}i/${out.doneIds.length}d`);
   }
 }

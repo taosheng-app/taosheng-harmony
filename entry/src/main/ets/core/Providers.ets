@@ -1,21 +1,13 @@
-/**
- * 整理模型的 Provider 管理（对齐原版 `ProvidersCard` / `CustomModelForm` 的最小可用版）。
- *
- * 分三层：
- * 1. 内置密钥来自本机私有密钥 files/local_secrets.json（不再随 HAP 打包），用户可在设置里改；
- * 2. 用户改动落在 `files/providers.json`，优先级高于本机内置初值；
- * 3. 两边都没有就是"未配置"，整理会被拒绝并提示去设置，不静默失败。
- *
- * 为什么用文件而不是 preferences：provider 是数组 + 顺序即优先级（主/备），
- * preferences 存 JSON 字符串一样要自己解析，反而多一层转义。文件直接可读可备份。
- */
+/** 整理模型、主备顺序及连通性。设备凭据与备份兼容交给 ProviderStorage。 */
 import { common } from '@kit.AbilityKit';
-import { fileIo } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
+import { applyModelOptions, ModelRequest } from './ModelProtocol';
+import { ProviderRec, ProvidersFile, ProviderStorage } from './ProviderStorage';
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { LocalSecrets, LocalSecretsData, ProviderLocal } from './LocalSecrets';
+
+export { ProviderRec } from './ProviderStorage';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
@@ -26,17 +18,6 @@ function log(k: string, v: string | number): void {
 
 function pad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
-}
-
-export interface ProviderRec {
-  /** 稳定标识；内置两家固定为 minimax / ark，自定义为 custom_<时间戳>。 */
-  id: string;
-  /** 展示名。整理链路按名字区分参数风格（火山方舟用 thinking，MiniMax 用 reasoning_effort），改名会影响请求体。 */
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  enabled: boolean;
 }
 
 export interface TestResult {
@@ -50,36 +31,27 @@ interface TestMsg {
   content: string;
 }
 
-interface TestBody {
-  model: string;
+interface TestBody extends ModelRequest {
   messages: TestMsg[];
-  max_tokens: number;
-  temperature: number;
 }
 
-interface ProvidersFile {
-  primary: string;
-  items: ProviderRec[];
-  lastSwitchAt: number;
-  lastSwitchFeature: string;
-  lastSwitchModel: string;
-  lastSwitchReason: string;
+interface ProbeChoice {
+  message?: TestMsg;
 }
 
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const n: number = fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf.slice(0, n)));
+interface ProbeResponse {
+  choices?: ProbeChoice[];
 }
 
-function writeText(path: string, text: string): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, text);
-  fileIo.closeSync(f);
+/** 反向代理的 HTML 登录页和 200 内的业务错误都不能当成连接通过。 */
+export function acceptsModelResponse(text: string): boolean {
+  try {
+    const obj = JSON.parse(text) as ProbeResponse;
+    const content: string | undefined = obj.choices?.[0]?.message?.content;
+    return typeof content === 'string' && content.trim() !== '';
+  } catch (e) {
+    return false;
+  }
 }
 
 export class Providers {
@@ -96,49 +68,38 @@ export class Providers {
     return `${ctx.filesDir}/providers.json`;
   }
 
-  /** 读配置；用户没改过就从 rawfile 的 secrets.json 迁一份出来。 */
+  static readFailed: boolean = false;
+
   static load(ctx: common.Context): void {
     if (Providers.loaded) {
       return;
     }
-    Providers.items = [];
-    Providers.primary = '';
-    Providers.lastSwitchAt = 0;
-    Providers.lastSwitchFeature = '';
-    Providers.lastSwitchModel = '';
-    Providers.lastSwitchReason = '';
+    let obj: ProvidersFile | undefined = undefined;
     try {
-      const p: string = Providers.path(ctx);
-      if (fileIo.accessSync(p)) {
-        const obj: ProvidersFile = JSON.parse(readText(p)) as ProvidersFile;
-        const list: ProviderRec[] = obj.items ?? [];
-        for (let i = 0; i < list.length; i++) {
-          const r: ProviderRec = list[i];
-          if (r.baseUrl !== '' && r.apiKey !== '' && r.model !== '') {
-            Providers.items.push({
-              id: r.id, name: r.name, baseUrl: r.baseUrl, apiKey: r.apiKey,
-              model: r.model, enabled: r.enabled !== false,
-            });
-          }
-        }
-        Providers.primary = obj.primary ?? '';
-        const sw: number = obj.lastSwitchAt ?? 0;
-        Providers.lastSwitchAt = Number.isNaN(sw) ? 0 : sw;
-        Providers.lastSwitchFeature = obj.lastSwitchFeature ?? '';
-        Providers.lastSwitchModel = obj.lastSwitchModel ?? '';
-        Providers.lastSwitchReason = obj.lastSwitchReason ?? '';
-      }
+      obj = ProviderStorage.read(Providers.path(ctx));
     } catch (e) {
-      log('providers_read_error', `${e}`);
+      Providers.readFailed = true;
+      log('providers_read_error', 1);
+      return;
     }
-    if (Providers.items.length === 0) {
-      Providers.importSecrets(ctx);
-    }
-    if (Providers.primary === '' && Providers.items.length > 0) {
-      Providers.primary = Providers.items[0].id;
-    }
+    Providers.readFailed = false;
+    Providers.items = obj ? obj.items : [];
+    Providers.primary = obj?.primary ?? '';
+    Providers.lastSwitchAt = obj?.lastSwitchAt ?? 0;
+    Providers.lastSwitchFeature = obj?.lastSwitchFeature ?? '';
+    Providers.lastSwitchModel = obj?.lastSwitchModel ?? '';
+    Providers.lastSwitchReason = obj?.lastSwitchReason ?? '';
     Providers.loaded = true;
-    log('providers_loaded', `${Providers.items.length}:${Providers.primary}`);
+    if (!obj) {
+      Providers.importSecrets(ctx);
+    } else if (obj.items.some((r: ProviderRec): boolean => r.apiKey !== '' && !r.keyRef)) {
+      // 迁移失败仍能读取旧文件，下一次冷启动重试。
+      Providers.save(ctx);
+    }
+    if (Providers.primary === '' && Providers.ordered().length > 0) {
+      Providers.primary = Providers.ordered()[0].id;
+    }
+    log('providers_loaded', Providers.items.length);
   }
 
   /** 从本机私有密钥导入初值；只在没有用户配置时执行一次，之后以内置为初值。 */
@@ -175,7 +136,10 @@ export class Providers {
     }
   }
 
-  static save(ctx: common.Context): boolean {
+  private static save(ctx: common.Context): boolean {
+    if (!Providers.loaded || Providers.readFailed) {
+      return false;
+    }
     try {
       const obj: ProvidersFile = {
         primary: Providers.primary,
@@ -185,11 +149,11 @@ export class Providers {
         lastSwitchModel: Providers.lastSwitchModel,
         lastSwitchReason: Providers.lastSwitchReason,
       };
-      writeText(Providers.path(ctx), JSON.stringify(obj));
+      ProviderStorage.write(Providers.path(ctx), obj);
       log('providers_saved', Providers.items.length);
       return true;
     } catch (e) {
-      log('providers_save_error', `${e}`);
+      log('providers_save_error', 1);
       return false;
     }
   }
@@ -225,12 +189,18 @@ export class Providers {
     return undefined;
   }
 
-  static setPrimary(ctx: common.Context, id: string): void {
-    if (Providers.byId(id) === undefined) {
-      return;
+  static setPrimary(ctx: common.Context, id: string): boolean {
+    const r: ProviderRec | undefined = Providers.byId(id);
+    if (!r || !r.enabled || r.apiKey === '') {
+      return false;
     }
+    const old: string = Providers.primary;
     Providers.primary = id;
-    Providers.save(ctx);
+    if (!Providers.save(ctx)) {
+      Providers.primary = old;
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -266,7 +236,11 @@ export class Providers {
     const tmp: ProviderRec = Providers.items[ic];
     Providers.items[ic] = Providers.items[ip];
     Providers.items[ip] = tmp;
-    Providers.save(ctx);
+    if (!Providers.save(ctx)) {
+      Providers.items[ip] = Providers.items[ic];
+      Providers.items[ic] = tmp;
+      return false;
+    }
     log('providers_move_up', `${curId}->${pos - 1}`);
     return true;
   }
@@ -321,17 +295,27 @@ export class Providers {
       // 全关掉等于把整理功能关掉，不让手滑。
       return false;
     }
+    const enabled: boolean = r.enabled;
+    const primary: string = Providers.primary;
     r.enabled = on;
     if (!on && Providers.primary === id) {
       const rest: ProviderRec[] = Providers.ordered();
       Providers.primary = rest.length > 0 ? rest[0].id : '';
     }
-    Providers.save(ctx);
+    if (!Providers.save(ctx)) {
+      r.enabled = enabled;
+      Providers.primary = primary;
+      return false;
+    }
     return true;
   }
 
   /** 新增或更新一条；baseUrl 允许不带 /v1（调用方拼 /chat/completions，这里统一去掉尾部斜杠）。 */
   static upsert(ctx: common.Context, rec: ProviderRec): boolean {
+    Providers.load(ctx);
+    if (Providers.readFailed || !rec.id) {
+      return false;
+    }
     const clean: ProviderRec = {
       id: rec.id, name: rec.name.trim(), baseUrl: rec.baseUrl.trim(),
       apiKey: rec.apiKey.trim(), model: rec.model.trim(), enabled: rec.enabled,
@@ -345,6 +329,8 @@ export class Providers {
     if (!clean.baseUrl.startsWith('http://') && !clean.baseUrl.startsWith('https://')) {
       return false;
     }
+    const old: ProviderRec[] = Providers.items.slice();
+    const primary: string = Providers.primary;
     let hit: boolean = false;
     for (let i = 0; i < Providers.items.length; i++) {
       if (Providers.items[i].id === clean.id) {
@@ -356,7 +342,14 @@ export class Providers {
     if (!hit) {
       Providers.items.push(clean);
     }
-    Providers.save(ctx);
+    if (primary === '' || !Providers.ordered().some((r: ProviderRec): boolean => r.id === primary)) {
+      Providers.primary = Providers.ordered()[0]?.id ?? '';
+    }
+    if (!Providers.save(ctx)) {
+      Providers.items = old;
+      Providers.primary = primary;
+      return false;
+    }
     return true;
   }
 
@@ -383,26 +376,31 @@ export class Providers {
     if (next.length === Providers.items.length) {
       return false;
     }
+    const old: ProviderRec[] = Providers.items;
+    const primary: string = Providers.primary;
     Providers.items = next;
-    if (Providers.primary === id) {
-      Providers.primary = next.length > 0 ? next[0].id : '';
+    if (primary === id) {
+      Providers.primary = Providers.ordered()[0]?.id ?? '';
     }
-    Providers.save(ctx);
+    if (!Providers.save(ctx)) {
+      Providers.items = old;
+      Providers.primary = primary;
+      return false;
+    }
     return true;
   }
 
-  /** 丢掉用户配置，回到随包默认（密钥还是内置那两套）。 */
-  static reset(ctx: common.Context): void {
+  /** 仅用户主动恢复默认时执行。 */
+  static reset(ctx: common.Context): boolean {
     try {
-      const p: string = Providers.path(ctx);
-      if (fileIo.accessSync(p)) {
-        fileIo.unlinkSync(p);
-      }
+      ProviderStorage.remove(Providers.path(ctx));
     } catch (e) {
-      log('providers_reset_error', `${e}`);
+      log('providers_reset_error', 1);
+      return false;
     }
     Providers.loaded = false;
     Providers.load(ctx);
+    return !Providers.readFailed;
   }
 
   static mask(key: string): string {
@@ -425,9 +423,10 @@ export class Providers {
       const payload: TestBody = {
         model: rec.model,
         messages: [msg],
-        max_tokens: 16,
+        max_tokens: 128,
         temperature: 0,
       };
+      applyModelOptions(rec.baseUrl, payload);
       const body: string = JSON.stringify(payload);
       const resp: http.HttpResponse = await req.request(`${rec.baseUrl}/chat/completions`, {
         method: http.RequestMethod.POST,
@@ -443,10 +442,12 @@ export class Providers {
       const ms: number = Date.now() - t0;
       const code: number = resp.responseCode;
       if (code >= 200 && code < 300) {
-        log('provider_test_ok', `${rec.name}:${ms}`);
+        if (typeof resp.result !== 'string' || !acceptsModelResponse(resp.result as string)) {
+          return { ok: false, ms: ms, msg: '服务没有返回有效文字，请核对接口地址和模型名' };
+        }
+        log('provider_test_ok', ms);
         return { ok: true, ms: ms, msg: `可用 · ${ms}ms` };
       }
-      const text: string = typeof resp.result === 'string' ? resp.result as string : '';
       let hint: string = `HTTP ${code}`;
       if (code === 401 || code === 403) {
         hint = `Key 无效或无权限（${code}）`;
@@ -454,10 +455,8 @@ export class Providers {
         hint = `地址或模型名不对（404）`;
       } else if (code === 429) {
         hint = `额度/速率用尽（429）`;
-      } else if (text.length > 0) {
-        hint = `HTTP ${code} · ${text.substring(0, 60)}`;
       }
-      log('provider_test_fail', `${rec.name}:${code}:${ms}`);
+      log('provider_test_fail', `${code}:${ms}`);
       return { ok: false, ms: ms, msg: hint };
     } catch (e) {
       const ms: number = Date.now() - t0;
@@ -466,15 +465,13 @@ export class Providers {
       const code: number = err.code ? err.code : 0;
       const raw: string = err.message ? err.message : `${e}`;
       const low: string = raw.toLowerCase();
-      log('provider_test_error', `${rec.name}:${code}:${ms}:chars=${raw.length}`);
+      log('provider_test_error', `${code}:${ms}:chars=${raw.length}`);
       let hint: string = `连不上（${ms}ms）`;
       if (code === 2300006 || code === 2300007 || low.includes('resolve') ||
         low.includes('couldn\'t resolve')) {
         hint = '域名解析失败，检查接口地址';
       } else if (low.includes('timeout') || low.includes('timed out') || code === 2300028) {
         hint = `超时（${ms}ms）`;
-      } else if (raw !== '' && raw !== '[object Object]') {
-        hint = `连不上（${ms}ms · ${raw.substring(0, 40)}）`;
       }
       return { ok: false, ms: ms, msg: hint };
     } finally {

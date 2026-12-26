@@ -19,6 +19,7 @@ import { BackupCrypto } from './BackupCrypto';
 import { BackupScope, BACKUP_SCOPE_VERSION, SETTINGS_EXPORT_NAME } from './BackupScope';
 import { BackupStage, StagePoolResult, StagedEntry } from './BackupStage';
 import { Slicer } from './Coop';
+import { ProviderStorage } from './ProviderStorage';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
@@ -448,6 +449,16 @@ export class Backup {
       if (BackupScope.isSensitive(rels[i])) {
         hasSecrets = true;
       }
+    }
+
+    // 在任务池开始前做一致快照，防止清单复制后、取密钥前恰好有人修改了服务商。
+    const providerIndex: number = rels.indexOf('providers.json');
+    if (encrypted && providerIndex >= 0) {
+      const rel: string = rels[providerIndex];
+      rels.splice(providerIndex, 1);
+      const dst: string = `${staging}/${rel}`;
+      ProviderStorage.stageEncryptedBackup(`${ctx.filesDir}/${rel}`, dst, encrypted);
+      files.push(Backup.manifestOf(dst, rel));
     }
 
     let pooled: StagePoolResult | null = null;

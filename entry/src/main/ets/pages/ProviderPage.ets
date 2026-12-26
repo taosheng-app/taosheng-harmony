@@ -132,10 +132,9 @@ struct ProviderPage {
   private newCustom(): void {
     const rec: ProviderRec = Providers.addCustom(this.ctx());
     // 新卡插到最前：表单就在卡里展开，放列表末尾用户得滚到底才看得见。
-    Providers.items.unshift(rec);
+    this.recs = [rec].concat(Providers.items);
     this.draftId = rec.id;
     this.startEdit(rec);
-    this.refreshList();
     this.msg = '填完四项后点保存';
   }
 
@@ -144,7 +143,6 @@ struct ProviderPage {
     const id: string = this.editingId;
     this.editingId = '';
     if (this.draftId !== '' && id === this.draftId) {
-      Providers.remove(this.ctx(), this.draftId);
       this.draftId = '';
       this.refreshList();
     }
@@ -218,7 +216,10 @@ struct ProviderPage {
           .layoutWeight(1).height(34).fontSize(12).padding(0)
           .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(17)
           .onClick(() => {
-            Providers.setPrimary(this.ctx(), r.id);
+            if (!Providers.setPrimary(this.ctx(), r.id)) {
+              this.msg = '切换失败，原模型仍生效';
+              return;
+            }
             this.afterChange(`主用已切到 ${r.name}`);
           })
       }
@@ -280,7 +281,10 @@ struct ProviderPage {
             // 用配置里的名字，不用输入框的：用户可能改了名又删，提示要指代原对象。
             const old: ProviderRec | undefined = Providers.byId(this.editingId);
             const name: string = old !== undefined ? old.name : this.eName;
-            Providers.remove(this.ctx(), this.editingId);
+            if (!Providers.remove(this.ctx(), this.editingId)) {
+              this.msg = '删除失败，原配置已保留';
+              return;
+            }
             this.editingId = '';
             this.draftId = '';
             this.afterChange(name === '' ? '已删除' : `已删除 ${name}`);
@@ -421,8 +425,11 @@ struct ProviderPage {
               .width('100%').height(40).fontSize(13)
               .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub).borderRadius(20)
               .onClick(() => {
-                Providers.reset(this.ctx());
-                this.afterChange('已恢复随包默认');
+                if (!Providers.reset(this.ctx())) {
+                  this.msg = '重置失败，原配置已保留';
+                  return;
+                }
+                this.afterChange('已恢复本机默认设置');
               })
           }
 

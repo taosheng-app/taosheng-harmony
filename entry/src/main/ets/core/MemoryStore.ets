@@ -362,11 +362,12 @@ export class MemoryStore {
   static loadDay(ctx: common.Context, day: string): DigestResult {
     const empty: DigestResult = { events: [], items: [], doneIds: [] };
     const path: string = `${ctx.filesDir}/digest/${day}.json`;
+    AtomicFile.recover(path);
     if (!fileIo.accessSync(path)) {
       return empty;
     }
     try {
-      const raw: string = readText(path);
+      const raw: string = AtomicFile.readText(path);
       const rd: DigestResult = JSON.parse(raw) as DigestResult;
       const out: DigestResult = { events: [], items: [], doneIds: [] };
       if (rd.events) {
@@ -382,8 +383,8 @@ export class MemoryStore {
             people: e.people ? e.people : [],
             place: e.place ? e.place : '',
             // 起止毫秒与「手动改过」必须带回来：重做要按真实时间算区间、
-            // 并据 editedAt 提醒「这件你改过，重做会覆盖」。topicId 不带：
-            // 带回来会被 Digest.save 再 append 一次，专题事件变两条。
+            // 编辑过的事件需要重做提示，专题按 topicId 保留。
+            topicId: e.topicId,
             startMs: e.startMs ? e.startMs : 0,
             endMs: e.endMs ? e.endMs : 0,
             editedAt: e.editedAt ? e.editedAt : 0,
@@ -2214,12 +2215,12 @@ export class MemoryStore {
       } catch (e) {
         prevEvents = [];
       }
-      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, undefined, undefined, true);
+      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, false, undefined, true, all);
       if (!Digest.loaded) {
         DigestRun.finish(ctx, day, rows.length, false, '还没填写大模型密钥');
         return { events: [], items: [], doneIds: [] };
       }
-      MemoryStore.applyPeopleEditsToBatch(rows, prevEvents, res.events, res.items);
+      MemoryStore.applyPeopleEditsToBatch(all, prevEvents, res.events, res.items);
       MemoryStore.mergeItems(ctx, day, res.items);
       const hints: DigestDoneHint[] = res.hints ? res.hints as DigestDoneHint[] : [];
       const hintOf: Map<number, string> = new Map<number, string>();

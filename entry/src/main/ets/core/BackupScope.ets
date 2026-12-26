@@ -47,6 +47,10 @@ const EXCLUDE_TOP_DIRS: Set<string> = new Set<string>([
 
 /** 任意层级按文件名排除的运行态/水位/日志文件（可重建或不应跨机覆盖）。 */
 const EXCLUDE_FILES: Set<string> = new Set<string>([
+  'digest_last_raw.txt',
+  'providers.json.bak',
+  'local_secrets.json.bak',
+  'push_email.json.bak',
   'redo_snapshot.json',
   'rejudge_progress.json',
   'probe.json',
