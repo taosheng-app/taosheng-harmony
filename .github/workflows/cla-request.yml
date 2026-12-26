@@ -1,0 +1,12 @@
+name: CLA request
+on:
+  pull_request:
+    branches: [main, community]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions: {}
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "Request a CLA metadata check for this pull request."
