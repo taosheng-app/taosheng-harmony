@@ -16,6 +16,7 @@ import { sensor } from '@kit.SensorServiceKit';
 import { log } from '../capture/CaptureLog';
 import { InitMsg, AudioMsg, CtrlMsg, ReadyMsg, SegmentMsg, StoppedMsg, SegmentAudioMsg,
   ErrorMsg } from '../capture/AsrMessages';
+import { ASR_SAMPLE } from '../core/AsrCheck';
 import { SpeakerResult } from '../capture/SpeakerMessages';
 import { SpeakerAnalysis } from '../capture/SpeakerAnalysis';
 import { Recorder, PcmSink, SAMPLE_RATE_HZ } from '../core/Recorder';
@@ -7295,7 +7296,7 @@ export struct RecordView {
     return new Promise<void>((resolve) => {
       const ctx = getContext() as common.UIAbilityContext;
       // 走统一播放器：自测回放也不能自建 AVPlayer，否则"任何时刻只有一个在响"守不住。
-      Player.playRawFile(ctx, 'b5-a1.wav', () => {
+      Player.playRawFile(ctx, ASR_SAMPLE, () => {
         resolve();
       }).then((ok: boolean) => {
         if (!ok) {

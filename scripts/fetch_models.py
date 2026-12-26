@@ -6,7 +6,7 @@
 所有文件下载完成后都按 SHA-256 校验；校验不过不会移动到正式目录。
 
 用法：
-  python scripts/fetch_models.py                 下载全部标准模型
+  python scripts/fetch_models.py                 下载全部标准模型和自检样音
   python scripts/fetch_models.py --only sensevoice 只下载指定项
   python scripts/fetch_models.py --check         只检查现有文件是否齐全
   python scripts/fetch_models.py --force         忽略缓存，重新下载
@@ -73,7 +73,18 @@ class DownloadGroup:
     upstream_assets: list[tuple[str, TargetFile]] = field(default_factory=list)
 
 
+# 和安卓版共用 3 秒合成测试音。只用于用户主动发起的转写自检，不依赖私人录音。
+ASR_SAMPLE = TargetFile("asr-test.wav", 96044, "9b88e316420b6b10365d5f8849a7af1d3b653de5f906a91d9ae6984d9e1ba842")
+SAMPLE_REV = "08ea8f92d9d82aa62e001fe92e6987870d6a42b9"
+
 GROUPS: list[DownloadGroup] = [
+    DownloadGroup(
+        name="asr-sample",
+        title="转写自检合成样音",
+        files=[ASR_SAMPLE],
+        direct=[([f"https://raw.githubusercontent.com/0xCoach/TaoSheng/{SAMPLE_REV}/app/src/main/assets/asr-test.wav"],
+                 ASR_SAMPLE)],
+    ),
     DownloadGroup(
         name="sensevoice",
         title="SenseVoice 本地转写模型（CPU 主档）",

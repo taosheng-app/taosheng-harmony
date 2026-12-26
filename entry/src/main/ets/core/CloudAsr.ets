@@ -83,6 +83,8 @@ export interface AsrResult {
   source?: string;
   /** #250 本地档位对应模型标签（结果落库时不受后续设置切换影响）。 */
   modelTag?: string;
+  /** 本地 worker 实际使用的计算设备，只有完成解码时才有值。 */
+  localBackend?: string;
   /** #247 千问等按 token 计费服务返回的用量（自建 OpenAI 兼容服务通常无）。 */
   inputTokens?: number;
   outputTokens?: number;
@@ -334,18 +336,19 @@ export class CloudAsr {
     return wire.headers;
   }
 
-  static async transcribe(path: string, at: number = Date.now(), sepEnabled?: boolean): Promise<AsrResult> {
+  static async transcribe(path: string, at: number = Date.now(), sepEnabled?: boolean,
+    sendHotwords: boolean = AppFlags.asrSendHotwords): Promise<AsrResult> {
     const t0: number = Date.now();
     const sep: boolean = sepEnabled !== undefined ? sepEnabled
       : (AppFlags.separateSpeakers && !Settings.classModeActive(at));
     if (AppFlags.asrApi === 'qwen') {
-      const first: AsrResult = await CloudAsr.onceQwen(path, Date.now(), sep);
+      const first: AsrResult = await CloudAsr.onceQwen(path, Date.now(), sep, sendHotwords);
       if (first.ok || first.httpCode < 500) {
         return first;
       }
       log('asr_retry_5xx', first.httpCode);
       await CloudAsr.sleep(5000);
-      const second: AsrResult = await CloudAsr.onceQwen(path, t0, sep);
+      const second: AsrResult = await CloudAsr.onceQwen(path, t0, sep, sendHotwords);
       second.elapsedMs = Date.now() - t0;
       return second;
     }
@@ -359,7 +362,7 @@ export class CloudAsr {
     }
     let last: AsrResult = CloudAsr.errorResult('转写失败', t0, 0);
     for (let i = 0; i < urls.length; i++) {
-      const r: AsrResult = await CloudAsr.once(path, urls[i], format);
+      const r: AsrResult = await CloudAsr.once(path, urls[i], format, sendHotwords);
       if (r.ok) {
         return r;
       }
@@ -370,7 +373,7 @@ export class CloudAsr {
       }
       if ((r.httpCode === 400 || r.httpCode === 422) && format === 'verbose_json' && r.err.indexOf('diarized') < 0) {
         log('asr_format_fallback_json', r.httpCode);
-        const r2: AsrResult = await CloudAsr.once(path, urls[i], 'json');
+        const r2: AsrResult = await CloudAsr.once(path, urls[i], 'json', sendHotwords);
         if (r2.ok) {
           return r2;
         }
@@ -382,7 +385,7 @@ export class CloudAsr {
       if (r.httpCode >= 500) {
         log('asr_retry_5xx', r.httpCode);
         await CloudAsr.sleep(5000);
-        const r3: AsrResult = await CloudAsr.once(path, urls[i], format);
+        const r3: AsrResult = await CloudAsr.once(path, urls[i], format, sendHotwords);
         r3.elapsedMs = Date.now() - t0;
         return r3;
       }
@@ -454,7 +457,7 @@ export class CloudAsr {
     return [parseNum(i), parseNum(o)];
   }
 
-  private static async once(path: string, url: string, format: string): Promise<AsrResult> {
+  private static async once(path: string, url: string, format: string, sendHotwords: boolean): Promise<AsrResult> {
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
@@ -462,7 +465,7 @@ export class CloudAsr {
     };
     let body: ArrayBuffer;
     try {
-      body = CloudAsr.multipart(path, format);
+      body = CloudAsr.multipart(path, format, sendHotwords);
     } catch (e) {
       const err = e as BusinessError;
       out.err = `read:${err.message}`;
@@ -549,7 +552,7 @@ export class CloudAsr {
     return AppFlags.hotwordFix ? fixed.text : text;
   }
 
-  private static async onceQwen(path: string, t0: number, sepEnabled?: boolean): Promise<AsrResult> {
+  private static async onceQwen(path: string, t0: number, sepEnabled: boolean, sendHotwords: boolean): Promise<AsrResult> {
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
       source: 'custom',
@@ -579,7 +582,7 @@ export class CloudAsr {
     const b64: string = helper.encodeToStringSync(bytes);
     const sep: boolean = sepEnabled !== undefined ? sepEnabled
       : (AppFlags.separateSpeakers && !Settings.classModeActive(t0));
-    const words: string[] = AppFlags.asrSendHotwords ? Hotwords.all() : [];
+    const words: string[] = sendHotwords ? Hotwords.all() : [];
     const vocab: Record<string, number> = {};
     let vocabCount: number = 0;
     for (let i = 0; i < words.length && vocabCount < 500; i++) {
@@ -781,7 +784,7 @@ export class CloudAsr {
     return out;
   }
 
-  private static multipart(path: string, format: string): ArrayBuffer {
+  private static multipart(path: string, format: string, sendHotwords: boolean): ArrayBuffer {
     const st = fileIo.statSync(path);
     const buf: ArrayBuffer = new ArrayBuffer(st.size);
     const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
@@ -815,7 +818,7 @@ export class CloudAsr {
       for (let i = 0; i < chunkField.length; i++) {
         parts.push(chunkField[i]);
       }
-      const hot: string[] = AppFlags.asrSendHotwords ? Hotwords.all() : [];
+      const hot: string[] = sendHotwords ? Hotwords.all() : [];
       const phrases: string[] = [];
       for (let i = 0; i < hot.length && phrases.length < 500; i++) {
         const w: string = hot[i].trim();
@@ -831,7 +834,7 @@ export class CloudAsr {
         }
       }
     } else {
-      const hot: string = AppFlags.asrSendHotwords ? Hotwords.prompt() : '';
+      const hot: string = sendHotwords ? Hotwords.prompt() : '';
       if (hot !== '') {
         const promptField: Uint8Array[] = CloudAsr.formField(enc, 'prompt', hot);
         for (let i = 0; i < promptField.length; i++) {

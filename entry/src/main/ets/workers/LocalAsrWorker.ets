@@ -235,6 +235,7 @@ function onInit(msg: InitMsg): void {
     // 否则首句要等这么久才出字；加载期间到达的转写任务会排队到加载完成后执行（与之前懒加载行为一致）。
     if (npuEligible()) {
       const ok: boolean = ensureNpu(msg.context);
+      workerPort.postMessage({ msgType: 'preload', npu: ok });
       log('local_asr_npu_preload', ok ? 'ok' : 'skip');
     }
   } catch (e) {
@@ -625,7 +626,7 @@ function onTranscribe(msg: JobMsg): void {
     log('local_asr_done', `${msg.id}:${(wav.durMs / 1000).toFixed(1)}s:${Date.now() - t0}ms:lang=${res.lang}:chunks=${res.chunks}:src=${provider}`);
     workerPort.postMessage({
       msgType: 'result', id: msg.id, ok: true, text: res.text, segments: res.segs, ms: Date.now() - t0,
-      err: '', durMs: wav.durMs, lang: res.lang,
+      err: '', durMs: wav.durMs, lang: res.lang, provider: provider,
     });
   } catch (e) {
     const err = e as Error;

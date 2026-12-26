@@ -41,6 +41,7 @@ interface LocalResultMsg {
   ok: boolean;
   text: string;
   segments?: LocalChunkMsg[];
+  provider?: string;
   ms: number;
   err: string;
   durMs: number;
@@ -64,8 +65,16 @@ export class LocalAsr {
   static loading: Promise<boolean> | null = null;
   static loadingKey: string = '';
   static activeKey: string = '';
-  /** 当前 worker 是否为 NPU 档（SenseVoice + 自动语言）：是则模型常驻、不按空闲释放。 */
+  /** 以 worker 实际加载的设备为准。自动语言不代表安装包内含有可用的 OM。 */
   static activeNpu: boolean = false;
+  private static lastProvider: string = '';
+
+  static backend(): string {
+    if (!LocalAsr.ready || LocalAsr.activeKey !== LocalAsr.optsKey(undefined, undefined)) {
+      return '';
+    }
+    return LocalAsr.lastProvider !== '' ? LocalAsr.lastProvider : (LocalAsr.activeNpu ? 'NPU' : '');
+  }
   static nextId: number = 1;
   static waiters: LocalWaiter[] = [];
   static idleTimer: number = -1;
@@ -129,7 +138,7 @@ export class LocalAsr {
   static ensure(ctx: common.Context, tier?: number, language?: string): Promise<boolean> {
     const key: string = LocalAsr.optsKey(tier, language);
     if (LocalAsr.ready && LocalAsr.worker !== undefined && LocalAsr.activeKey === key) {
-      LocalAsr.disarmIdle();
+      LocalAsr.armIdle();
       return Promise.resolve(true);
     }
     if (LocalAsr.loading !== null) {
@@ -166,10 +175,14 @@ export class LocalAsr {
         LocalAsr.worker = w;
         LocalAsr.ready = false;
         LocalAsr.activeKey = '';
-        LocalAsr.activeNpu = useTier === TIER_SENSE_VOICE && useLang === 'auto';
+        LocalAsr.activeNpu = false;
+        LocalAsr.lastProvider = '';
         let settled: boolean = false;
         let loadTimer: number = -1;
         w.onmessage = (e: MessageEvents) => {
+          if (LocalAsr.worker !== w) {
+            return;
+          }
           const m: Record<string, Object> = e.data as Record<string, Object>;
           const type: string = `${m.msgType}`;
           if (type === 'ready') {
@@ -187,10 +200,16 @@ export class LocalAsr {
             } else {
               log('local_asr_ready_fail', `${m.err}`);
             }
+          } else if (type === 'preload') {
+            LocalAsr.activeNpu = m.npu === true;
+            LocalAsr.armIdle();
           } else if (type === 'result') {
             const r: LocalResultMsg = e.data as LocalResultMsg;
             for (let i = 0; i < LocalAsr.waiters.length; i++) {
               if (LocalAsr.waiters[i].id === r.id) {
+                if (r.ok && r.provider !== undefined) {
+                  LocalAsr.lastProvider = r.provider.toUpperCase();
+                }
                 const w0: LocalWaiter = LocalAsr.waiters[i];
                 LocalAsr.waiters.splice(i, 1);
                 clearTimeout(w0.timer);
@@ -207,6 +226,9 @@ export class LocalAsr {
           }
         };
         w.onerror = (err: ErrorEvent) => {
+          if (LocalAsr.worker !== w) {
+            return;
+          }
           log('local_asr_worker_error', err.message);
           LocalAsr.ready = false;
           LocalAsr.activeKey = '';
@@ -301,6 +323,7 @@ export class LocalAsr {
       log('local_asr_result', `${path.split('/').pop()}:0:${out.elapsedMs}ms:${out.err}`);
       return out;
     }
+    out.localBackend = res.provider !== undefined ? res.provider.toUpperCase() : '';
     if (res.durMs > 0) {
       out.durationMs = res.durMs;
     }
@@ -351,6 +374,7 @@ export class LocalAsr {
     LocalAsr.ready = false;
     LocalAsr.activeKey = '';
     LocalAsr.activeNpu = false;
+    LocalAsr.lastProvider = '';
     LocalAsr.loading = null;
     LocalAsr.loadingKey = '';
     if (old !== undefined) {

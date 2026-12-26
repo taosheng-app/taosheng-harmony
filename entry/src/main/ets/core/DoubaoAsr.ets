@@ -259,7 +259,8 @@ export class DoubaoAsr {
    * 转写一段录音。契约与 CloudAsr.transcribe 一致，返回 AsrResult。
    * @param path 段 WAV 路径
    */
-  static async transcribe(ctx: common.Context, path: string): Promise<AsrResult> {
+  static async transcribe(ctx: common.Context, path: string,
+    sendHotwords: boolean = AppFlags.asrSendHotwords): Promise<AsrResult> {
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
@@ -379,7 +380,7 @@ export class DoubaoAsr {
       await ws.connect(DoubaoAsr.url(), { header: headers });
       await connected;
       // 发配置帧。
-      const cfgFrame: Uint8Array = configFrame(Hotwords.all().slice(0, 500));
+      const cfgFrame: Uint8Array = configFrame(sendHotwords ? Hotwords.all().slice(0, 500) : []);
       await ws.send(cfgFrame.buffer as ArrayBuffer);
       // PCM 分块上传：一块 3200 字节 ≈ 100ms。
       const chunkSize: number = 3200;

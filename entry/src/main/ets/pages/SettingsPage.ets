@@ -7,10 +7,10 @@ import { inputMethod } from '@kit.IMEKit';
 import { common, Permissions } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { http } from '@kit.NetworkKit';
-import { fileIo, picker } from '@kit.CoreFileKit';
+import { picker } from '@kit.CoreFileKit';
 import { Digest } from '../core/Digest';
 import { Hotwords } from '../core/Hotwords';
-import { CloudAsr, AsrResult } from '../core/CloudAsr';
+import { CloudAsr } from '../core/CloudAsr';
 import { DoubaoAsr } from '../core/DoubaoAsr';
 import { LocalSecrets, LocalSecretsData, AsrLocal, NutstoreLocal, HeaderPair } from '../core/LocalSecrets';
 import { LocationFootprintView } from './LocationFootprintView';
@@ -20,7 +20,8 @@ import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../core/AsrRouter'
 import { AsrQueue, QueueState } from '../core/AsrQueue';
 import { AsrUsage, AsrUsageStats, AsrPrice } from '../core/AsrUsage';
 import { inspectEndpoint, transcriptionUrls, endpointError, EndpointCheck, QWEN_ENDPOINT, QWEN_MODEL, EP_LOCAL_HTTP, EP_PUBLIC_HTTP, EP_INVALID } from '../core/AsrEndpoint';
-import { Wav, WAV_RATE } from '../core/Wav';
+import { AsrCheckResult, checkAsr } from '../core/AsrCheck';
+import { LocalAsr } from '../core/LocalAsr';
 import { Nutstore } from '../core/Nutstore';
 import { MemoryStore } from '../core/MemoryStore';
 import { PushDaily, PushRecord, PushSub, PushTiming } from '../core/PushDaily';
@@ -436,6 +437,8 @@ export struct SettingsView {
   @State asrCustomOpen: boolean = false;
   @State asrCustomInput: string = '';
   @State asrTesting: boolean = false;
+  @State localBackend: string = '';
+  private testVersion: number = 0;
   @State asrTestState: string = '';
   @State asrTestMsg: string = '';
   @State nutSummary: string = '';
@@ -1293,8 +1296,8 @@ export struct SettingsView {
     if (this.asrSource === ASR_DOUBAO) {
       this.transcriptLine = doubaoReady ? `豆包 · ${when}` : '豆包 · 未配置密钥';
     } else if (this.asrSource === ASR_LOCAL) {
-      const npuReady: boolean = Runtime.tier === TIER_SENSE_VOICE && AppFlags.localLang === 'auto';
-      this.transcriptLine = npuReady ? `本地 · NPU · ${when}` : `本地 · ${when}`;
+      this.localBackend = LocalAsr.backend();
+      this.transcriptLine = this.localBackend !== '' ? `本机 · ${this.localBackend} · ${when}` : `本机 · ${when}`;
     } else {
       this.transcriptLine = customReady ? `自定义 · ${when}` : '自定义 · 未配置密钥';
     }
@@ -1451,8 +1454,7 @@ export struct SettingsView {
         this.refreshAsrSummary(ctx);
         this.refreshMenuSummaries(ctx);
         this.msg = '豆包 Key 已存本机（不随包、不进备份，留空沿用已保存值）';
-        this.asrTestState = '';
-        this.asrTestMsg = '';
+        this.clearAsrCheck();
       } else {
         this.msg = '保存失败：请检查本机存储空间';
       }
@@ -1489,8 +1491,7 @@ export struct SettingsView {
       this.refreshSecretForm(ctx);
       this.refreshAsrSummary(ctx);
       this.refreshMenuSummaries(ctx);
-      this.asrTestState = '';
-      this.asrTestMsg = '';
+      this.clearAsrCheck();
       const keySaved: boolean = key !== '';
       this.msg = chk.kind === EP_PUBLIC_HTTP ? '地址、密钥和模型已保存（公网 http 未加密，建议只在内网使用）'
         : (keySaved ? '地址、密钥和模型已保存' : '地址和模型已保存，本地模型不需要密钥');
@@ -1526,8 +1527,7 @@ export struct SettingsView {
   private pickAsrSource(ctx: common.UIAbilityContext, src: string): void {
     this.asrSource = src;
     Settings.saveAsrSource(ctx, src);
-    this.asrTestState = '';
-    this.asrTestMsg = '';
+    this.clearAsrCheck();
     this.refreshAsrSummary(ctx);
     this.refreshMenuSummaries(ctx);
     this.refreshAsrUi();
@@ -1548,6 +1548,7 @@ export struct SettingsView {
     this.classUnlimited = AppFlags.classModeUntil === -1;
     this.doubaoFallback = AppFlags.doubaoFallback;
     this.localLang = AppFlags.localLang;
+    this.localBackend = LocalAsr.backend();
     this.sendHotwords = AppFlags.asrSendHotwords;
     this.pricePromptIn = AppFlags.pricePrompt;
     this.priceCompletionIn = AppFlags.priceCompletion;
@@ -1604,7 +1605,7 @@ export struct SettingsView {
     this.asrUiLastErr = q.lastErr;
     this.asrUiDoneAt = Runtime.asrLastDoneAt;
     this.asrUiTitle = !ready ? '转写尚未就绪' : AsrQueue.title(q);
-    this.asrUiDetail = !ready ? '请配置云端服务，或下载本地模型后开始转写'
+    this.asrUiDetail = !ready ? '请选择本机转写，或先配置在线服务'
       : AsrQueue.detail(q, ready, AppFlags.asrRealtime, AppFlags.asrIntervalMin,
         AppFlags.asrNextFlushAt, Runtime.asrLastDoneAt, now);
     this.asrUiRunLabel = AsrQueue.runLabel(q);
@@ -1795,8 +1796,7 @@ export struct SettingsView {
         Settings.saveAsrUrlMode(ctx, 'auto');
       }
     }
-    this.asrTestState = '';
-    this.asrTestMsg = '';
+    this.clearAsrCheck();
     this.asrModelList = [];
     this.asrModelPullMsg = '';
   }
@@ -1805,16 +1805,14 @@ export struct SettingsView {
     const ctx = getContext() as common.UIAbilityContext;
     this.asrUrlMode = mode;
     Settings.saveAsrUrlMode(ctx, mode);
-    this.asrTestState = '';
-    this.asrTestMsg = '';
+    this.clearAsrCheck();
   }
 
   private pickSpeakerMode(mode: string): void {
     const ctx = getContext() as common.UIAbilityContext;
     this.asrSpeakerMode = mode;
     Settings.saveAsrSpeakerMode(ctx, mode);
-    this.asrTestState = '';
-    this.asrTestMsg = '';
+    this.clearAsrCheck();
   }
 
   private toggleSeparateSpeakers(on: boolean): void {
@@ -1833,6 +1831,8 @@ export struct SettingsView {
     const ctx = getContext() as common.UIAbilityContext;
     this.localLang = lang;
     Settings.saveLocalLang(ctx, lang);
+    this.clearAsrCheck();
+    this.refreshMenuSummaries(ctx);
   }
 
   private toggleSendHotwords(on: boolean): void {
@@ -1995,89 +1995,38 @@ export struct SettingsView {
     this.refreshAsrSummary(ctx);
   }
 
-  /** #244 测试连接：用 1 秒静音 WAV 走真实转写通道；HTTP 200/无网络错误即算连通。 */
+  private clearAsrCheck(): void {
+    this.testVersion++;
+    this.asrTestState = '';
+    this.asrTestMsg = '';
+    this.asrCapability = '';
+  }
+
   private async runAsrTest(): Promise<void> {
     if (this.asrTesting) {
       return;
     }
-    const ctx = getContext() as common.UIAbilityContext;
-    if (this.asrSource === ASR_DOUBAO && !AsrRouter.ready(ctx, ASR_DOUBAO)) {
-      this.asrTestState = 'fail';
-      this.asrTestMsg = '还没保存火山方舟 API Key，先保存再测试';
-      return;
-    }
-    if (this.asrSource === ASR_CUSTOM && !AsrRouter.ready(ctx, ASR_CUSTOM)) {
-      this.asrTestState = 'fail';
-      this.asrTestMsg = '还没保存服务地址或 API Key，先保存再测试';
-      return;
-    }
-    const localSrc: boolean = this.asrSource === ASR_LOCAL;
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const source: string = this.asrSource;
+    const version: number = ++this.testVersion;
     this.asrTesting = true;
     this.asrTestState = 'testing';
     this.asrCapability = '';
-    this.asrTestMsg = localSrc ? '正在本地识别 5 秒样音…' : '正在测试连接…';
-    const tmp: string = `${ctx.cacheDir}/asr_test_${Date.now()}.wav`;
+    this.asrTestMsg = source === ASR_LOCAL ? '正在本地识别 3 秒测试音频…' : '正在测试连接…';
     try {
-      let res: AsrResult;
-      if (localSrc) {
-        // #250 本地测试连接改用随包真实中文样音（原 3 秒静音只能验模型加载，不能验真识别出字）。
-        const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync('b5-a1.wav');
-        const raw: ArrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-        const f: fileIo.File = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
-        fileIo.writeSync(f.fd, raw);
-        fileIo.closeSync(f);
-        res = await AsrRouter.transcribe(ctx, tmp);
-      } else {
-        const fd: number = Wav.openWrite(tmp);
-        const samples: number = Math.round(WAV_RATE * 1);
-        Wav.writeHead(fd, samples * 2);
-        Wav.appendSilence(fd, 44, samples);
-        Wav.close(fd);
-        res = await AsrRouter.transcribe(ctx, tmp);
+      const result: AsrCheckResult = await checkAsr(ctx, source);
+      if (this.testVersion === version) {
+        this.asrTestState = result.ok ? 'ok' : 'fail';
+        this.asrCapability = result.capability;
+        this.asrTestMsg = result.message;
+        this.refreshMenuSummaries(ctx);
       }
-      const reachable: boolean = localSrc ? (res.ok && res.text.trim() !== '')
-        : (res.ok || res.httpCode === 200 || (res.err === '' && res.httpCode === 0));
-      if (reachable) {
-        this.asrTestState = 'ok';
-        let cap: string = '只出文字';
-        let speaker: boolean = false;
-        for (let i = 0; i < res.segments.length; i++) {
-          if (res.segments[i].speaker > 0) {
-            speaker = true;
-            break;
-          }
-        }
-        if (speaker) {
-          cap = '能分说话人';
-        } else if (res.segments.length > 0) {
-          cap = '只出文字，带逐句时间';
-        }
-        if (localSrc) {
-          const got: string = res.text.trim();
-          const short: string = got.length > 16 ? `${got.substring(0, 16)}…` : got;
-          cap = `本地离线识别正常（${short}）`;
-        }
-        this.asrCapability = cap;
-        this.asrTestMsg = localSrc ? `测试通过：${cap}`
-          : (res.ok ? `测试通过：${cap}` : '测试通过：服务可访问（1 秒静音测试音频）');
-        this.msg = localSrc ? '本地离线识别测试通过' : '语音转写测试连接通过';
-      } else {
+    } catch (_) {
+      if (this.testVersion === version) {
         this.asrTestState = 'fail';
-        const detail: string = res.err !== '' ? res.err
-          : (localSrc && res.ok ? '本地模型没有识别出文字' : `HTTP ${res.httpCode}`);
-        this.asrTestMsg = `测试没通过：${detail.substring(0, 90)}`;
-        this.msg = localSrc ? '本地离线识别测试没通过' : '语音转写测试连接没通过';
+        this.asrTestMsg = '转写测试中断，请稍后重试';
       }
-    } catch (e) {
-      this.asrTestState = 'fail';
-      this.asrTestMsg = `测试没通过：${e}`;
     } finally {
-      try {
-        if (fileIo.accessSync(tmp)) {
-          fileIo.unlinkSync(tmp);
-        }
-      } catch (e2) {
-      }
       this.asrTesting = false;
     }
   }
@@ -4002,6 +3951,8 @@ export struct SettingsView {
               Runtime.tier = next;
               Settings.saveTier(ctx, next);
               this.tier = Runtime.tier;
+              this.clearAsrCheck();
+              this.refreshMenuSummaries(ctx);
               this.msg = `档位已改为 ${tierMeta(this.tier).label}，重启 App 后生效`;
             })
         }.width('100%').alignItems(VerticalAlign.Center)
@@ -4492,7 +4443,7 @@ export struct SettingsView {
             this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_CUSTOM);
           })
       }.width('100%')
-      Text('官方云端转写按决定暂不接入；自建支持 OpenAI 兼容与阿里百炼。').fontSize(10).fontColor(AppColors.faint).width('100%')
+      Text('本机转写无需联网。在线测试只发送 3 秒内置样音，不发送你的录音或热词。').fontSize(10).fontColor(AppColors.faint).width('100%')
 
       if (this.asrSource === ASR_LOCAL) {
         Divider().color(AppColors.line)
@@ -4500,8 +4451,8 @@ export struct SettingsView {
           : '轻量中文 paraformer-small · 离线识别')
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.text).width('100%')
         Text(Runtime.tier === TIER_SENSE_VOICE
-          ? '录音不出手机。按下面“多久转写一次”识别；语言“自动”时由手机 NPU 识别、模型常驻、打开后首句即用；指定语言走 CPU，安静 6 分钟后释放内存。'
-          : '录音不出手机。当前轻量中文档只识别普通话；说话期间模型常驻，安静 6 分钟后释放内存。')
+          ? '录音不出手机。按下面“多久转写一次”识别。选择“自动”时，设备和模型支持才会启用 NPU。'
+          : '录音不出手机。轻量中文模型只识别普通话。')
           .fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(17)
         if (Runtime.tier === TIER_SENSE_VOICE) {
           Text('语言').fontSize(11).fontColor(AppColors.faint).width('100%')
@@ -4557,12 +4508,10 @@ export struct SettingsView {
           Column({ space: 2 }) {
             Text(Runtime.tier === TIER_SENSE_VOICE ? 'SenseVoice 高精度多语（228MB）'
               : 'paraformer-small 轻量中文（78MB）').fontSize(12).fontColor(AppColors.text)
-            Text(Runtime.tier === TIER_SENSE_VOICE
-              ? '已内置 · 语言「自动」用手机 NPU，指定语言用 CPU 兜底'
-              : '已内置 · 识别在本机 CPU 完成').fontSize(10).fontColor(AppColors.success)
+            Text(this.localBackend !== '' ? `正在使用 ${this.localBackend}` : '可用下方样音测试本机识别').fontSize(10).fontColor(AppColors.success)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
-        Text('模型随安装包内置，无需下载；SenseVoice 语言选「自动」时优先走 NPU 加速，NPU 不可用或其他语言自动回落 CPU。')
+        Text('模型随安装包提供。CPU 模型空闲 6 分钟后释放内存。')
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
         Button(this.asrTesting ? '测试中…' : '测试连接').height(34).fontSize(12).width('100%')
           .enabled(!this.asrTesting)

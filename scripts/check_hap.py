@@ -55,7 +55,7 @@ def main() -> int:
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as error:
         print(f"HAP 检查失败，{error}", file=sys.stderr)
         return 1
-    print("应用标识、运行库和标准模型检查通过。签名与设备运行需另行验证。")
+    print("应用标识、运行库、标准模型和转写自检样音检查通过。签名与设备运行需另行验证。")
     return 0
 
 
