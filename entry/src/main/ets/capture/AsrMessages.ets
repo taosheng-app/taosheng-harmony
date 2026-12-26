@@ -36,8 +36,10 @@ export interface SegmentMsg {
   msgType: string;
   index: number;
   text: string;
+  /** 文件内偏移用于播放，采集时刻用于原话日期和时间线。 */
   startSec: number;
   endSec: number;
+  capturedAtMs?: number;
   decodeMs: number;
   rtf: number;
   lang: string;
@@ -53,8 +55,10 @@ export interface StoppedMsg {
 export interface SegmentAudioMsg {
   msgType: string;
   index: number;
+  /** 文件内偏移用于播放，采集时刻用于原话日期和时间线。 */
   startSec: number;
   endSec: number;
+  capturedAtMs?: number;
   samples: Float32Array;
   /** 已落到 segment-spool 的片段 id；页面保存 WAV + 待上传任务成功后发 spool_ack 删除。 */
   spool?: string;

@@ -39,6 +39,8 @@ import { DigestRun } from '../core/DigestRun';
 import { DigestReadiness } from '../core/DigestReadiness';
 import { DigestSchedule, DigestHistory, DigestTicket } from '../core/DigestSchedule';
 import { SkillEngine } from '../core/SkillEngine';
+import { CaptureTransitions } from '../capture/CaptureTransitions';
+import { segmentEpoch } from '../capture/AudioClock';
 import { BalanceMonitor } from '../core/BalanceMonitor';
 import { Providers, ProviderRec } from '../core/Providers';
 import { Rhythm, DayRhythm } from '../core/Rhythm';
@@ -763,7 +765,7 @@ export struct RecordView {
   private lastVoiceAt: number = 0;
   /** ASR worker 的 Silero VAD 当前是否处于人声段；只用于首页实时声波取电平。 */
   private vadSpeech: boolean = false;
-  private stoppedSeen: boolean = false;
+  private transitions: CaptureTransitions = new CaptureTransitions();
   private store: SessionStore = new SessionStore();
   private startMs: number = 0;
   private pendingSelftest: boolean = false;
@@ -4202,7 +4204,11 @@ export struct RecordView {
     this.workerInstance = new worker.ThreadWorker('entry/ets/workers/AsrWorker.ets', {
       name: 'taosheng-asr',
     });
+    const active = this.workerInstance;
     this.workerInstance.onmessage = (e: MessageEvents) => {
+      if (active !== this.workerInstance) {
+        return;
+      }
       const type: string = (e.data as Record<string, string>).msgType;
       if (type === 'ready') {
         const m: ReadyMsg = e.data as ReadyMsg;
@@ -4240,7 +4246,7 @@ export struct RecordView {
         this.segments.push(item);
         this.lastText = m.text;
         // 用段开始时间（与落盘 transcripts 的 startMs 同一口径），卡片三行才能排得对
-        this.pushRecent(m.text, this.startMs + Math.round(m.startSec * 1000));
+        this.pushRecent(m.text, segmentEpoch(m.capturedAtMs, this.startMs, m.startSec));
         if (m.text.trim() !== '') {
           this.lastVoiceAt = Date.now();
         }
@@ -4251,8 +4257,11 @@ export struct RecordView {
         AppStorage.setOrCreate<boolean>('homeVadActive', this.vadSpeech);
       } else if (type === 'stopped') {
         const m: StoppedMsg = e.data as StoppedMsg;
-        this.stoppedSeen = true;
-        this.store.close();
+        try {
+          this.store.close();
+        } finally {
+          this.transitions.finish(true);
+        }
         this.status = `已停止：${m.segments} 段 / 音频 ${m.audioSec.toFixed(1)}s / 解码 ${m.decodeMs}ms`;
         this.sessionMsg = `会话：${this.store.dir}`;
         log('session_stopped', m.segments);
@@ -4335,7 +4344,7 @@ export struct RecordView {
 
   private onSegmentAudio(m: SegmentAudioMsg): void {
     const ctx = getContext() as common.UIAbilityContext;
-    const epoch: number = this.startMs + Math.round(m.startSec * 1000);
+    const epoch: number = segmentEpoch(m.capturedAtMs, this.startMs, m.startSec);
     const spoolId: string = m.spool !== undefined ? m.spool : '';
     try {
       // 上传前先判「这段到底有没有人说话」。纯静音/路噪段上传只会换回幻觉文本，
@@ -5679,6 +5688,10 @@ export struct RecordView {
   }
 
   async startRecording(userInitiated: boolean = false): Promise<void> {
+    await this.transitions.run(() => this.beginCapture(userInitiated));
+  }
+
+  private async beginCapture(userInitiated: boolean): Promise<void> {
     if (this.recording) {
       return;
     }
@@ -5726,6 +5739,8 @@ export struct RecordView {
       this.status = '麦克风权限被拒绝';
       return;
     }
+    let acquiring: Recorder | undefined = undefined;
+    let attached: PcmSink | undefined = undefined;
     try {
       const ctx = getContext() as common.UIAbilityContext;
       // 原版只有一路常驻麦克风：普通录音和夜间监测是同一批 PCM 的两个消费者。
@@ -5734,7 +5749,6 @@ export struct RecordView {
       if (this.autoSleepOn) {
         await this.capture.startKeeper();
       }
-      this.stoppedSeen = false;
       this.segments = [];
       this.cloudLines = [];
       this.lastText = '';
@@ -5756,6 +5770,10 @@ export struct RecordView {
           log('spool_recover_start_error', `${eSpoolStart}`);
         }
       }
+      if (Pause.active() || (!userInitiated && Quiet.active(Date.now()) !== null)) {
+        return;
+      }
+      this.store = new SessionStore();
       this.store.open(ctx, this.tier, Runtime.numThreads);
       const sharedRecorder: Recorder | undefined = this.capture.sharedRecorder();
       if (sharedRecorder !== undefined) {
@@ -5763,6 +5781,7 @@ export struct RecordView {
         this.recordingShared = true;
       } else {
         this.recorder = new Recorder();
+        acquiring = this.recorder;
         this.recordingShared = false;
         await this.recorder.init();
         if (this.autoSleepOn) {
@@ -5773,7 +5792,9 @@ export struct RecordView {
           this.autoState = '夜间自动切换不可用：常驻采集未就绪（本轮录音独立采集）';
         }
       }
+      this.startMs = Date.now();
       const sink: PcmSink = new PageSink(this);
+      attached = sink;
       this.currentSink = sink;
       if (this.recordingShared) {
         this.recorder.addSink(sink);
@@ -5781,7 +5802,6 @@ export struct RecordView {
         await this.recorder.start(sink);
       }
       await this.capture.requestLongTask();
-      this.startMs = Date.now();
       this.lastPcmAt = this.startMs;
       this.lastVoiceAt = this.startMs;
       this.vadSpeech = false;
@@ -5812,6 +5832,17 @@ export struct RecordView {
       this.publishWidget(true);
     } catch (e) {
       const err = e as BusinessError;
+      if (!this.recording) {
+        if (attached) {
+          this.recorder.removeSink(attached);
+          this.currentSink = undefined;
+        }
+        if (acquiring) {
+          await acquiring.release();
+        }
+        this.recordingShared = false;
+        this.store.close();
+      }
       this.status = `启动失败：${err.message}`;
       log('record_start_error', `${err.code}:${err.message}`);
       this.autoLog('record_start_error', `${err.code}:${err.message}`);
@@ -7054,6 +7085,10 @@ export struct RecordView {
   }
 
   async stopRecording(): Promise<void> {
+    await this.transitions.run(() => this.endCapture());
+  }
+
+  private async endCapture(): Promise<void> {
     if (!this.recording) {
       return;
     }
@@ -7066,19 +7101,38 @@ export struct RecordView {
     this.clearState();
     const stopped: Recorder = this.recorder;
     const sink: PcmSink | undefined = this.currentSink;
+    stopped.finishSink(sink);
     if (this.recordingShared) {
       // 只摘普通录音这个消费者；常驻采集和睡眠检测继续跑。
-      stopped.removeSink(sink);
       log('record_capture_shared_detach', 1);
     } else {
-      stopped.removeSink(sink);
       await stopped.release();
     }
     this.currentSink = undefined;
     this.recordingShared = false;
-    if (this.workerInstance) {
-      const msg: CtrlMsg = { msgType: 'stop' };
-      this.workerInstance.postMessage(msg);
+    const stopping = this.workerInstance;
+    if (stopping) {
+      const ack = this.transitions.waitForStop();
+      try {
+        const msg: CtrlMsg = { msgType: 'stop' };
+        stopping.postMessage(msg);
+      } catch (e) {
+        this.transitions.finish(false);
+      }
+      if (!await ack) {
+        this.store.close();
+        if (stopping === this.workerInstance) {
+          this.workerInstance = undefined;
+          stopping.terminate();
+          this.ready = false;
+          if (!this.sleeping) {
+            this.createWorker();
+          }
+        }
+        log('record_stop_unconfirmed', 1);
+      }
+    } else {
+      this.store.close();
     }
     if (!this.capture.keeperActive && !this.sleeping) {
       await this.capture.stopLongTask();
@@ -7092,9 +7146,6 @@ export struct RecordView {
       await this.capture.stopLongTask();
     }
     const samples: number = stopped.totalSamples();
-    if (!this.stoppedSeen) {
-      this.status = `收尾中…（采集 ${(samples / SAMPLE_RATE_HZ).toFixed(1)}s）`;
-    }
     if (!this.sleeping) {
       this.autoState = this.autoSleepOn ? '自动睡眠待机：熄屏后自动进入' : '';
       this.stopMotionSensor();
@@ -7238,15 +7289,26 @@ export struct RecordView {
       }
       const sink: PcmSink | undefined = this.currentSink;
       if (sink) {
-        this.recorder.release().then(() => {
-          return this.recorder.init();
-        }).then(() => {
-          return this.recorder.start(sink);
-        }).then(() => {
+        const owner: Recorder = this.recorder;
+        this.transitions.run(async (): Promise<void> => {
+          if (!this.recording || this.recorder !== owner || this.currentSink !== sink || this.recordingShared ||
+            Date.now() - this.lastPcmAt <= 12000 || Pause.active()) {
+            return;
+          }
+          await owner.release();
+          if (Pause.active() || this.currentSink !== sink) {
+            return;
+          }
+          await owner.init();
+          if (Pause.active() || this.currentSink !== sink) {
+            await owner.release();
+            return;
+          }
+          await owner.start(sink);
           this.lastPcmAt = Date.now();
           log('watchdog_mic_restarted', this.watchdogCount);
         }).catch((e: BusinessError) => {
-          log('watchdog_mic_restart_error', `${e.code}:${e.message}`);
+          log('watchdog_mic_restart_error', e.code);
         });
       }
     }

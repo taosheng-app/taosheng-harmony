@@ -30,12 +30,15 @@ export interface PcmSink {
  */
 export class MicBus {
   static taps: PcmSink[] = [];
+  private static joined: Map<PcmSink, number> = new Map();
+  static ticket: number = 0;
   /** 当前有几路采集在跑（>0 表示麦克风已被占用，旁听即可）。 */
   static producers: number = 0;
 
   static add(tap: PcmSink): void {
     if (MicBus.taps.indexOf(tap) < 0) {
       MicBus.taps.push(tap);
+      MicBus.joined.set(tap, ++MicBus.ticket);
     }
   }
 
@@ -43,17 +46,21 @@ export class MicBus {
     const i: number = MicBus.taps.indexOf(tap);
     if (i >= 0) {
       MicBus.taps.splice(i, 1);
+      MicBus.joined.delete(tap);
     }
   }
 
-  static push(samples: Float32Array, seq: number, atMs?: number): void {
+  static push(samples: Float32Array, seq: number, atMs: number, ticket: number): void {
     if (MicBus.taps.length === 0) {
       return;
     }
     const copy: PcmSink[] = MicBus.taps.slice();
     for (let i = 0; i < copy.length; i++) {
       try {
-        copy[i].onPcm(samples, seq, atMs);
+        const joined = MicBus.joined.get(copy[i]);
+        if (joined !== undefined && joined <= ticket) {
+          copy[i].onPcm(samples, seq, atMs);
+        }
       } catch (e) {
         console.error(`mic tap failed: ${e}`);
       }
@@ -62,6 +69,7 @@ export class MicBus {
 }
 
 interface PcmBlock {
+  ticket: number;
   data: Float32Array;
   seq: number;
   /** readData 回调到达墙钟毫秒。 */
@@ -75,6 +83,7 @@ export class Recorder {
   private samples: number = 0;
   private mutedForPlayback: number = 0;
   private sinks: PcmSink[] = [];
+  private firstSeq: Map<PcmSink, number> = new Map();
   // 采集回调必须零阻塞：readData 只把一块 20ms PCM 入队，真正的分发（落盘、VAD、统计）在
   // 后面的任务里做。主线程被 ASR/声纹/落盘卡住 300ms 时，数据留在队列里而不是被音频设备丢弃。
   private pending: PcmBlock[] = [];
@@ -116,7 +125,7 @@ export class Recorder {
   }
 
   private handle(buffer: ArrayBuffer): void {
-    if (!this.running || this.sinks.length === 0) {
+    if (!this.running || (this.sinks.length === 0 && MicBus.taps.length === 0)) {
       return;
     }
     const i16: Int16Array = new Int16Array(buffer);
@@ -144,7 +153,7 @@ export class Recorder {
       }
       return;
     }
-    this.pending.push({ data: f32, seq: this.seq, atMs: atMs });
+    this.pending.push({ data: f32, seq: this.seq, atMs: atMs, ticket: MicBus.ticket });
     this.pendingSamples += f32.length;
     this.scheduleDrain();
   }
@@ -160,13 +169,16 @@ export class Recorder {
     const sinks: PcmSink[] = this.sinks.slice();
     for (let i = 0; i < sinks.length; i++) {
       try {
-        sinks[i].onPcm(block[0].data, block[0].seq, block[0].atMs);
+        const first: number | undefined = this.firstSeq.get(sinks[i]);
+        if (first !== undefined && block[0].seq >= first) {
+          sinks[i].onPcm(block[0].data, block[0].seq, block[0].atMs);
+        }
       } catch (e) {
         console.error(`pcm sink failed: ${e}`);
       }
     }
     // 旁听者拿到的是同一条时间轴上的同一块 PCM，与正式消费者完全同步。
-    MicBus.push(block[0].data, block[0].seq, block[0].atMs);
+    MicBus.push(block[0].data, block[0].seq, block[0].atMs, block[0].ticket);
     if (this.pending.length > 0) {
       this.scheduleDrain();
     }
@@ -198,11 +210,11 @@ export class Recorder {
     if (!this.capturer) {
       throw new Error('recorder not initialized');
     }
-    this.sinks = [];
+    this.removeSink();
+    this.seq = 0;
     if (sink) {
       this.addSink(sink);
     }
-    this.seq = 0;
     this.samples = 0;
     this.pending = [];
     this.pendingSamples = 0;
@@ -222,14 +234,38 @@ export class Recorder {
   addSink(sink: PcmSink): void {
     if (this.sinks.indexOf(sink) < 0) {
       this.sinks.push(sink);
+      this.firstSeq.set(sink, this.seq + 1);
+    }
+  }
+
+  /** 停录前只把当前会话已经采集的尾块交还给它，不提前消费其他任务的队列。 */
+  finishSink(sink?: PcmSink): void {
+    if (!sink) {
+      return;
+    }
+    const first: number | undefined = this.firstSeq.get(sink);
+    this.removeSink(sink);
+    if (first === undefined) {
+      return;
+    }
+    for (const block of this.pending) {
+      if (block.seq >= first) {
+        try {
+          sink.onPcm(block.data, block.seq, block.atMs);
+        } catch (e) {
+          log('pcm_finish_error', block.seq);
+        }
+      }
     }
   }
 
   removeSink(sink?: PcmSink): void {
     if (!sink) {
       this.sinks = [];
+      this.firstSeq.clear();
       return;
     }
+    this.firstSeq.delete(sink);
     const index: number = this.sinks.indexOf(sink);
     if (index >= 0) {
       this.sinks.splice(index, 1);
@@ -268,7 +304,7 @@ export class Recorder {
         console.error(`capturer stop failed: ${err.code} ${err.message}`);
       }
     }
-    this.sinks = [];
+    this.removeSink();
   }
 
   async release(): Promise<void> {

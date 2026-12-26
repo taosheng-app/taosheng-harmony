@@ -21,12 +21,15 @@ import { InitMsg, AudioMsg, ReadyMsg, SegmentMsg, StoppedMsg, SegmentAudioMsg, E
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { tierModelConfig, tierModelPath } from '../core/ModelTier';
+import { AudioClock } from '../capture/AudioClock';
 import { SegmentSpoolWriter, SpoolFileInfo } from '../core/SegmentSpool';
 
 const workerPort: ThreadWorkerGlobalScope = worker.workerPort;
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
 const SAMPLE_RATE: number = 16000;
+const clock: AudioClock = new AudioClock(SAMPLE_RATE);
+let sessionOffset: number = 0;
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
@@ -214,7 +217,10 @@ function decodeSegment(segment: SpeechSegment): void {
   log('seg_pre_ms', (pre.length / SAMPLE_RATE * 1000).toFixed(0));
   log('seg_start_s', (segment.start / SAMPLE_RATE).toFixed(1));
   log('hist_s', (historyWrite / SAMPLE_RATE).toFixed(1));
-  const startSec: number = fromAbs / SAMPLE_RATE;
+  // 长句的前导可能已经离开环形历史。真实切片从实际取回的前导起算。
+  const firstSample: number = Math.max(0, segment.start - pre.length);
+  const capturedAtMs: number = clock.epoch(firstSample);
+  const startSec: number = (sessionOffset + firstSample) / SAMPLE_RATE;
   const endSec: number = startSec + samples.length / SAMPLE_RATE;
   if (endSec - startSec < 0.2) {
     spool.discard();
@@ -237,6 +243,7 @@ function decodeSegment(segment: SpeechSegment): void {
       index: segIndex,
       startSec: startSec,
       endSec: endSec,
+      capturedAtMs: capturedAtMs,
       samples: samples,
       spool: spoolId,
     };
@@ -270,6 +277,7 @@ function decodeSegment(segment: SpeechSegment): void {
     text: text,
     startSec: startSec,
     endSec: endSec,
+    capturedAtMs: capturedAtMs,
     decodeMs: ms,
     rtf: rtf,
     lang: result.lang,
@@ -310,7 +318,8 @@ function updateSpool(rawFrame: Float32Array, frameStartAbs: number, det: boolean
     const from: number = Math.max(0, frameStartAbs - PREROLL_SAMPLES);
     const pre: Float32Array = historySlice(from, frameStartAbs);
     const offsetSamples: number = Math.max(0, chunkEndAbs - from);
-    const startMs: number = Math.max(0, chunkAt - Math.round(offsetSamples * 1000 / SAMPLE_RATE));
+    const startMs: number = clock.epoch(from) ||
+      Math.max(0, chunkAt - Math.round(offsetSamples * 1000 / SAMPLE_RATE));
     spool.begin(startMs, pre);
   }
   if (spool.isActive()) {
@@ -318,15 +327,34 @@ function updateSpool(rawFrame: Float32Array, frameStartAbs: number, det: boolean
   }
 }
 
+function finishBeforeGap(detector: Vad): void {
+  // 来电、音频源中断或时钟跳变。先收完上一次的声音，不与后续音频拼接。
+  detector.flush();
+  drainVad();
+  if (spool.isActive()) {
+    if (spool.isConfirmed()) {
+      spool.finish();
+    } else {
+      spool.discard();
+    }
+  }
+  sessionOffset += historyWrite;
+  resetVoiceWindow();
+}
+
 function feed(samples: Float32Array, atMs: number = 0): void {
   if (!vad) {
     return;
+  }
+  if (clock.discontinuity(samples.length, atMs)) {
+    finishBeforeGap(vad);
   }
   // 只把本次新到的样本写进历史；pending 是上次剩下的，早已入过历史，重复写会让
   // historyWrite 越跑越快、与 VAD 的绝对起点错位，前导就永远取不到。
   appendHistory(samples);
   const chunkEndAbs: number = historyWrite;
-  const chunkAt: number = atMs > 0 ? atMs : Date.now();
+  const chunkAt: number = atMs > 0 && Number.isFinite(atMs) ? atMs : Date.now();
+  clock.observe(chunkEndAbs, samples.length, chunkAt);
   let buf: Float32Array;
   let bufStartAbs: number = 0;
   if (pending.length > 0) {
@@ -401,6 +429,21 @@ function feed(samples: Float32Array, atMs: number = 0): void {
   }
 }
 
+function resetVoiceWindow(): void {
+  vad?.reset();
+  clock.reset();
+  pending = new Float32Array(0);
+  historyWrite = 0;
+  history.fill(0);
+  if (lastDet) {
+    workerPort.postMessage({ msgType: 'vadstate', active: false });
+  }
+  lastDet = false;
+  agcLevel = 0;
+  vadGain = 1;
+  agcLogFrames = 0;
+}
+
 function onInit(msg: InitMsg): void {
   let errText: string = '';
   let loadMs: number = 0;
@@ -410,6 +453,8 @@ function onInit(msg: InitMsg): void {
     const t0: number = Date.now();
     historyWrite = 0;
     history = new Float32Array(HISTORY_CAP);
+    clock.reset();
+    sessionOffset = 0;
     lastDet = false;
     agcLevel = 0;
     vadGain = 1;
@@ -482,19 +527,17 @@ workerPort.onmessage = (e: MessageEvents) => {
           spool.discard();
         }
       }
-      pending = new Float32Array(0);
-      historyWrite = 0;
-      history = new Float32Array(HISTORY_CAP);
-      if (lastDet) {
-        workerPort.postMessage({ msgType: 'vadstate', active: false });
-      }
-      lastDet = false;
+      resetVoiceWindow();
+      sessionOffset = 0;
       const out: StoppedMsg = {
         msgType: 'stopped',
         segments: segIndex,
         audioSec: audioSec,
         decodeMs: decodeMsTotal,
       };
+      segIndex = 0;
+      audioSec = 0;
+      decodeMsTotal = 0;
       workerPort.postMessage(out);
     } else if (type === 'shutdown') {
       if (spool.isActive()) {

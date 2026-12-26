@@ -163,7 +163,7 @@ export class StorageCleanup {
   private static sessions(ctx: common.Context, guard: AudioProtection, out: CleanupPlan, now: number): void {
     const root = ctx.filesDir + '/sessions';
     for (const name of names(root)) {
-      if (!/^\d{8}-\d{6}$/.test(name)) {
+      if (!/^\d{8}-\d{6}(-\d+)?$/.test(name)) {
         continue;
       }
       const dir = root + '/' + name;

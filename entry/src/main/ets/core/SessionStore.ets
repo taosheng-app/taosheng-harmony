@@ -59,7 +59,7 @@ export class SessionStore {
   private startedAt: number = 0;
   private tier: number = 0;
   private threads: number = 1;
-  private closed: boolean = false;
+  private closed: boolean = true;
 
   open(context: Context, tier: number, threads: number): void {
     this.startedAt = Date.now();
@@ -69,15 +69,23 @@ export class SessionStore {
     if (!fileIo.accessSync(root)) {
       fileIo.mkdirSync(root);
     }
-    this.dir = `${root}/${stamp(this.startedAt)}`;
-    if (!fileIo.accessSync(this.dir)) {
-      fileIo.mkdirSync(this.dir);
+    const stem: string = `${root}/${stamp(this.startedAt)}`;
+    this.dir = stem;
+    let suffix: number = 0;
+    while (fileIo.accessSync(this.dir)) {
+      suffix++;
+      this.dir = `${stem}-${suffix}`;
     }
+    fileIo.mkdirSync(this.dir);
     this.wavPath = `${this.dir}/audio.wav`;
     if (SessionStore.fullAudio) {
       this.file = fileIo.openSync(this.wavPath, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
       // 顺序写：先占位 44 字节头，filePointer 停在 44
-      fileIo.writeSync(this.file.fd, wavHeader(0));
+      if (fileIo.writeSync(this.file.fd, wavHeader(0)) !== 44) {
+        fileIo.closeSync(this.file);
+        this.file = undefined;
+        throw new Error('session_header_incomplete');
+      }
     }
     this.sampleCount = 0;
     this.closed = false;
@@ -95,8 +103,16 @@ export class SessionStore {
       i16[i] = Math.round(s * 32767);
     }
     // 顺序追加：不带 offset，filePointer 自增
-    fileIo.writeSync(this.file.fd, i16.buffer);
-    this.sampleCount += samples.length;
+    // 整场录音是可选副本，失败不得中断原声分段、转写或环境检测。
+    try {
+      if (fileIo.writeSync(this.file.fd, i16.buffer) !== i16.byteLength) {
+        throw new Error('session_write_short');
+      }
+      this.sampleCount += samples.length;
+    } catch (e) {
+      log('session_write_incomplete', this.sampleCount);
+      this.close();
+    }
   }
 
   appendSegment(index: number, startSec: number, endSec: number, text: string, decodeMs: number, rtf: number): void {
@@ -125,10 +141,22 @@ export class SessionStore {
     }
     const dataBytes: number = this.sampleCount * 2;
     if (this.file) {
-      fileIo.lseek(this.file.fd, 0, fileIo.WhenceType.SEEK_SET);
-      fileIo.writeSync(this.file.fd, wavHeader(dataBytes));
-      fileIo.closeSync(this.file);
-      this.file = undefined;
+      try {
+        fileIo.lseek(this.file.fd, 0, fileIo.WhenceType.SEEK_SET);
+        if (fileIo.writeSync(this.file.fd, wavHeader(dataBytes)) !== 44) {
+          throw new Error('session_header_short');
+        }
+        fileIo.fsyncSync(this.file.fd);
+      } catch (e) {
+        log('session_finalize_error', 1);
+      } finally {
+        try {
+          fileIo.closeSync(this.file);
+        } catch (e) {
+          log('session_close_error', 1);
+        }
+        this.file = undefined;
+      }
     }
     this.closed = true;
     const meta: string = JSON.stringify({
