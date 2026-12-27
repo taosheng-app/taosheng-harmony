@@ -81,5 +81,7 @@
 - `handle()` 在 `systemMuted` 时仍推进 `samples`/`seq` 与时间轴，但把 PCM 强制清零并累计 `muteSamples`，确保静音帧不会触发 VAD、转写或声纹；`samples` 持续增长也让录音时间轴不出现空洞。
 - 常驻采集 `keeperRecorder` 和独立录音的 `Recorder` 都挂 `onMicGap`：通过 `auto.log` 记录 `mic_gap_begin` / `mic_gap_end`（含 reason、atMs/gapMs、是否共享、是否当前录音），hilog 对应 `mic_muted` / `mic_unmuted` / `mic_gap_*`。
 - 心跳新增 `muted`、`muteMode`、`muteGaps`、`muteMs`、`muteSamples` 字段和 `hb_muted` 日志；看门狗在 `systemMuted` 时跳过麦克风停顿计数与重建，恢复瞬间重置 `lastPcmAt`，避免把预期静音误报为卡死。
+- 真机实测（2026-12-27，HarmonyOS API 26）：微信语音通话占用时 `session_mute` 收到 `MUTE(6)`，持续静音约 480.8 秒，期间 `samples` 每分钟约 96 万增长、`muted=true`、PCM 全零（`pcm_dbfs=-180.0`）、`watchdog=0`；挂断后同一进程/会话收到 `UNMUTE(7)`，记录 gap 480777ms，下一拍心跳 `muted=false`、`samples` 继续增长（`muteSamples` 冻结在静音段末值）、`watchdog=0`，`pcm_dbfs` 恢复约 -48~-51 dBFS、`pcm_peak` 0.015~0.045，无需重启 App 或重开录音。
 - 限制：不同 HarmonyOS 版本/机型的三方通话与系统策略可能有差异，修改相关逻辑后需真机回归：通话中 `samples` 持续增长、`muted=true`、`watchdog` 不增、`auto.log` 有 gap 记录；通话结束后 `muted=false` 且 PCM 电平恢复。不要把真实通话音频、日志原文或设备信息提交到仓库。
+- 代价：静音期间按 16kHz/mono/S16LE 写入等长零帧以保持时间轴，约 115MB/小时；超长通话需关注存储占用，后续可考虑用 gap 元数据替代落盘零帧。
 - 相关自测：`tests/test_call_mute_recovery.py`。
