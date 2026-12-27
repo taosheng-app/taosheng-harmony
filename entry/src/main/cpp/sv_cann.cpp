@@ -2365,7 +2365,7 @@ napi_value NpuReleaseNapi(napi_env env, napi_callback_info info)
 
 }  // namespace
 
-extern "C" void RegisterTaoCann(napi_env env, napi_value exports)
+extern "C" __attribute__((visibility("default"))) void RegisterTaoCann(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         {"cannProbe", nullptr, ProbeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

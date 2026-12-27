@@ -18,6 +18,8 @@ RUNTIME_FILES = (
     "ets/modules.abc",
     "ets/widgets.abc",
     "libs/arm64-v8a/libtaoaac.so",
+    "libs/arm64-v8a/libtaocann.so",
+    "libs/arm64-v8a/libtaomslite.so",
     "libs/arm64-v8a/libtaobackup.so",
     "libs/arm64-v8a/libsherpa_onnx.so",
     "libs/arm64-v8a/libsherpa-onnx-c-api.so",
@@ -35,6 +37,14 @@ def check_hap(path: Path) -> None:
         for name in RUNTIME_FILES:
             if hap.getinfo(name).file_size == 0:
                 raise ValueError(f"{name} 为空")
+        audio = hap.read("libs/arm64-v8a/libtaoaac.so")
+        for optional in (b"libhiai_foundation.so", b"libneural_network_core.so", b"libmindspore_lite_ndk.so"):
+            if optional + b"\0" in audio:
+                raise ValueError(f"通用音频库依赖可选硬件 {optional.decode()}")
+        for engine, symbol in (("taocann", b"RegisterTaoCann"), ("taomslite", b"RegisterTaoMslite")):
+            if symbol + b"\0" not in hap.read(f"libs/arm64-v8a/lib{engine}.so"):
+                raise ValueError(f"可选加速模块缺少注册入口 {engine}")
+        print("OK  通用音频与可选加速模块隔离")
         notice = "resources/rawfile/licenses/OPUS_LICENSE.txt"
         if hap.read(notice) != (REPO_ROOT / "entry/src/main" / notice).read_bytes():
             raise ValueError("录音解码器许可文件与源码不一致")

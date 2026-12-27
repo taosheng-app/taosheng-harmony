@@ -716,7 +716,7 @@ napi_value ProbeNapi(napi_env env, napi_callback_info info)
 }  // namespace
 
 // 本文件与 aac_export.cpp 共用 taoaac NAPI 模块：这里仅在导出对象上追加 msliteProbe。
-extern "C" void RegisterTaoMslite(napi_env env, napi_value exports)
+extern "C" __attribute__((visibility("default"))) void RegisterTaoMslite(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
         {"msliteProbe", nullptr, ProbeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

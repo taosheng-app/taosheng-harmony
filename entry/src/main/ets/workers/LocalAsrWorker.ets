@@ -487,6 +487,10 @@ function ensureNpu(ctx: Context): boolean {
   npuTried = true;
   const t0: number = Date.now();
   try {
+    if (npuStatus() === 'ERR\tbackend_unavailable') {
+      log('local_asr_npu_init', 'unsupported_device');
+      return false;
+    }
     if (!ensureNpuModels(ctx)) {
       log('local_asr_npu_init', 'om_missing_in_package');
       return false;

@@ -13,8 +13,16 @@ add_library(taobackup SHARED backup/volume_zip.cpp backup/zip_napi.cpp)
 target_compile_features(taobackup PRIVATE cxx_std_17)
 target_link_libraries(taobackup PRIVATE libace_napi.z.so libz.so)
 
-add_library(taoaac SHARED recorder_opus.cpp import_audio.cpp aac_export.cpp sv_mslite.cpp sv_cann.cpp audio_tagging_fix.cpp speaker_embed_fix.cpp diarize_fix.cpp vad_fix.cpp)
+add_library(taocann SHARED sv_cann.cpp)
+target_compile_features(taocann PRIVATE cxx_std_17)
+target_link_libraries(taocann PRIVATE libace_napi.z.so libhilog_ndk.z.so ${cann_lib} libneural_network_core.so)
+add_library(taomslite SHARED sv_mslite.cpp)
+target_compile_features(taomslite PRIVATE cxx_std_17)
+target_link_libraries(taomslite PRIVATE libace_napi.z.so libhilog_ndk.z.so libmindspore_lite_ndk.so)
 
+add_library(taoaac SHARED recorder_opus.cpp import_audio.cpp aac_export.cpp optional_inference.cpp audio_tagging_fix.cpp speaker_embed_fix.cpp diarize_fix.cpp vad_fix.cpp)
+
+add_dependencies(taoaac taocann taomslite)
 target_compile_features(taoaac PRIVATE cxx_std_17)
 
 add_library(sherpa_c_api SHARED IMPORTED)
@@ -28,9 +36,6 @@ set_target_properties(onnxruntime PROPERTIES
 target_link_libraries(taoaac PUBLIC
     libace_napi.z.so
     libhilog_ndk.z.so
-    libmindspore_lite_ndk.so
-    ${cann_lib}
-    libneural_network_core.so
     libnative_media_codecbase.so
     libnative_media_core.so
     libnative_media_acodec.so
