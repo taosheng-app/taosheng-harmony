@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_in_title", "value": "录音输入"},
+    {"name": "ui_in_auto_tip", "value": "按顺序使用已接入的设备，断开后继续用手机。"},
+    {"name": "ui_in_phone", "value": "手机麦克风"},
+    {"name": "ui_in_only", "value": "只用手机麦克风"},
+    {"name": "ui_in_only_tip", "value": "即使接入外部设备也优先使用手机。"},
+    {"name": "ui_in_using", "value": "正在用 {0}"},
+    {"name": "ui_in_none", "value": "尚未开始收音"},
+    {"name": "ui_in_choose", "value": "优先用 {0}"},
+    {"name": "ui_in_pref", "value": "收音优先顺序"},
+    {"name": "ui_in_man", "value": "管理"},
+    {"name": "ui_in_usb", "value": "USB 麦克风"},
+    {"name": "ui_in_wired", "value": "有线耳麦"},
+    {"name": "ui_in_bt", "value": "蓝牙或星闪麦克风"},
+    {"name": "ui_in_other", "value": "其他外部输入"},
+    {"name": "ui_in_offline", "value": "未连接"},
+    {"name": "ui_in_remove_title", "value": "移除「{0}」？"},
+    {"name": "ui_in_remove_info", "value": "只移除这条录音输入记录，保留系统蓝牙配对和已有录音。下次连接时会重新加入列表。"},
+    {"name": "ui_in_remove_failed", "value": "设备状态已变动，已刷新列表"},
+    {"name": "ui_in_unavailable", "value": "系统暂时无法切换录音输入，请以实际收音设备为准。"},
+    {"name": "ui_in_readonly", "value": "暂时无法读取输入偏好，已保留原设置。"},
+    {"name": "ui_in_bt_note", "value": "首次接入的蓝牙麦克风默认关闭。允许访问蓝牙后，涛声可以识别设备并记住你的选择。"},
+    {"name": "ui_in_auth", "value": "允许访问蓝牙"},
+    {"name": "ui_in_denied", "value": "没有蓝牙权限，请在系统设置中允许涛声访问蓝牙。"},
+    {"name": "ui_in_reason", "value": "用于连接你选择的录音设备、识别蓝牙麦克风和同步录音。"},
+    {"name": "ui_in_active", "value": "使用中"},
+    {"name": "ui_in_fallback", "value": "已按系统实际输入显示。通话等场景可能会临时改变收音来源。"}
+  ]
+}

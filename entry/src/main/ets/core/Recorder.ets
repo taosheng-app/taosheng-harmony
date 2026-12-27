@@ -7,6 +7,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CaptureSwitch } from './playback/CaptureSwitch';
 import { PlaybackStore } from './PlaybackStore';
+import { AudioInputs } from '../platform/AudioInputs';
 
 const SAMPLE_RATE: number = 16000;
 
@@ -224,7 +225,10 @@ export class Recorder {
     this.overrunSamples = 0;
     try {
       const device = this.capturer;
-      const gate = new CaptureSwitch(() => device.start(), () => device.stop());
+      const gate = new CaptureSwitch(() => AudioInputs.capture(device), async (): Promise<void> => {
+        await device.stop();
+        AudioInputs.release(device);
+      });
       this.gate = gate;
       await PlaybackStore.attach(gate);
       if (this.gate !== gate) throw new Error('stopped');
@@ -320,6 +324,7 @@ export class Recorder {
     await this.stop();
     if (this.capturer) {
       try {
+        AudioInputs.release(this.capturer);
         await this.capturer.release();
       } catch (e) {
         const err = e as BusinessError;

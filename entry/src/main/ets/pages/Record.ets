@@ -97,6 +97,7 @@ import { LocationTracker } from '../core/LocationStore';
 import { PlaybackStore } from '../core/PlaybackStore';
 import { applyPlayback, clipPolicy } from '../core/playback/ClipPolicy';
 import { PlaybackReview } from '../core/playback/PlaybackReview';
+import { AudioInputs } from '../platform/AudioInputs';
 import { EnvSound, EnvHourSound, EnvSpan } from '../core/EnvSound';
 import { Situation } from '../core/Situation';
 import { EnvSoundRules } from '../core/EnvSoundRules';
@@ -824,6 +825,7 @@ export struct RecordView {
     this.syncPauseUi();
     // 设置读完之后再把播放器接上，否则玩家态还在默认 1 倍（inable 里那次读不到偏好）。
     Player.install(ctx);
+    AudioInputs.start(ctx);
     PlaybackStore.start(ctx);
     // #239 环境声音：读设置与已判定记录；已开启则后台确认模型就绪（随包模型注入沙箱，不联网）。
     EnvSound.warmup(ctx);

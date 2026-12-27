@@ -19,6 +19,7 @@ import { AsrPolicy } from '../common/AsrPolicy';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
+import { InputSection } from '../features/settings/InputSection';
 import { OfficialAudio } from '../core/official/OfficialAudio';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../core/AsrRouter';
 import { AsrQueue, QueueState } from '../core/AsrQueue';
@@ -3924,6 +3925,8 @@ export struct SettingsView {
         onStart: (): void => this.capStart(),
         onCommand: (cmd: string): void => this.sendCaptureCmd(cmd)
       })
+
+      InputSection()
 
       CaptureStoreSection()
 

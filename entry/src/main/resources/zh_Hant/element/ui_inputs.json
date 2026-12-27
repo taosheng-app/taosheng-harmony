@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_in_title", "value": "錄音輸入"},
+    {"name": "ui_in_auto_tip", "value": "按順序使用已接入的設備，斷開後繼續用手機。"},
+    {"name": "ui_in_phone", "value": "手機麥克風"},
+    {"name": "ui_in_only", "value": "只用手機麥克風"},
+    {"name": "ui_in_only_tip", "value": "即使接入外部設備也優先使用手機。"},
+    {"name": "ui_in_using", "value": "正在用 {0}"},
+    {"name": "ui_in_none", "value": "尚未開始收音"},
+    {"name": "ui_in_choose", "value": "優先用 {0}"},
+    {"name": "ui_in_pref", "value": "收音優先順序"},
+    {"name": "ui_in_man", "value": "管理"},
+    {"name": "ui_in_usb", "value": "USB 麥克風"},
+    {"name": "ui_in_wired", "value": "有線耳麥"},
+    {"name": "ui_in_bt", "value": "藍牙或星閃麥克風"},
+    {"name": "ui_in_other", "value": "其他外部輸入"},
+    {"name": "ui_in_offline", "value": "未連接"},
+    {"name": "ui_in_remove_title", "value": "移除「{0}」？"},
+    {"name": "ui_in_remove_info", "value": "只移除這條錄音輸入記錄，保留系統藍牙配對和已有錄音。下次連接時會重新加入列表。"},
+    {"name": "ui_in_remove_failed", "value": "設備狀態已變動，已刷新列表"},
+    {"name": "ui_in_unavailable", "value": "系統暫時無法切換錄音輸入，請以實際收音設備為準。"},
+    {"name": "ui_in_readonly", "value": "暫時無法讀取輸入偏好，已保留原設定。"},
+    {"name": "ui_in_bt_note", "value": "首次接入的藍牙麥克風預設關閉。允許訪問藍牙後，濤聲可以辨識設備並記住你的選擇。"},
+    {"name": "ui_in_auth", "value": "允許訪問藍牙"},
+    {"name": "ui_in_denied", "value": "沒有藍牙權限，請在系統設定中允許濤聲訪問藍牙。"},
+    {"name": "ui_in_reason", "value": "用於連接你選擇的錄音設備、辨識藍牙麥克風和同步錄音。"},
+    {"name": "ui_in_active", "value": "使用中"},
+    {"name": "ui_in_fallback", "value": "已按系統實際輸入顯示。通話等場景可能會臨時改變收音來源。"}
+  ]
+}

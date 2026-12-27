@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_in_title", "value": "Recording input"},
+    {"name": "ui_in_auto_tip", "value": "Use connected devices in order. Continue with the phone if they disconnect."},
+    {"name": "ui_in_phone", "value": "Phone microphone"},
+    {"name": "ui_in_only", "value": "Phone microphone only"},
+    {"name": "ui_in_only_tip", "value": "Prefer the phone even with accessories connected."},
+    {"name": "ui_in_using", "value": "Using {0}"},
+    {"name": "ui_in_none", "value": "No active input"},
+    {"name": "ui_in_choose", "value": "Prefer {0}"},
+    {"name": "ui_in_pref", "value": "Input priority"},
+    {"name": "ui_in_man", "value": "Manage"},
+    {"name": "ui_in_usb", "value": "USB microphone"},
+    {"name": "ui_in_wired", "value": "Wired headset"},
+    {"name": "ui_in_bt", "value": "Bluetooth or NearLink microphone"},
+    {"name": "ui_in_other", "value": "Other external input"},
+    {"name": "ui_in_offline", "value": "Disconnected"},
+    {"name": "ui_in_remove_title", "value": "Remove “{0}”?"},
+    {"name": "ui_in_remove_info", "value": "Remove this input preference and keep the system pairing and recordings. It will reappear on the next connection."},
+    {"name": "ui_in_remove_failed", "value": "The device status has changed. The list has been refreshed."},
+    {"name": "ui_in_unavailable", "value": "The system can’t switch inputs right now. Check the active microphone."},
+    {"name": "ui_in_readonly", "value": "Input preferences couldn’t be read. Your previous settings are preserved."},
+    {"name": "ui_in_bt_note", "value": "New Bluetooth microphones are off by default. Allow Bluetooth to identify devices and remember your choices."},
+    {"name": "ui_in_auth", "value": "Allow Bluetooth"},
+    {"name": "ui_in_denied", "value": "Allow Bluetooth for Resound in system settings."},
+    {"name": "ui_in_reason", "value": "Connect to selected recorders, identify Bluetooth microphones and transfer recordings."},
+    {"name": "ui_in_active", "value": "In use"},
+    {"name": "ui_in_fallback", "value": "Shows the active input reported by the system. Calls may temporarily change it."}
+  ]
+}
