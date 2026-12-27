@@ -35,6 +35,14 @@ export struct ChannelEditor {
   private gone: boolean = false;
   private choices: number[] = [7, 30, 90, 365, 0];
   private temporaryUri: string = '';
+  private baseline: string = '';
+
+  /** 表单装载或切换通道时，系统控件也可能触发 onChange。只对真实改动询问。 */
+  private hasEdits(): boolean {
+    if (!this.dirty) return false;
+    return this.cleared.length > 0 || Object.keys(this.edits).some((key: string): boolean => !!this.edits[key]) ||
+      JSON.stringify(this.row) !== this.baseline;
+  }
   @State row: PushChannel = newChannel('Webhook', '');
   @State edits: Record<string, string> = {};
   @State cleared: string[] = [];
@@ -64,6 +72,7 @@ export struct ChannelEditor {
         this.row = newChannel(kind, kindName(kind));
         this.row.enabled = false;
       }
+      this.baseline = JSON.stringify(this.row);
     } catch (_) {
       this.blocked = true;
       this.note(UiLanguage.text($r('app.string.ui_ch_readonly')), true);
@@ -83,7 +92,7 @@ export struct ChannelEditor {
       this.samples = [];
       this.view = '';
       this.top();
-    } else if (this.dirty) {
+    } else if (this.hasEdits()) {
       this.confirm(UiLanguage.text($r('app.string.ui_ch_unsaved')), '', $r('app.string.ui_ok'), () => { this.close(); });
     } else {
       this.close();
@@ -192,6 +201,7 @@ export struct ChannelEditor {
       const old = this.store.list().find(ch => ch.id === this.row.id);
       const uri = old?.values['treeUri'] ?? '';
       this.row = this.store.save(this.row, this.edits, this.cleared);
+      this.baseline = JSON.stringify(this.row);
       this.temporaryUri = '';
       this.edits = {};
       this.cleared = [];
@@ -379,9 +389,10 @@ export struct ChannelEditor {
       this.dirty = false;
       this.row = newChannel(kind, kindName(kind));
       this.row.enabled = false;
+      this.baseline = JSON.stringify(this.row);
       this.release(prior);
     };
-    if (this.dirty) this.confirm(UiLanguage.text($r('app.string.ui_ch_unsaved')), UiLanguage.text($r('app.string.ui_ps_cover')), $r('app.string.ui_ok'), change);
+    if (this.hasEdits()) this.confirm(UiLanguage.text($r('app.string.ui_ch_unsaved')), UiLanguage.text($r('app.string.ui_ps_cover')), $r('app.string.ui_ok'), change);
     else change();
   }
 

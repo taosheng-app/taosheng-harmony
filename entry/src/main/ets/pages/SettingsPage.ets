@@ -3892,7 +3892,7 @@ export struct SettingsView {
         onCommand: (cmd: string): void => this.sendCaptureCmd(cmd)
       })
 
-      CaptureStoreSection()
+      CaptureStoreSection({ toPush: () => this.openSettingsRoute('push') })
       QuietSectionView({ active: this.active })
       InputSection()
 

@@ -66,6 +66,24 @@
     {"name": "ui_store_error", "value": "操作未完成，数据可能正在使用，请重试。"},
     {"name": "ui_store_setting_ok", "value": "原声保留设置已更新"},
     {"name": "ui_store_setting_fail", "value": "未能保存原声保留设置。没有清理任何文件。"},
-    {"name": "ui_store_protection_changed", "value": "保护设置已变化，请重新预览。"}
+    {"name": "ui_store_protection_changed", "value": "保护设置已变化，请重新预览。"},
+    {"name": "ui_rc_short", "value": "10 分钟"},
+    {"name": "ui_rc_mid", "value": "30 分钟"},
+    {"name": "ui_rc_hour", "value": "1 小时"},
+    {"name": "ui_rc_all_what", "value": "全部可清理的文字与记录"},
+    {"name": "ui_rc_archive", "value": "独立备份、已导出的文件和录音设备上的原件不会随此操作删除。"},
+    {"name": "ui_rc_scope", "value": "按原话开始时间选择。跨时段的共用录音仍会保留，正处理的记录暂不能删除。"},
+    {"name": "ui_rc_protected", "value": "没存成功的，到期也先不删"},
+    {"name": "ui_rc_save_other", "value": "存到网盘或手机文件夹，到期删了也还有"},
+    {"name": "ui_rc_range", "value": "选时间范围"},
+    {"name": "ui_rc_clear_help", "value": "只清除转写完成的原声，保留原话文字。正在使用、未完成另存的录音和整场归档不在此范围。"},
+    {"name": "ui_rc_include", "value": "连重点的也删"},
+    {"name": "ui_rc_through", "value": "按录音的开始时间筛选。先查看数量和占用，再确认。"},
+    {"name": "ui_rc_days", "value": "可填 1～365 天，天数越多，占用的手机空间越大"},
+    {"name": "ui_rc_retain", "value": "点原话可以听原声。超过保留天数会清理已转写的录音段，原话文字一直保留。"},
+    {"name": "ui_rc_long", "value": "已删除的原声无法恢复，改长只对以后的录音有效"},
+    {"name": "ui_rc_warning", "value": "该操作将删除范围内的原话、对应录音和相关整理内容，影响时间线、待办、专题与搜索，无法撤销。"},
+    {"name": "ui_rc_show_more", "value": "更多清理选项"},
+    {"name": "ui_rc_preview", "value": "查看将删除的内容"}
   ]
 }

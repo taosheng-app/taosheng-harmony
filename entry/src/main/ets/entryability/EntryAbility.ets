@@ -1,3 +1,4 @@
+import { RecordingPacker } from '../core/recordings/RecordingPacker';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import hilog from '@ohos.hilog';
@@ -23,7 +24,8 @@ import { Player } from '../core/Player';
 import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
-import { Settings } from '../core/Settings';
+import { AppFlags, Settings } from '../core/Settings';
+import { Retention } from '../core/Retention';
 import { ClawService } from '../core/claw/ClawService';
 import { AgentLink } from '../core/link/AgentLink';
 import { OfficialAccount } from '../core/official/OfficialAccount';
@@ -111,6 +113,7 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     removeStaleSessions(this.context);
+    RecordingPacker.sweep(this.context);
     const now: number = Date.now();
     // #263 恢复后自动重启：appRecovery 必须在进程启动时启用（真机实测在运行中才调 enable 会记 "not recover app"），
     // 配合 module.json5 里 EntryAbility 的 "recoverable": true，restore 暂存完成后 restartApp() 才能把应用拉回来。
@@ -267,6 +270,7 @@ export default class EntryAbility extends UIAbility {
     // 以前只等根页面 onAppear 加载，3 秒后的 Sched.beat 可能还在用默认值。
     try {
       Settings.load(this.context);
+      if (!AppFlags.onboarded && AppFlags.onboardStep === 0) Retention.initIfEmpty(this.context);
     } catch (e) {
       log('settings_load_error', String(e));
     }

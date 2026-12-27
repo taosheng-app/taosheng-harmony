@@ -85,3 +85,47 @@ test('weekly documents are deterministic in-memory UTF-8 archives and never need
   assert.throws(()=>zip.documentZip(['a'],[]))
   assert.throws(()=>zip.documentZip(new Array(65).fill('x'),new Array(65).fill('')))
 })
+
+test('recording pack streams original WAV files and literal UTF-8 transcripts, without staging copies', async t => {
+  const root = work(t), output = path.join(work(t), 'pack.zip')
+  const sources = ['segments/day/1.wav', 'sleep/one/clip.wav']
+  for (const name of sources) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+    fs.writeFileSync(path.join(root, name), randomBytes(300000))
+  }
+  const names = ['2026-10-30/项目周会.wav', '睡眠声音/2026-10-30/鼾声.wav', '2026-10-30/项目周会.txt', '原话.txt']
+  const texts = ['说话人1：合成样本\n'.repeat(600), '总表']
+  const size = await zip.writeRecordingZip(root, names, [...sources, ...texts], output)
+  assert.equal(size, fs.statSync(output).size)
+  const read = work(t)
+  await zip.readZip(output, read, size)
+  for (const [i, src] of sources.entries()) assert.deepEqual(fs.readFileSync(path.join(read, names[i])), fs.readFileSync(path.join(root, src)))
+  for (const [i, text] of texts.entries()) assert.equal(fs.readFileSync(path.join(read, names[i + 2]), 'utf8'), text)
+  await assert.rejects(zip.writeRecordingZip(root, names, [...sources, ...texts], output))
+  assert.equal(fs.statSync(output).size, size)
+})
+
+test('recording pack rejects missing audio, collisions, path traversal and cancellation without a partial archive', async t => {
+  const root = work(t), output = path.join(work(t), 'pack.zip')
+  fs.mkdirSync(path.join(root, 'segments'))
+  fs.writeFileSync(path.join(root, 'segments', 'new.wav'), randomBytes(100))
+  fs.symlinkSync('new.wav', path.join(root, 'segments', 'alias.wav'))
+  for (const [names, src] of [
+    [['x.wav'], ['segments/alias.wav']], [['x.wav'], ['segments/missing.wav']],
+    [['../x.wav'], ['segments/new.wav']], [['x.wav'], ['segments/../segments/new.wav']],
+    [['x.wav'], ['vault/auth.wav']], [['x.wav', 'x.wav'], ['segments/new.wav', 'segments/new.wav']]
+  ]) {
+    await assert.rejects(zip.writeRecordingZip(root, names, src, output))
+    assert.equal(fs.existsSync(output), false)
+  }
+  fs.writeFileSync(output + '.cancel', '')
+  await assert.rejects(zip.writeRecordingZip(root, ['x.wav'], ['segments/new.wav'], output))
+  assert.equal(fs.existsSync(output), false)
+})
+
+test('recording pack supports ZIP64 central directory when the entry count exceeds 65535', async t => {
+  const root = work(t), output = path.join(work(t), 'count.zip')
+  const names = Array.from({ length: 65536 }, (_, i) => '2026-10-30/' + i + '.txt')
+  await zip.writeRecordingZip(root, names, names.map(() => 'ok'), output)
+  execFileSync('python3', ['-c', 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==65536 and z.read(z.namelist()[-1])==b"ok"', output])
+})

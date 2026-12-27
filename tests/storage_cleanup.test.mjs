@@ -55,13 +55,13 @@ function sandbox() {
   }
   const { Stars } = arkts('core/Stars', ['Stars'], {})
   const { FileUse } = arkts('core/FileUse', ['FileUse'], { AppStorage: { get: () => state.reviewing } })
-  const env = { AtomicFile, fileIo, FileUse, SegmentStore, Stars }
+  const env = { AtomicFile, fileIo, FileUse, SegmentStore, Stars, ...arkts('core/recordings/RecordingFile',['recordingFile']) }
   const audio = arkts('core/AudioProtection', ['AudioProtection', 'calendarDay', 'beforeCutoff'], env)
   const { StorageCleanup } = arkts('core/StorageCleanup', ['StorageCleanup'], { ...env, ...audio, AudioHold: class {pending(){return new Set()}} })
   const { Retention } = arkts('core/Retention', ['Retention'], { ...env, StorageCleanup })
   const preview = (kind = 'audio', days = 0, protect = true) => StorageCleanup.plan(ctx, kind, days, protect, now)
   const apply = plan => StorageCleanup.apply(ctx, plan, now)
-  return { state, put, nodes, preview, apply, add, FileUse, Retention, env: { ...env, ...audio } }
+  return { state, put, nodes, preview, apply, add, FileUse, Retention, StorageCleanup, env: { ...env, ...audio } }
 }
 
 test('保留当天、未转写、失败、重点、未识别的文件，仅计算成功移除的字节', () => {
@@ -237,4 +237,51 @@ test('历史文件从导入日起保留，刚导入的旧录音不会被当天�
   assert.equal(apply(plan).removed,1)
   assert.equal(nodes.has(names[0]),false)
   assert.equal(nodes.has(names[1]),true)
+})
+
+test('首次安装采用三天并保留重点，升级、现有录音和损坏的设置不可静默改变', () => {
+  const fresh = sandbox()
+  fresh.Retention.initIfEmpty(ctx)
+  assert.equal(fresh.Retention.load(ctx).days, 3)
+  assert.equal(fresh.Retention.load(ctx).keepStarred, true)
+  fresh.Retention.configure(ctx, 0, false)
+  fresh.Retention.initIfEmpty(ctx)
+  assert.equal(fresh.Retention.load(ctx).days, 0)
+  assert.equal(fresh.Retention.load(ctx).keepStarred, false)
+  const old = sandbox()
+  old.add(1)
+  old.Retention.initIfEmpty(ctx)
+  assert.equal(old.Retention.load(ctx).days, 0)
+  assert.equal(old.nodes.has('/app/retention.json'), false)
+  old.put('/app/retention.json', '{')
+  old.Retention.initIfEmpty(ctx)
+  assert.equal(old.nodes.get('/app/retention.json').data, '{')
+})
+test('手动清除原声按开始时间含首尾，保护无原文和复查期间变化的文件', () => {
+  const { StorageCleanup, add, state, nodes, put, apply } = sandbox()
+  const before = add(1), low = add(2), mid = add(3), high = add(4), after = add(5)
+  const untranscribed = add(9, old - 30000, false)
+  const plan = window => StorageCleanup.plan(ctx, 'clips', 0, true, now, window)
+  const first = old + 10000, last = old + 20000
+  assert.equal(plan().blocked, true)
+  assert.equal(plan({ from:first, until:first - 1 }).blocked, true)
+  const review = plan({ from:first, until:last })
+  assert.equal(review.segs, 3)
+  put(mid.path, '', 32444)
+  assert.equal(apply(review).removed, 2)
+  assert.deepEqual(state.removed.sort(), [low.path, high.path].sort())
+  for (const other of [before, mid, after, untranscribed]) assert.ok(nodes.has(other.path))
+  assert.ok(nodes.has('/app/transcripts/' + day + '.jsonl'))
+})
+test('录音设备和外放前缀仍走相同的转写检查，无法辨认的文件保留', () => {
+  const { add, put, nodes, preview } = sandbox()
+  const named = ['live-d3200-', 'live-sonicloud-', 'text-900-live-d3200-', 'random-']
+  for (let i=0; i<named.length; i++) {
+    const src = add(i + 1)
+    nodes.delete(src.path)
+    put(src.path.replace('/10-10-', '/' + named[i] + '10-10-'), '', 32044)
+  }
+  const plan = preview('segments')
+  assert.equal(plan.segs, 3)
+  assert.ok(plan.files.every(f => !f.path.includes('random-')))
 })

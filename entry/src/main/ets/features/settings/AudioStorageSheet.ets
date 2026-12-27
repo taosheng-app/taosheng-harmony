@@ -1,9 +1,12 @@
+import { ChannelStore } from '../../core/push/ChannelStore';
+import { RecordingTimeBound } from './RecordingTimeBound';
+import { packDay, dayTime } from '../../core/recordings/RecordingSelection';
 import { common } from '@kit.AbilityKit';
 import { LengthMetrics } from '@kit.ArkUI';
 import { AppColors } from '../../common/AppUi';
 import { AppMotion } from '../../common/AppMotion';
 import { Retention, RETAIN_OPTIONS, RETAIN_MAX } from '../../core/Retention';
-import { CleanupPlan, StorageCleanup } from '../../core/StorageCleanup';
+import { CleanupPlan, ClipWindow, StorageCleanup } from '../../core/StorageCleanup';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { cleanupPrompt, cleanupText, reviewCleanup } from './CleanupDialog';
 
@@ -17,6 +20,14 @@ export function retainLabel(days: number): string {
 @Component
 export struct AudioStorageSheet {
   changed: () => void = () => {};
+  toPush?: () => void;
+  @State panel: boolean = false;
+  @State ranged: boolean = false;
+  @State more: boolean = false;
+  @State start: number = 0;
+  @State end: number = 0;
+  @State includeStarred: boolean = false;
+  @State channels: string = '';
   @State days: number = 0;
   private keep: boolean = true;
   @State visualKeep: boolean = true;
@@ -28,6 +39,11 @@ export struct AudioStorageSheet {
 
   aboutToAppear(): void {
     this.reload();
+    try {
+      const channels = new ChannelStore(this.ctx()).list().filter(row => row.enabled && row.plan.audio !== 'off');
+      if (channels.length === 1) this.channels = channels[0].name;
+      else if (channels.length > 1) this.channels = UiLanguage.text($r('app.string.ui_sm_push'), [String(channels.length)]);
+    } catch (_) {}
   }
 
   private ctx(): common.UIAbilityContext {
@@ -39,8 +55,8 @@ export struct AudioStorageSheet {
     this.days = p.days;
     this.keep = p.keepStarred;
     this.visualKeep = this.keep;
-    this.custom = !RETAIN_OPTIONS.includes(this.days);
-    this.input = this.custom ? this.days.toString() : '';
+    this.custom = false;
+    this.input = this.days > 0 ? this.days.toString() : '';
   }
 
   private update(days: number, keep: boolean): void {
@@ -102,14 +118,11 @@ export struct AudioStorageSheet {
     this.reload();
   }
 
-  private clear(auto: boolean): void {
+  private clearOlder(): void {
     const ctx = this.ctx();
-    const plan = auto ? Retention.plan(ctx, this.days, this.keep) :
-      StorageCleanup.plan(ctx, 'audio', this.manual, this.keep);
-    reviewCleanup(ctx, plan, auto ? $r('app.string.ui_store_retention_hint') :
-      $r('app.string.ui_store_manual_hint'), (message: string) => {
-      this.manualMessage = auto ? '' : message;
-      this.message = auto ? message : '';
+    const plan = StorageCleanup.plan(ctx, 'audio', this.manual, this.keep);
+    reviewCleanup(ctx, plan, $r('app.string.ui_store_manual_hint'), (message: string) => {
+      this.manualMessage = message;
       this.changed();
     });
   }
@@ -128,49 +141,44 @@ export struct AudioStorageSheet {
       .clickEffect(AppMotion.press()).onClick(choose)
   }
 
-  build() {
-    Scroll() {
-      Column({ space: 12 }) {
-        Text($r('app.string.ui_store_clip')).fontSize(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
-        Text($r('app.string.ui_store_days')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-        this.note($r('app.string.ui_store_retention_hint'))
-        Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
-          ForEach(RETAIN_OPTIONS, (d: number) => {
-            this.chip(retainLabel(d), this.days === d && !this.custom, () => this.update(d, this.keep))
-          }, (d: number) => d.toString())
-          this.chip($r('app.string.ui_store_custom'), this.custom, () => { this.custom = true; })
-        }.width('100%')
-        if (this.custom) {
-          Row({ space: 12 }) {
-            TextInput({ text: this.input, placeholder: $r('app.string.ui_store_input') })
-              .type(InputType.Number).maxLength(3).layoutWeight(1).fontSize(15).backgroundColor(AppColors.fill)
-              .onChange((v: string) => { this.input = v; })
-            Button($r('app.string.ui_save')).fontSize(15).height(40)
-              .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
-              .enabled(Number(this.input) >= 1 && Number(this.input) <= RETAIN_MAX)
-              .onClick(() => this.update(Number(this.input), this.keep))
-          }.width('100%')
-        }
-        Row({ space: 10 }) {
-          Column({ space: 4 }) {
-            Text($r('app.string.ui_store_keep_stars')).fontSize(15).fontColor(AppColors.text)
-            this.note($r('app.string.ui_store_star_hint'))
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Toggle({ type: ToggleType.Switch, isOn: this.visualKeep }).selectedColor(AppColors.primary)
-            .onChange((on: boolean) => {
-              if (this.keep !== on) {
-                this.visualKeep = on;
-                this.update(this.days, on);
-              }
-            })
-        }.width('100%')
-        if (this.days > 0) {
-          Text($r('app.string.ui_store_now')).fontSize(15).fontColor(AppColors.primary)
-            .padding({ top: 8, bottom: 8 }).onClick(() => this.clear(true))
-        }
-        if (this.message) {
-          this.note(this.message)
-        }
+  private clearSelected(): void {
+    const ctx = this.ctx();
+    const now = Date.now();
+    const range: ClipWindow = { from: this.ranged ? this.start : 1, until: this.ranged ? Math.min(now, this.end) : now };
+    if (range.from > range.until) { this.manualMessage = UiLanguage.text($r('app.string.ui_rp_reverse')); return; }
+    const plan = StorageCleanup.plan(ctx, 'clips', 0, !this.includeStarred, now, range);
+    reviewCleanup(ctx, plan, $r('app.string.ui_rc_clear_help'), (message: string) => {
+      this.manualMessage = message;
+      this.changed();
+    });
+  }
+
+  @Builder
+  cleanup() {
+    Column({ space: 14 }) {
+      Text($r('app.string.ui_st_no_record')).fontSize(21).fontWeight(600).fontColor(AppColors.text)
+      this.note($r('app.string.ui_rc_clear_help'))
+      Row({ space: 9 }) {
+        this.chip($r('app.string.ui_all'), !this.ranged, () => { this.ranged = false; this.manualMessage = ''; })
+        this.chip($r('app.string.ui_rc_range'), this.ranged, () => { this.ranged = true; this.manualMessage = ''; })
+      }.width('100%')
+      if (this.ranged) {
+        RecordingTimeBound({ first: true, at: this.start, change: (v: number) => { this.start = v; this.manualMessage = ''; } })
+        RecordingTimeBound({ first: false, at: this.end, change: (v: number) => { this.end = v; this.manualMessage = ''; } })
+        this.note(this.start <= this.end ? $r('app.string.ui_rc_through') : $r('app.string.ui_rp_reverse'))
+      }
+      Row({ space: 12 }) {
+        Text($r('app.string.ui_rc_include')).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.includeStarred }).selectedColor(AppColors.primary)
+          .onChange((v: boolean) => { this.includeStarred = v; this.manualMessage = ''; })
+      }.width('100%')
+      Button($r('app.string.ui_rc_preview')).fontSize(15).fontColor(AppColors.danger).backgroundColor(AppColors.dangerSoft)
+        .height(44).width('100%').enabled(!this.ranged || this.start <= this.end).onClick(() => this.clearSelected())
+      Button($r('app.string.ui_cancel')).fontSize(15).fontColor(AppColors.text).backgroundColor(AppColors.cardSoft)
+        .height(44).width('100%').onClick(() => { this.panel = false; this.more = false; this.manualMessage = ''; })
+      Text($r('app.string.ui_rc_show_more')).fontColor(AppColors.primary).fontSize(14).padding(6)
+        .onClick(() => { this.more = !this.more; this.manualMessage = ''; })
+      if (this.more) {
         Divider().color(AppColors.line).strokeWidth(0.5).margin({ top: 4, bottom: 4 })
         Text($r('app.string.ui_store_manual')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
         this.note($r('app.string.ui_store_manual_hint'))
@@ -184,11 +192,89 @@ export struct AudioStorageSheet {
           }, (n: number) => n.toString())
         }.width('100%')
         Button($r('app.string.ui_store_check')).width('100%').height(46).fontSize(15)
-          .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).onClick(() => this.clear(false))
-        if (this.manualMessage) {
-          this.note(this.manualMessage)
-        }
-      }.padding({ left: 20, right: 20, top: 8, bottom: 38 }).width('100%').alignItems(HorizontalAlign.Start)
-    }.height('100%').width('100%').scrollBar(BarState.Off)
+          .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).onClick(() => this.clearOlder())
+      }
+      if (this.manualMessage) {
+        this.note(this.manualMessage)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 20, right: 20, top: 8, bottom: 38 })
+  }
+
+  @Builder
+  retention() {
+    Column({ space: 12 }) {
+      Text($r('app.string.ui_store_audio')).fontSize(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+      Text($r('app.string.ui_store_days')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
+      this.note($r('app.string.ui_rc_retain'))
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        ForEach(RETAIN_OPTIONS.filter((n: number): boolean => n > 0), (d: number) => {
+          this.chip(retainLabel(d), this.days === d && !this.custom, () => this.update(d, this.keep))
+        }, (d: number) => d.toString())
+        this.chip(!this.custom && (this.days === 0 || !RETAIN_OPTIONS.includes(this.days)) ? retainLabel(this.days) :
+          UiLanguage.text($r('app.string.ui_store_custom')), this.custom || this.days === 0 || !RETAIN_OPTIONS.includes(this.days), () => { this.custom = !this.custom; })
+      }.width('100%')
+      if (this.custom) {
+        Row({ space: 12 }) {
+          TextInput({ text: this.input, placeholder: $r('app.string.ui_store_input') })
+            .type(InputType.Number).maxLength(3).layoutWeight(1).fontSize(15).backgroundColor(AppColors.fill)
+            .onChange((v: string) => { this.input = v; })
+          Button($r('app.string.ui_save')).fontSize(15).height(40)
+            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
+            .enabled(Number(this.input) >= 1 && Number(this.input) <= RETAIN_MAX)
+            .onClick(() => this.update(Number(this.input), this.keep))
+        }.width('100%')
+        this.note($r('app.string.ui_rc_days'))
+        Text($r('app.string.ui_store_forever')).fontSize(14).fontColor(AppColors.primary).padding(4).onClick(() => this.update(0, this.keep))
+      }
+      this.note($r('app.string.ui_rc_long'))
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text($r('app.string.ui_store_keep_stars')).fontSize(15).fontColor(AppColors.text)
+          this.note($r('app.string.ui_store_star_hint'))
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Toggle({ type: ToggleType.Switch, isOn: this.visualKeep }).selectedColor(AppColors.primary)
+          .onChange((on: boolean) => {
+            if (this.keep !== on) {
+              this.visualKeep = on;
+              this.update(this.days, on);
+            }
+          })
+      }.width('100%')
+      if (this.toPush) {
+        Row({ space: 10 }) {
+          Column({ space: 4 }) {
+            Text($r('app.string.ui_st_saving')).fontSize(15).fontColor(AppColors.text)
+            this.note(this.channels ? $r('app.string.ui_rc_protected') : $r('app.string.ui_rc_save_other'))
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+          Text(this.channels || UiLanguage.text($r('app.string.ui_disabled'))).fontSize(13).fontColor(AppColors.sub)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: 120 })
+          Text('›').fontSize(17).fontColor(AppColors.faint)
+        }.width('100%').padding({ top: 5, bottom: 5 }).onClick(() => this.toPush?.())
+      }
+      if (this.message) {
+        this.note(this.message)
+      }
+      Button($r('app.string.ui_st_no_record')).height(44).width('100%').fontSize(15).fontColor(AppColors.danger)
+        .backgroundColor(AppColors.dangerSoft).onClick(() => {
+          this.panel = true;
+          this.manualMessage = '';
+          this.includeStarred = false;
+          this.end = Math.floor(Date.now() / 60000) * 60000;
+          this.start = dayTime(packDay(this.end));
+        })
+      if (this.manualMessage) {
+        this.note(this.manualMessage)
+      }
+    }.padding({ left: 20, right: 20, top: 8, bottom: 38 }).width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Scroll() {
+      if (this.panel) {
+        this.cleanup()
+      } else {
+        this.retention()
+      }
+    }.width('100%').scrollBar(BarState.Off)
   }
 }

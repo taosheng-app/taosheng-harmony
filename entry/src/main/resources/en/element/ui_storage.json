@@ -66,6 +66,24 @@
     {"name": "ui_store_error", "value": "Couldn’t finish. Data may be in use. Try again."},
     {"name": "ui_store_setting_ok", "value": "Audio retention updated"},
     {"name": "ui_store_setting_fail", "value": "Couldn’t save audio retention settings. Nothing was removed."},
-    {"name": "ui_store_protection_changed", "value": "Protection settings changed. Review again."}
+    {"name": "ui_store_protection_changed", "value": "Protection settings changed. Review again."},
+    {"name": "ui_rc_short", "value": "10 min"},
+    {"name": "ui_rc_mid", "value": "30 min"},
+    {"name": "ui_rc_hour", "value": "1 hour"},
+    {"name": "ui_rc_all_what", "value": "All eligible transcripts and records"},
+    {"name": "ui_rc_archive", "value": "Separate backups, exported files and originals on recording devices are unaffected."},
+    {"name": "ui_rc_scope", "value": "Selection uses transcript start times. Shared audio outside the range is kept. Records in use cannot be deleted."},
+    {"name": "ui_rc_protected", "value": "Audio awaiting delivery is kept even after its retention period"},
+    {"name": "ui_rc_save_other", "value": "Keep a separate copy in a cloud or device folder"},
+    {"name": "ui_rc_range", "value": "Select time range"},
+    {"name": "ui_rc_clear_help", "value": "Clear transcribed audio only. Keep text, audio in use, pending copies and complete session archives."},
+    {"name": "ui_rc_include", "value": "Include starred audio"},
+    {"name": "ui_rc_through", "value": "Filter by recording start time. Review the count and size before confirming."},
+    {"name": "ui_rc_days", "value": "Choose 1–365 days. Longer retention uses more storage."},
+    {"name": "ui_rc_retain", "value": "Tap a transcript to play its recording. Expired clips are removed after transcription. Text is kept."},
+    {"name": "ui_rc_long", "value": "Longer retention cannot restore deleted audio."},
+    {"name": "ui_rc_warning", "value": "This permanently removes selected transcripts, corresponding audio and related content. This can affect your timeline, tasks, topics and search."},
+    {"name": "ui_rc_show_more", "value": "More cleanup options"},
+    {"name": "ui_rc_preview", "value": "Review before deleting"}
   ]
 }

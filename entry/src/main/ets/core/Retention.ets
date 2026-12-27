@@ -43,6 +43,16 @@ export class Retention {
     };
   }
 
+  /** Only seed brand new installations. An existing library with no policy previously meant unlimited retention. */
+  static initIfEmpty(ctx: common.Context): void {
+    try {
+      for (const path of ['retention.json', 'retention.json.bak', 'segments', 'sessions', 'transcripts', 'digest', 'backups']) {
+        if (fileIo.accessSync(ctx.filesDir + '/' + path)) return;
+      }
+      Retention.configure(ctx, 3, true);
+    } catch (_) {}
+  }
+
   static load(ctx: common.Context): RetainPolicy {
     try {
       return Retention.read(ctx);

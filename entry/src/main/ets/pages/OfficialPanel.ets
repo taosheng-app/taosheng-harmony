@@ -399,6 +399,17 @@ export struct OfficialPanel {
       BalanceCard({ wallet: this.wallet, trial: this.trial, binding: this.binding, busy: this.busy || this.offline,
         onClaim: () => { this.reload('claim'); }, onBind: () => { this.show('bind'); },
         onLedger: () => { this.ledger(false); } })
+      WeChatCard()
+      if (this.wallet.features.includes('agentLink')) {
+        LinkEntry({ onOpen: () => this.navigation.next('AgentLinkPage', 'account') })
+      }
+      if (this.store.plans.length || this.store.packs.length || this.store.redeem || this.store.miniProgram) {
+        StoreCard({ view: this.store, busy: this.busy || this.offline, current: this.wallet.subscription,
+          onBuy: (id: string) => { this.purchase(id); }, onRedeem: () => { this.show('redeem'); } })
+      }
+      if (this.usage.length) {
+        UsageCard({ days: this.usage, note: this.store.labels.usageNote || '', onOpen: () => { this.ledger(false); } })
+      }
       if (this.paused) {
         SectionCard() {
           Text($r('app.string.ui_oc_reselect')).fontSize(14).lineHeight(21).fontColor(AppColors.text).width('100%')
@@ -414,17 +425,6 @@ export struct OfficialPanel {
           Text($r('app.string.ui_of_pending')).fontSize(14).lineHeight(21).width('100%').fontColor(AppColors.sub)
           this.action($r('app.string.ui_of_bind'), 'bind')
         }
-      }
-      WeChatCard()
-      if (this.wallet.features.includes('agentLink')) {
-        LinkEntry({ onOpen: () => this.navigation.next('AgentLinkPage', 'account') })
-      }
-      if (this.store.plans.length || this.store.packs.length || this.store.redeem || this.store.miniProgram) {
-        StoreCard({ view: this.store, busy: this.busy || this.offline, current: this.wallet.subscription,
-          onBuy: (id: string) => { this.purchase(id); }, onRedeem: () => { this.show('redeem'); } })
-      }
-      if (this.usage.length) {
-        UsageCard({ days: this.usage, note: this.store.labels.usageNote || '', onOpen: () => { this.ledger(false); } })
       }
       if (this.binding.maskedOpenid) {
         SectionCard({ title: $r('app.string.ui_of_bound'), hint: this.binding.maskedOpenid }) {

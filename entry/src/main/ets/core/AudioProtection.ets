@@ -1,3 +1,4 @@
+import { recordingFile } from './recordings/RecordingFile';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from './AtomicFile';
@@ -127,12 +128,10 @@ export class AudioProtection {
 
   /** 0 表示保留，1 表示可清理，2 表示命中重点。 */
   eligible(info: ProtectedDay, path: string, day: string, name: string, size: number): number {
-    const m = /^\d{2}-\d{2}-\d{2}-\d{2,3}_(\d+)_(\d+)\.wav$/.exec(name);
-    if (!m || size <= 44 || this.paths.has(path)) {
-      return 0;
-    }
-    const id: string = day + '_' + m[1] + '_' + m[2];
-    const start: number = Number(m[1]);
+    const clip = recordingFile(day, name);
+    if (!clip || size <= 44 || this.paths.has(path)) return 0;
+    const id: string = clip.id;
+    const start: number = clip.at;
     if (!Number.isSafeInteger(start) || start <= 0 || !info.ids.has(id) || this.failed.has(id)) {
       return 0;
     }

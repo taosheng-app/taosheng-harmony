@@ -66,6 +66,24 @@
     {"name": "ui_store_error", "value": "操作未完成，資料可能正在使用，請重試。"},
     {"name": "ui_store_setting_ok", "value": "原聲保留設定已更新"},
     {"name": "ui_store_setting_fail", "value": "未能儲存原聲保留設定。沒有清理任何檔案。"},
-    {"name": "ui_store_protection_changed", "value": "保護設定已變化，請重新預覽。"}
+    {"name": "ui_store_protection_changed", "value": "保護設定已變化，請重新預覽。"},
+    {"name": "ui_rc_short", "value": "10 分鐘"},
+    {"name": "ui_rc_mid", "value": "30 分鐘"},
+    {"name": "ui_rc_hour", "value": "1 小時"},
+    {"name": "ui_rc_all_what", "value": "全部可清理的文字與記錄"},
+    {"name": "ui_rc_archive", "value": "獨立備份、已匯出的檔案和錄音設備上的原件不會隨此操作刪除。"},
+    {"name": "ui_rc_scope", "value": "按原話開始時間選擇。跨時段的共用錄音仍會保留，正處理的記錄暫不能刪除。"},
+    {"name": "ui_rc_protected", "value": "沒存成功的，到期也先不刪"},
+    {"name": "ui_rc_save_other", "value": "存到雲端硬碟或手機檔案夾，到期刪了也還有"},
+    {"name": "ui_rc_range", "value": "選時間範圍"},
+    {"name": "ui_rc_clear_help", "value": "只清除轉寫完成的原聲，保留原話文字。正在使用、未完成另存的錄音和整場歸檔不在此範圍。"},
+    {"name": "ui_rc_include", "value": "連重點的也刪"},
+    {"name": "ui_rc_through", "value": "按錄音的開始時間篩選。先查看數量和佔用，再確認。"},
+    {"name": "ui_rc_days", "value": "可填 1～365 天，天數越多，佔用的手機空間越大"},
+    {"name": "ui_rc_retain", "value": "點原話可以聽原聲。超過保留天數會清理已轉寫的錄音段，原話文字一直保留。"},
+    {"name": "ui_rc_long", "value": "已刪除的原聲無法恢復，改長只對以後的錄音有效"},
+    {"name": "ui_rc_warning", "value": "該操作將刪除範圍內的原話、對應錄音和相關整理內容，影響時間線、待辦、專題與搜索，無法撤銷。"},
+    {"name": "ui_rc_show_more", "value": "更多清理選項"},
+    {"name": "ui_rc_preview", "value": "查看將刪除的內容"}
   ]
 }

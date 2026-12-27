@@ -26,9 +26,11 @@ export struct ChannelForm {
 
   private update(field: ChannelField, text: string): void {
     if (field.secret) {
+      if ((this.edits[field.key] ?? '') === text) return;
       this.edits[field.key] = text;
       if (text) this.cleared = this.cleared.filter(key => key !== field.key);
     } else {
+      if ((this.row.values[field.key] ?? '') === text) return;
       this.row.values[field.key] = text;
     }
     this.dirty = true;
@@ -87,7 +89,7 @@ export struct ChannelForm {
     SectionCard({ title: $r('app.string.ui_ch_destination'), hint: $r('app.string.ui_ch_secure'), stacked: true }) {
       TextInput({ text: this.row.name, placeholder: $r('app.string.ui_ch_name') }).height(44).width('100%')
         .backgroundColor(AppColors.cardSoft).fontColor(AppColors.text).fontSize(16).maxLength(60)
-        .onChange((value: string) => { this.row.name = value; this.dirty = true; })
+        .onChange((value: string) => { if (this.row.name === value) return; this.row.name = value; this.dirty = true; })
       if (this.row.kind === 'MarkdownFolder') {
         Choices({ values: ['webdav', 's3', 'linked'], current: this.row.values['backend'],
           changed: (v: string) => { this.backend(v); } })
@@ -100,10 +102,10 @@ export struct ChannelForm {
       }, (field: ChannelField) => this.row.revision + ':' + this.row.values['backend'] + ':' + field.key)
       if (formats(this.row.kind).length > 1) {
         Choices({ label: $r('app.string.ui_ch_format'), values: formats(this.row.kind), current: this.row.format,
-          changed: (v: string) => { this.row.format = v; this.dirty = true; } })
+          changed: (v: string) => { if (this.row.format === v) return; this.row.format = v; this.dirty = true; } })
       }
       SwitchRow({ label: $r('app.string.ui_ch_enabled'), on: this.row.enabled,
-        changed: (v: boolean) => { this.row.enabled = v; this.dirty = true; } })
+        changed: (v: boolean) => { if (this.row.enabled === v) return; this.row.enabled = v; this.dirty = true; } })
     }
   }
 }

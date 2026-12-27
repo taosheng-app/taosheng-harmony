@@ -1,3 +1,4 @@
+import { recordingFile } from '../recordings/RecordingFile';
 import { common } from '@kit.AbilityKit';
 import { batteryInfo } from '@kit.BasicServicesKit';
 import { connection } from '@kit.NetworkKit';
@@ -96,14 +97,14 @@ function collectClips(ctx: common.Context, day: string, plan: ChannelPlan): Clip
   const clips: Clip[] = [];
   const seen = new Set<string>();
   for (const name of fileIo.listFileSync(dir)) {
-    const match = name.match(/^\d{2}-\d{2}-\d{2}-\d{2,3}_(\d{10,15})_(\d{1,15})\.wav$/);
-    if (!match) continue;
-    const ms = Number(match[1]);
-    const id = day + '_' + match[1] + '_' + match[2];
+    const source = recordingFile(day, name);
+    if (!source) continue;
+    const ms = source.at;
+    const id = source.id;
     if (removed.has(id) || seen.has(id)) continue;
     const lines: TranscriptRow[] = grouped.get(id) ?? [];
-    const media = MediaGuard.isMedia(ms, ranges) || lines.some(line => MediaGuard.isMedia(line.startMs, ranges));
-    if (!eligibleClip(plan, lines, media, match[2].length >= 13)) continue;
+    const media = source.playback || MediaGuard.isMedia(ms, ranges) || lines.some(line => MediaGuard.isMedia(line.startMs, ranges));
+    if (!eligibleClip(plan, lines, media, source.imported)) continue;
     const path = dir + '/' + name;
     const mark = stamp(path);
     const size = fileIo.statSync(path).size;

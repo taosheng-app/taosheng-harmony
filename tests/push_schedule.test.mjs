@@ -27,6 +27,7 @@ function runner() {
   add('push/PushSchedule','windows isoDay topicTiming setTiming emptySnapshot blocked')
   add('push/ChannelDiff','isDocument publication')
   add('push/Receipts','Receipts channelError remember recent')
+  add('recordings/RecordingFile','recordingFile')
   add('push/ChannelAudio','audioGate audioParts assembleAudio deliverAudio eligibleClip')
   add('push/AudioHold','AudioHold catchUpDay subscribedDay')
   add('push/ChannelRunner','ChannelRunner historyDays')

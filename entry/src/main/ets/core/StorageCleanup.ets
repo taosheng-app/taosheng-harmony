@@ -1,3 +1,4 @@
+import { recordingFile } from './recordings/RecordingFile';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from './AtomicFile';
@@ -29,7 +30,13 @@ export interface CleanupDay {
   segs: number;
 }
 
+export interface ClipWindow {
+  from: number;
+  until: number;
+}
+
 export interface CleanupPlan {
+  window?: ClipWindow;
   kind: string;
   age: number;
   keepStarred: boolean;
@@ -80,14 +87,21 @@ function include(out: CleanupPlan, entry: Candidate): void {
 /** 预览和确认都从白名单重新扫描。只删除两次扫描中身份和大小均未变化的文件。 */
 export class StorageCleanup {
   static plan(ctx: common.Context, kind: string, days: number, keepStarred: boolean,
-    now: number = Date.now()): CleanupPlan {
+    now: number = Date.now(), window?: ClipWindow): CleanupPlan {
     const out: CleanupPlan = {
-      kind: kind, age: days, keepStarred: keepStarred, files: [], days: [], segs: 0, bytes: 0,
+      window: window, kind: kind, age: days, keepStarred: keepStarred, files: [], days: [], segs: 0, bytes: 0,
       starSegs: 0, starBytes: 0, kept: '', blocked: false,
     };
     try {
       if (FileUse.busy() || !Number.isInteger(days) || days < 0 || days > 365 || !Number.isFinite(now)) {
         out.blocked = true;
+      } else if (kind === 'clips') {
+        if (!window || !Number.isSafeInteger(window.from) || !Number.isSafeInteger(window.until) ||
+          window.from <= 0 || window.until > now || window.until < window.from) {
+          out.blocked = true;
+        } else {
+          StorageCleanup.segments(ctx, new AudioProtection(ctx, keepStarred), out, now);
+        }
       } else if (kind === 'audio' || kind === 'segments' || kind === 'sessions') {
         const guard = new AudioProtection(ctx, keepStarred);
         if (kind !== 'sessions') {
@@ -121,7 +135,8 @@ export class StorageCleanup {
     let pending: number = 0;
     let unconfirmed: number = 0;
     for (const day of names(root)) {
-      if (!beforeCutoff(day, out.age, now)) {
+      if (out.window && (day < SegmentStore.dayOf(out.window.from) || day > SegmentStore.dayOf(out.window.until))) continue;
+      if (!out.window && !beforeCutoff(day, out.age, now)) {
         continue;
       }
       if (guard.inUse(day)) {
@@ -143,10 +158,14 @@ export class StorageCleanup {
         }
         // 旧录音刚导入时不要按历史录制日立即过期。以接收日和录制日中更晚的一天起算。
         const imported = /_(\d{13,15})\.wav$/.exec(name);
-        if (imported && !beforeCutoff(SegmentStore.dayOf(Number(imported[1])), out.age, now)) {
+        if (out.window) {
+          const clip = recordingFile(day, name);
+          if (!clip || clip.at < out.window.from || clip.at > out.window.until) continue;
+        }
+        if (!out.window && imported && !beforeCutoff(SegmentStore.dayOf(Number(imported[1])), out.age, now)) {
           continue;
         }
-        const entry = inspect(dir + '/' + name, day, now - 3600000);
+        const entry = inspect(dir + '/' + name, day, out.window ? now : now - 3600000);
         if (!entry) {
           continue;
         }
@@ -253,7 +272,7 @@ export class StorageCleanup {
     if (preview.blocked || !preview.files.length) {
       return result;
     }
-    const live = StorageCleanup.plan(ctx, preview.kind, preview.age, preview.keepStarred, now);
+    const live = StorageCleanup.plan(ctx, preview.kind, preview.age, preview.keepStarred, now, preview.window);
     if (live.blocked) {
       result.blocked = true;
       return result;

@@ -145,9 +145,13 @@ export struct StoragePanel {
   @Builder
   sheet() {
     if (this.sheetId === 'audio') {
-      AudioStorageSheet({ changed: () => this.refresh() })
+      AudioStorageSheet({ changed: () => this.refresh(), toPush: () => {
+        this.open = false;
+        this.navigation.next('push');
+      } })
     } else if (this.sheetId === 'records') {
-      RecordCleanupSheet({ changed: () => this.refresh(), close: () => { this.open = false; } })
+      RecordCleanupSheet({ changed: () => this.refresh(), close: () => { this.open = false; },
+        backup: () => this.navigation.next('DataPage') })
     } else if (this.sheetId === 'models') {
       Column({ space: 10 }) {
         Text($r('app.string.ui_store_models')).fontSize(20).fontWeight(600).fontColor(AppColors.text).width('100%')
@@ -253,7 +257,7 @@ export struct StoragePanel {
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
     }.padding({ left: 16, right: 16 }).width('100%').height('100%').backgroundColor(AppColors.bg)
       .bindSheet($$this.open, this.sheet(), {
-        height: this.sheetId === 'models' || this.sheetId === 'safety' ? SheetSize.FIT_CONTENT : SheetSize.LARGE, showClose: false, dragBar: true, backgroundColor: AppColors.card,
+        height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, backgroundColor: AppColors.card,
       })
   }
 }

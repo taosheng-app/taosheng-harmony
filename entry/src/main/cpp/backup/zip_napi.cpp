@@ -1,4 +1,5 @@
 #include "volume_zip.h"
+#include "recording_zip.h"
 #ifdef TAO_HOST
 #include <node_api.h>
 #else
@@ -16,7 +17,7 @@ struct Job {
     std::vector<std::string> files;
     std::vector<std::string> contents;
     std::string archive;
-    bool documents = false;
+    bool documents = false, recordings = false;
     uint64_t limit = 0, bytes = 0;
     bool write = false, ok = false;
 };
@@ -55,6 +56,35 @@ bool Parse(napi_env env, napi_callback_info info, Job &job)
     return true;
 }
 
+// Recording entries contain a private relative WAV path or the literal text of a sidecar.
+// Keep this contract separate from the backup reader and its untrusted archive limits.
+bool Recordings(napi_env env, napi_callback_info info, Job &job)
+{
+    size_t n = 4;
+    napi_value args[4];
+    uint32_t count = 0, total = 0;
+    if (napi_get_cb_info(env, info, &n, args, nullptr, nullptr) != napi_ok || n != 4 ||
+        !String(env, args[0], job.source) || !String(env, args[3], job.target) ||
+        napi_get_array_length(env, args[1], &count) != napi_ok || !count || count > taobackup::MAX_RECORDING_ENTRIES ||
+        napi_get_array_length(env, args[2], &total) != napi_ok || count != total) return false;
+    uint64_t left = taobackup::MAX_RECORDING_METADATA;
+    job.files.resize(count);
+    job.contents.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value name, body;
+        size_t size = 0, copied = 0;
+        if (napi_get_element(env, args[1], i, &name) != napi_ok || !String(env, name, job.files[i]) ||
+            napi_get_element(env, args[2], i, &body) != napi_ok ||
+            napi_get_value_string_utf8(env, body, nullptr, 0, &size) != napi_ok ||
+            size + job.files[i].size() > left) return false;
+        left -= size + job.files[i].size();
+        job.contents[i].resize(size);
+        if (size && (napi_get_value_string_utf8(env, body, job.contents[i].data(), size + 1, &copied) != napi_ok ||
+                     copied != size)) return false;
+    }
+    return true;
+}
+
 bool Documents(napi_env env, napi_callback_info info, Job &job)
 {
     size_t n = 2;
@@ -84,6 +114,11 @@ void Execute(napi_env, void *data)
 {
     auto &job = *static_cast<Job *>(data);
     try {
+        if (job.recordings) {
+            job.bytes = taobackup::RecordingZip(job.source, job.files, job.contents, job.target);
+            job.ok = true;
+            return;
+        }
         if (job.documents) {
             job.archive = taobackup::DocumentZip(job.files, job.contents);
             job.contents.clear();
@@ -121,13 +156,14 @@ void Complete(napi_env env, napi_status status, void *data)
     napi_delete_async_work(env, job->work);
 }
 
-template<bool Write, bool Memory = false>
+template<bool Write, bool Memory = false, bool Audio = false>
 napi_value Queue(napi_env env, napi_callback_info info)
 {
     auto job = std::make_unique<Job>();
     job->write = Write;
     job->documents = Memory;
-    if (!(Memory ? Documents(env, info, *job) : Parse(env, info, *job))) {
+    job->recordings = Audio;
+    if (!(Audio ? Recordings(env, info, *job) : Memory ? Documents(env, info, *job) : Parse(env, info, *job))) {
         napi_throw_type_error(env, nullptr, "Invalid ZIP arguments");
         return nullptr;
     }
@@ -147,6 +183,7 @@ napi_value Queue(napi_env env, napi_callback_info info)
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
+        {"writeRecordingZip", nullptr, Queue<true, false, true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"documentZip", nullptr, Queue<true, true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"writeZip", nullptr, Queue<true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readZip", nullptr, Queue<false>, nullptr, nullptr, nullptr, napi_default, nullptr},

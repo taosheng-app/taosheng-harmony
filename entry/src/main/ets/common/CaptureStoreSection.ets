@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit';
-import { router } from '@kit.ArkUI';
+import { RecordingPackSheet } from '../features/settings/RecordingPackSheet';
 import { AppColors } from './AppUi';
 import { AppMotion } from './AppMotion';
 import { Retention } from '../core/Retention';
@@ -9,10 +9,12 @@ import { AudioStorageSheet, retainLabel } from '../features/settings/AudioStorag
 /** “录音管理”和“存储空间”打开同一份录音保留设置。 */
 @Component
 export struct CaptureStoreSection {
+  toPush: () => void = () => {};
   @State days: number = 0;
   @State keep: boolean = true;
   @State usageText: string = '';
   @State open: boolean = false;
+  @State packing: boolean = false;
   private sequence: number = 0;
 
   aboutToAppear(): void {
@@ -38,8 +40,13 @@ export struct CaptureStoreSection {
   }
 
   @Builder
+  pack() {
+    RecordingPackSheet({ close: () => { this.packing = false; } })
+  }
+
+  @Builder
   sheet() {
-    AudioStorageSheet({ changed: () => this.refresh() })
+    AudioStorageSheet({ changed: () => this.refresh(), toPush: () => { this.open = false; this.toPush(); } })
   }
 
   @Builder
@@ -65,12 +72,15 @@ export struct CaptureStoreSection {
         })
         Divider().strokeWidth(0.5).color(AppColors.line)
         this.row($r('app.string.ui_store_export'), $r('app.string.ui_store_export_hint'), () => {
-          router.pushUrl({ url: 'pages/AudioExportPage' });
+          this.packing = true;
         })
       }.padding({ left: 16, right: 16 }).width('100%').borderRadius(22).backgroundColor(AppColors.card)
         .bindSheet($$this.open, this.sheet(), {
-          height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+          height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: AppColors.card,
         })
     }.width('100%')
+      .bindSheet($$this.packing, this.pack(), {
+        height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+      })
   }
 }
