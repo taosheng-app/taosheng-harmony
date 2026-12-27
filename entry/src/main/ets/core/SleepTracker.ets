@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 夜间睡眠检测会话：AudioCapturer PCM（不是 AVRecorder/AAC）+ SleepDetectWorker。
  * 原版同一路 PCM 上做 2 秒窗音频分类和 VAD；这里保留同样的边界：
@@ -180,6 +181,7 @@ export class SleepTracker implements PcmSink {
 
   async start(ctx: common.Context, onStatus: (s: string) => void, auto: boolean = false,
     shared?: Recorder): Promise<boolean> {
+    if (!Access.canUse(Feature.Sleep)) return false;
     if (this.active) {
       return true;
     }

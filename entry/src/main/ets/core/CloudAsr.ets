@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 云端 ASR 客户端（#247 对齐原版 CustomAsrProvider / OpenAiEndpoint / NetQwenAsr / HeadersEditor）。
  *
@@ -343,6 +344,8 @@ export class CloudAsr {
 
   static async transcribe(path: string, at: number = Date.now(), sepEnabled?: boolean,
     sendHotwords: boolean = AppFlags.asrSendHotwords): Promise<AsrResult> {
+    if (!Access.canUse(Feature.CustomModel)) return { ok: false, text: '', segments: [], durationMs: 0,
+      elapsedMs: 0, httpCode: 0, unsent: true, err: 'feature_unavailable' };
     const t0: number = Date.now();
     const sep: boolean = sepEnabled !== undefined ? sepEnabled
       : (AppFlags.separateSpeakers && !Settings.classModeActive(at));

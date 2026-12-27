@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 本机声纹：campplus 嵌入 + SpeakerEmbeddingManager 闭集检索（我/老婆）。
  * 模型：rawfile/campplus.onnx（28MB），16k 单声道。
@@ -595,6 +596,7 @@ export class Voiceprint {
   }
 
   static embed(samples: Float32Array): Float32Array {
+    if (!Access.canUse(Feature.Voiceprint)) return new Float32Array(0);
     if (!Voiceprint.ready || samples.length === 0) {
       return new Float32Array(0);
     }
@@ -914,6 +916,7 @@ export class Voiceprint {
 
   /** 用现成向量打分（3s 窗均值已在 unitVectors 里归一化，这里不再重复提嵌入）。 */
   static matchVec(v: Float32Array, onlyReady: boolean = false): VpBest {
+    if (!Access.canUse(Feature.Voiceprint)) return { name: '', score: 0, second: '', secondScore: 0 };
     const out: VpBest = { name: '', score: 0, second: '', secondScore: 0 };
     if (!Voiceprint.ready || v.length === 0) {
       return out;
@@ -1263,6 +1266,7 @@ export class Voiceprint {
   }
 
   static enroll(ctx: common.Context, name: string, samples: Float32Array): boolean {
+    if (!Access.canUse(Feature.Voiceprint)) return false;
     if (!Voiceprint.ready || !Voiceprint.manager) {
       return false;
     }
@@ -1343,6 +1347,7 @@ export class Voiceprint {
    */
   static addTemplate(ctx: common.Context, name: string, samples: Float32Array,
     force: boolean = false): string {
+    if (!Access.canUse(Feature.Voiceprint)) return '0:0:0';
     if (!Voiceprint.ready || !Voiceprint.manager || name === '') {
       return '0:0:0';
     }
@@ -1420,6 +1425,7 @@ export class Voiceprint {
    * 会话档案的自动质心只服务于当天聚类，不进声纹库，避免自我介绍/误判自我强化、越标越偏。
    */
   static addVectorTemplate(_ctx: common.Context, name: string, v: Float32Array): boolean {
+    if (!Access.canUse(Feature.Voiceprint)) return false;
     log('voiceprint_vec_auto_ignored', `${v.length}`);
     return false;
   }

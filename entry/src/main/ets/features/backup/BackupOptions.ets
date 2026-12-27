@@ -1,3 +1,4 @@
+import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { AppColors, SectionCard } from '../../common/AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
@@ -151,7 +152,7 @@ export struct BackupSchedule {
         Row({ space: 12 }) {
           Text($r('app.string.ui_bk_every_night')).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.auto }).selectedColor(AppColors.primary)
-            .enabled(!this.cloud || this.connected || this.auto)
+            .enabled(!this.cloud || this.auto || (this.connected && Access.canUse(Feature.CloudSchedule)))
             .onChange((on: boolean) => {
               if (this.cloud) Settings.saveCloudBackup(getContext() as common.UIAbilityContext, on);
               else Settings.saveAutoBackup(getContext() as common.UIAbilityContext, on);

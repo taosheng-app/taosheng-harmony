@@ -1,3 +1,4 @@
+import { Access, Feature } from '../core/access/Access';
 /**
  * 声纹设置页（对齐原版「设置 - 人物声纹」）。
  *
@@ -423,7 +424,7 @@ export struct VoiceprintPanel {
         Text(`${(this.sampleBytes / 1048576).toFixed(1)} MB`).fontSize(13).fontColor(AppColors.sub)
         Text(this.confirmKind === 'clips' ? $r('app.string.ui_vp_sample_clear') : $r('app.string.ui_clear')).fontSize(14)
           .fontColor(this.sampleBytes > 0 ? AppColors.danger : AppColors.faint).padding(6)
-          .enabled(this.sampleBytes > 0 && !this.busy)
+          .enabled(this.sampleBytes > 0 && !this.busy && Access.canUse(Feature.Voiceprint))
           .onClick(() => { if (this.confirmKind === 'clips') this.clearAudio(); else this.confirmKind = 'clips'; })
       }.width('100%')
       Text($r('app.string.ui_vp_sample_hint')).fontSize(13).lineHeight(18).fontColor(AppColors.sub).width('100%')

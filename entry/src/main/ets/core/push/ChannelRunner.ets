@@ -1,3 +1,4 @@
+import { Access, Feature } from '../access/Access';
 import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { MemoryStore } from '../MemoryStore';
@@ -174,6 +175,7 @@ export class ChannelRunner {
   }
 
   static tick(ctx: common.Context): void {
+    if (!Access.canUse(Feature.AutoPush)) return;
     if (ChannelRunner.ticking) return;
     ChannelRunner.ticking = true;
     ChannelRunner.automatic(ctx).catch(() => {}).finally(() => { ChannelRunner.ticking = false; });

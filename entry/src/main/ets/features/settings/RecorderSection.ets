@@ -1,3 +1,4 @@
+import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { SectionCard, AppColors } from '../../common/AppUi';
@@ -210,7 +211,7 @@ export struct RecorderSection {
     SectionCard({ stacked: true }) {
       Row({ space: 8 }) {
         Text($r('app.string.ui_dev_equipment')).fontSize(16).fontWeight(600).fontColor(AppColors.text).layoutWeight(1)
-        if (!this.data.action && !this.data.readOnly) {
+        if (Access.canUse(Feature.Recorder) && !this.data.action && !this.data.readOnly) {
           this.action($r('app.string.ui_search'), () => { this.hub.scan(); })
         }
       }.width('100%')

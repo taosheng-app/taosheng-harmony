@@ -1,3 +1,4 @@
+import { Access, Feature } from '../core/access/Access';
 import { SettingsTabs } from '../common/SettingsTabs';
 import { SpeechLimit } from '../common/official/ServiceChoices';
 import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
@@ -1454,6 +1455,7 @@ export struct SettingsView {
   }
 
   private serviceTab(index: number): void {
+    if (index >= 2 && !Access.canUse(Feature.CustomModel)) return;
     const ctx = getContext(this) as common.UIAbilityContext;
     this.officialPreview = index === 0 && this.asrSource !== ASR_OFFICIAL;
     if (this.officialPreview) return;
@@ -2473,6 +2475,7 @@ export struct SettingsView {
   }
 
   private async skillTryRun(make: boolean): Promise<void> {
+    if (!Access.canUse(Feature.Skills)) return;
     const d: SkillDef | undefined = this.skillDetail;
     if (d === undefined || this.skillTryBusy) {
       return;
@@ -4016,6 +4019,7 @@ export struct SettingsView {
         Text(desc).fontSize(11).fontColor(AppColors.sub).lineHeight(16)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: on })
+        .enabled(on || Access.canUse(Feature.Environment))
         .selectedColor(AppColors.primary)
         .width(50).height(30)
         .onChange((v: boolean) => {
@@ -5466,12 +5470,14 @@ export struct SettingsView {
           Text(this.skillTryBusy ? '运行中…' : '试跑').fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor(AppColors.primary).padding({ left: 12, right: 12, top: 7, bottom: 7 })
             .backgroundColor(AppColors.primarySoft).borderRadius(15)
+            .enabled(Access.canUse(Feature.Skills))
             .onClick(() => {
               this.skillTryRun(false);
             })
           Text(this.skillTryBusy ? '…' : '生成').fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor(AppColors.onAccent).padding({ left: 12, right: 12, top: 7, bottom: 7 })
             .backgroundColor(AppColors.primary).borderRadius(15)
+            .enabled(Access.canUse(Feature.Skills))
             .onClick(() => {
               this.skillTryRun(true);
             })
@@ -5998,6 +6004,7 @@ export struct SettingsView {
       Row({ space: 10 }) {
         this.settingLabel('每天自动推送', '按下方「什么时候推」执行；推过一次不重复，失败下一轮补')
         Toggle({ type: ToggleType.Switch, isOn: this.autoPush })
+          .enabled(this.autoPush || Access.canUse(Feature.AutoPush))
           .selectedColor(AppColors.primary)
           .width(50).height(30)
           .onChange((on: boolean) => {
@@ -6528,6 +6535,7 @@ export struct SettingsView {
         Row({ space: 8 }) {
           this.settingLabel('夜里记录', `手机放床头，睡着后自动开始：记下几点睡、几点起，有没有打鼾、咳嗽、说梦话${this.autoSleepOn ? '' : '（已关闭）'}`)
           Toggle({ type: ToggleType.Switch, isOn: this.autoSleepOn })
+            .enabled(this.autoSleepOn || Access.canUse(Feature.Sleep))
             .selectedColor(AppColors.primary)
             .width(50).height(30)
             .enabled(!this.sleepingNow)
@@ -6543,6 +6551,7 @@ export struct SettingsView {
           this.settingLabel('睡眠监测', `当前 ${this.sleepingNow ? '监测中' : (this.autoSleepOn ? '自动待命' : '手动')}`)
           Blank()
           Button(this.sleepingNow ? '停止睡眠监测' : '开始睡眠监测')
+            .enabled(this.sleepingNow || Access.canUse(Feature.Sleep))
             .height(32).fontSize(12).padding({ left: 12, right: 12 })
             .backgroundColor(this.sleepingNow ? AppColors.danger : AppColors.primary)
             .fontColor('#FFFFFF').borderRadius(16)

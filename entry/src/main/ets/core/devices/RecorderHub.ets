@@ -1,3 +1,4 @@
+import { Access, Feature } from '../access/Access';
 import { common } from '@kit.AbilityKit';
 import { AudioInputs } from '../../platform/AudioInputs';
 import { CardInput, LiveStream } from './LiveStream';
@@ -94,6 +95,7 @@ export class RecorderHub {
   usingInput(): boolean { return !!this.live && !this.live.stopped; }
 
   private targetId(): string {
+    if (!Access.canUse(Feature.Recorder)) return '';
     if (!this.sink || !AudioInputs.choice.startsWith('card:')) return '';
     const id = AudioInputs.choice.slice(5);
     if (this.released.has(id)) return '';
@@ -222,6 +224,7 @@ export class RecorderHub {
   }
 
   private async perform(action: string, work: () => Promise<void>, silent: boolean = false): Promise<void> {
+    if (!Access.canUse(Feature.Recorder) && !['disconnect', 'forget', 'input'].includes(action)) return;
     if (this.view.action || this.view.readOnly) return;
     if (action === 'auto' && (this.live || this.targetId())) return;
     this.stopped = false;

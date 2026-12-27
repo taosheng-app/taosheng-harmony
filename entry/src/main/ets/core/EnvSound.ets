@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 环境声音：设置持久化、转写前分析、标记段找回/纠错、事件/节奏/卡片展示聚合。
  * 对齐原版 v0.8.12 app.resound.envsound（EnvSoundRules / EnvSoundAnalysis / LocalEnvSoundRepository /
@@ -411,6 +412,7 @@ export class EnvSound {
 
   /** 启动时若已开启，后台确认模型就绪（不阻塞 UI）。 */
   static warmup(ctx: common.Context): void {
+    if (!Access.canUse(Feature.Environment)) return;
     EnvSound.init(ctx);
     if (EnvSound.settings.enabled) {
       EnvSound.ensureModel(ctx).catch((e: Error) => {
@@ -596,6 +598,7 @@ export class EnvSound {
 
   /** 把随包模型注入沙箱并校验；已就绪直接返回 true。 */
   static ensureModel(ctx: common.Context): Promise<boolean> {
+    if (!Access.canUse(Feature.Environment)) return Promise.resolve(false);
     EnvSound.init(ctx);
     if (EnvSound.modelState === ENV_MODEL_READY && EnvSound.checkModelFiles(ctx)) {
       return Promise.resolve(true);
@@ -847,6 +850,7 @@ export class EnvSound {
    * - 判定后二次检查最新设置；手机外放为主只标不拦。
    */
   static async beforeTranscribe(ctx: common.Context, job: PendingJob): Promise<EnvPreResult> {
+    if (!Access.canUse(Feature.Environment)) return EnvSound.noopResult();
     EnvSound.init(ctx);
     const existing: EnvRow | undefined = EnvSound.findRow(ctx, job.id);
     if (existing !== undefined) {

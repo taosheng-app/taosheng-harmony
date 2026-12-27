@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 import { PromptPack } from '../i18n/ContentLanguage';
 /**
  * #242 技能执行引擎（对齐原版 SkillInputs / SkillPrompt / SkillExecution / SkillOutput /
@@ -1418,6 +1419,7 @@ export class SkillEngine {
 
   /** 手动/试跑/自动统一入口。trigger：daily | after_digest | manual | trial | event_manual。 */
   static async run(ctx: common.Context, id: string, date: string, trigger: string, skipGap: boolean = false): Promise<SkillRunResult> {
+    if (!Access.canUse(Feature.Skills)) return SkillEngine.nothingResult('feature_unavailable', 0);
     const d: SkillDef | undefined = Skills.byId(ctx, id);
     if (d === undefined) {
       return SkillEngine.failResult('技能不存在', false, 0);
@@ -1892,6 +1894,7 @@ export class SkillEngine {
    */
   static async dispatchPhone(ctx: common.Context, now: number = Date.now()): Promise<PhoneDispatchResult> {
     const res: PhoneDispatchResult = { next: 0, retry: false, sent: 0, cleared: 0 };
+    if (!Access.canUse(Feature.AutoPush)) return res;
     const cards: SkillCard[] = Skills.allCards(ctx, true);
     const ids: string[] = [];
     for (let i = 0; i < cards.length; i++) {
@@ -1997,6 +2000,7 @@ export class SkillEngine {
 
   /** 定时技能：每分钟可调；已错过且今天未跑会补跑到现在（对齐 SkillSchedule.next）。非启用不跑。 */
   static async runDue(ctx: common.Context, now: number = Date.now()): Promise<number> {
+    if (!Access.canUse(Feature.Skills)) return 0;
     const today: string = Skills.dateOf(now);
     const list: SkillDef[] = Skills.list(ctx);
     let ran: number = 0;
@@ -2017,6 +2021,7 @@ export class SkillEngine {
 
   /** 整理完成回调：AfterDigest 技能看新内容出卡；manual=true 跳过最小间隔。 */
   static async runAfterDigest(ctx: common.Context, manual: boolean = false, now: number = Date.now()): Promise<number> {
+    if (!Access.canUse(Feature.Skills)) return 0;
     const today: string = Skills.dateOf(now);
     const list: SkillDef[] = Skills.list(ctx);
     let ran: number = 0;

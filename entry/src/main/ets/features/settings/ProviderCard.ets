@@ -1,3 +1,4 @@
+import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { OfficialAccount } from '../../core/official/OfficialAccount';
 import { AppColors, AppMetrics, SectionCard } from '../../common/AppUi';
@@ -298,6 +299,7 @@ export struct ProviderCard {
           Text($r('app.string.ui_provider_add_button')).fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor(AppColors.primary).textAlign(TextAlign.Center)
             .width('100%').constraintSize({ minHeight: 44 }).borderRadius(16).backgroundColor(AppColors.primarySoft)
+            .enabled(Access.canUse(Feature.CustomModel))
             .clickEffect(AppMotion.press()).onClick(() => this.show(''))
             .bindSheet($$this.open, this.editor(), {
               height: this.picking ? 462 : SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,

@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 整理、回顾、问答共用模型适配。每次整理固定自己的模型顺序与原话行号，
  * 同时运行的专题、今天、合并与问问互不改写。请求失败保留既有结果。
@@ -579,6 +580,7 @@ export class Digest {
       return [{ id: OFFICIAL_MODEL, official: true, explicit: prefer === OFFICIAL_MODEL,
         name: UiLanguage.text($r('app.string.ui_of_title')), baseUrl: '', apiKey: '', model: 'TaoSheng' }];
     }
+    if (!Access.canUse(Feature.CustomModel)) return [];
     Providers.load(ctx);
     const list: ProviderRec[] = Providers.ordered();
     const ps: DigestProvider[] = [];

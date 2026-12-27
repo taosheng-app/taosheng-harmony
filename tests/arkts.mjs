@@ -4,7 +4,12 @@ import { stripTypeScriptTypes } from 'node:module'
 import { runInNewContext } from 'node:vm'
 
 export function arkts(file, exports, imports = {}) {
-  const source = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
+  const raw = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
+  // Use the real default policy for consumers. A test may supply its own isolated policy.
+  if (raw.includes("/access/Access'")) {
+    imports = { ...arkts('core/access/Access', ['Access', 'Feature']), ...imports }
+  }
+  const source = raw
     .replace(/^import\s+[^;]+;\s*/gm, '')
     .replace(/^export \{[^}]+\} from [^;]+;\s*/gm, '')
     .replace(/^@Concurrent\s*$/gm, '')

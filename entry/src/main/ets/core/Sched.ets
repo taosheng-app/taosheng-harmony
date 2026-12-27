@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * P4 到点任务：让"该出稿、该推送"不依赖用户恰好去点开某个页面。
  *
@@ -236,7 +237,8 @@ export class Sched {
     const notes: string[] = [];
     const day: string = Sched.dateOf(now);
     const head: number = Sched.dayStart(now);
-    if (AppFlags.autoBackup || AppFlags.cloudBackup) {
+    const cloudAllowed = Access.canUse(Feature.CloudSchedule);
+    if (AppFlags.autoBackup || (cloudAllowed && AppFlags.cloudBackup)) {
       const due: number = Sched.todayAt(AppFlags.autoBackupAt, now);
       // 到点后：今天没备过就做；还没到今天到点（凌晨/上午）时，若昨天那个点也错过了（上次成功早于昨天到点），
       // 立刻补做昨天那次——否则一次错过要等到下一次计划时间才再有备份（2026-12-18 夜失败后整天没补的根因之二）。
@@ -246,7 +248,7 @@ export class Sched {
         const missedYesterday = last > 0 && last < Sched.todayAt(AppFlags.autoBackupAt, now, -1);
         return force ? last < head : (now >= due ? last < due : missedYesterday);
       };
-      const cloud = AppFlags.cloudBackup && needsRun(AppFlags.lastCloudBackupAt);
+      const cloud = cloudAllowed && AppFlags.cloudBackup && needsRun(AppFlags.lastCloudBackupAt);
       if (cloud || (AppFlags.autoBackup && needsRun(AppFlags.lastBackupAt))) {
         const epoch = Settings.diaryEpoch;
         const b: BackupResult = await Backup.run(ctx, cloud);
@@ -254,8 +256,8 @@ export class Sched {
           Settings.saveLastBackupAt(ctx, now);
           // 对齐原版：每晚自动备份成功后才补传日记（不含原话）；失败不影响备份结果。
           try {
-            const ds: DiarySyncOut = await DayDiary.syncCloud(ctx, Date.now(), epoch);
-            if (!ds.skipped) {
+            const ds: DiarySyncOut | undefined = cloudAllowed ? await DayDiary.syncCloud(ctx, Date.now(), epoch) : undefined;
+            if (ds && !ds.skipped) {
               notes.push(`dsync=${ds.ok}:${ds.failed}`);
               log('sched_diary_sync', `${ds.ok}:${ds.failed}`);
             }
@@ -273,7 +275,7 @@ export class Sched {
     } catch (_) {
       log('sched_diary_error', 1);
     }
-    if (AppFlags.autoPush || force) {
+    if (Access.canUse(Feature.AutoPush) && (AppFlags.autoPush || force)) {
       const pn: string = await Sched.pushDue(ctx, day, now, force);
       if (pn !== '') {
         notes.push(pn);
@@ -525,6 +527,7 @@ export class Sched {
    * 去重用 sched.json 里的 fp 名单（记「日期」或「日期:none」），同一天只推一次。
    */
   private static async footprint(ctx: common.Context, st: SchedState, now: number): Promise<string> {
+    if (!Access.canUse(Feature.AutoPush)) return '';
     const sub: PushSub = PushDaily.loadSub(ctx);
     if (!sub.footprint) {
       return '';

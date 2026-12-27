@@ -1,3 +1,4 @@
+import { Access, Feature } from './access/Access';
 /**
  * 豆包大模型语音识别（火山方舟 wss）通道。
  *
@@ -261,6 +262,8 @@ export class DoubaoAsr {
    */
   static async transcribe(ctx: common.Context, path: string,
     sendHotwords: boolean = AppFlags.asrSendHotwords): Promise<AsrResult> {
+    if (!Access.canUse(Feature.CustomModel)) return { ok: false, text: '', segments: [], durationMs: 0,
+      elapsedMs: 0, httpCode: 0, unsent: true, err: 'feature_unavailable' };
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,

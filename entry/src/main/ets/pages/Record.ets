@@ -1,3 +1,4 @@
+import { Access, Feature } from '../core/access/Access';
 import { UiLanguage } from '../i18n/UiLanguage';
 /**
  * 阶段 1 录音页：开始/停止录音、实时分段、双档切换、麦克风回环自测。
@@ -6892,6 +6893,7 @@ export struct RecordView {
     if (this.sleeping) {
       return true;
     }
+    if (!Access.canUse(Feature.Sleep)) return false;
     const quietNow: QuietWindow | null = Quiet.active(Date.now());
     if (quietNow !== null) {
       // 停录时段内不录音，夜间监测自然也不该起：不能一边说“时段内不录音”一边整夜采着。
