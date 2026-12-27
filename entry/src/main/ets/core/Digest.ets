@@ -1026,11 +1026,12 @@ export class Digest {
       if (AppFlags.includeSituation && (i === start || group !== lastGroup || situation !== lastSituation) &&
         situation !== '') {
         transcript += `${situation}\n`;
-        log('digest_situation', `${i + 1}:${situation}`);
+        log('digest_situation', `${i - start + 1}:${situation}`);
       }
       lastGroup = group;
       lastSituation = situation;
-      transcript += `[${i + 1}] ${clockSec(r.startMs)} ${nm}：${txt}\n`;
+      // 模型输入按批内编号（从 1 开始），与 digest.md/Marks/normalize 的“本批编号”口径一致。
+      transcript += `[${i - start + 1}] ${clockSec(r.startMs)} ${nm}：${txt}\n`;
     }
     return transcript;
   }
@@ -1489,7 +1490,7 @@ export class Digest {
         log('digest_parse_error', `${start + 1}-${end}:${provider.name}:${(pe as BusinessError).message}`);
         return fail;
       }
-      const out: DigestResult = Digest.normalize(rd, feed, start);
+      const out: DigestResult = Digest.normalize(rd, feed, start, end);
       // 出处遵守率：模型漏给 line 时这条只能靠文字兜底定位，命中率会掉。用日志盯住提示词有没有被遵守。
       let withLine: number = 0;
       const rawItems: RawItem[] = rd.items ? rd.items : [];
@@ -1510,7 +1511,7 @@ export class Digest {
             // line_id 是 buildTranscript 里本批的 [n]；原话就在这里按 feed+start 取回，
             // 不能等到 run() 再拿全量 rows 按编号取（分批时编号是批内的，会串行）。
             const ln: number = Number(rd.done_hints[i].line_id);
-            const rowId: string = Digest.lineRowId(feed, start, Number.isNaN(ln) ? undefined : ln);
+            const rowId: string = Digest.lineRowId(feed, start, Number.isNaN(ln) ? undefined : ln, end);
             let text: string = '';
             if (rowId !== '') {
               const at: number = start + ln - 1;
@@ -1740,25 +1741,45 @@ export class Digest {
    * 模型给的 items.line / done_hints.line_id 都是「本批编号（从 1 开始）」，
    * 必须在这里翻译成当天转写行 id，否则落盘后没有任何办法再找回那句原话。
    */
-  private static normalize(rd: RawDigest, feed: TranscriptRow[], start: number): DigestResult {
+  private static normalize(rd: RawDigest, feed: TranscriptRow[], start: number, end: number): DigestResult {
     const out: DigestResult = { events: [], items: [], doneIds: [] };
+    const total: number = end - start;
     if (rd.events) {
       for (let i = 0; i < rd.events.length; i++) {
         const e: RawEvent = rd.events[i];
-        // 本批编号 → 当天行号（与 items.line 同一套翻译），再取这段原话的真实起止。
-        const nf: number = Digest.dayRowNo(feed, start, e.from);
-        const ntRaw: number = Digest.dayRowNo(feed, start, e.to);
+        // 本批编号从 1 开始：先按原版口径钳到本批范围，越界事件丢弃；
+        // 不能把 0/越界编号直接拿去算下标，否则会把上一批末行当起点或产出 0 时间事件。
+        const rawF: number = Number(e.from);
+        const rawT: number = Number(e.to);
+        if (Number.isNaN(rawF) || Number.isNaN(rawT)) {
+          continue;
+        }
+        let f: number = Math.floor(rawF);
+        let t: number = Math.floor(rawT);
+        if (f < 1) {
+          f = 1;
+        }
+        if (t > total) {
+          t = total;
+        }
+        if (f > total || t < f) {
+          continue;
+        }
+        const nf: number = Digest.dayRowNo(feed, start, f, end);
+        const ntRaw: number = Digest.dayRowNo(feed, start, t, end);
+        if (nf <= 0 || ntRaw <= 0) {
+          continue;
+        }
         const nt: number = ntRaw > nf ? ntRaw : nf;
-        const atF: number = start + (e.from ? e.from : 0) - 1;
-        const atT: number = start + (e.to ? e.to : 0) - 1;
-        const lastAt: number = atT >= atF && atT < feed.length ? atT : atF;
+        const atF: number = start + f - 1;
+        const atT: number = start + t - 1;
         let sMs: number = 0;
         let eMs: number = 0;
         if (atF >= 0 && atF < feed.length) {
           sMs = feed[atF].startMs;
         }
-        if (lastAt >= 0 && lastAt < feed.length) {
-          const r: TranscriptRow = feed[lastAt];
+        if (atT >= atF && atT < feed.length) {
+          const r: TranscriptRow = feed[atT];
           eMs = r.startMs + (r.durMs > 0 ? r.durMs : 1000);
         }
         const item: DigestEvent = {
@@ -1785,7 +1806,7 @@ export class Digest {
           content: it.content ? it.content : '',
           due: it.due ? it.due : '',
           who: it.who ? it.who : '',
-          rowId: Digest.lineRowId(feed, start, it.line),
+          rowId: Digest.lineRowId(feed, start, it.line, end),
         };
         if (item.content !== '') {
           out.items.push(item);
@@ -1796,8 +1817,8 @@ export class Digest {
   }
 
   /** 本批编号 → 当天行号（1 起）；越界或找不到返回 0（不猜）。 */
-  private static dayRowNo(feed: TranscriptRow[], start: number, line?: number): number {
-    const id: string = Digest.lineRowId(feed, start, line);
+  private static dayRowNo(feed: TranscriptRow[], start: number, line: number, end?: number): number {
+    const id: string = Digest.lineRowId(feed, start, line, end);
     if (id === '') {
       return 0;
     }
@@ -1806,7 +1827,7 @@ export class Digest {
   }
 
   /** 本批编号 → 行 id；越界或没给返回空串（不猜）。 */
-  private static lineRowId(feed: TranscriptRow[], start: number, line?: number): string {
+  private static lineRowId(feed: TranscriptRow[], start: number, line?: number, end?: number): string {
     if (line === undefined) {
       return '';
     }
@@ -1815,7 +1836,8 @@ export class Digest {
       return '';
     }
     const at: number = start + n - 1;
-    if (at < 0 || at >= feed.length) {
+    const limit: number = end !== undefined ? Math.min(end, feed.length) : feed.length;
+    if (at < 0 || at >= limit) {
       return '';
     }
     const r: TranscriptRow = feed[at];
