@@ -1,3 +1,4 @@
+import { ScreenArchive } from '../core/screentime/ScreenArchive';
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { AppColors, AppHeader, AppMetrics, SectionCard } from '../common/AppUi';
@@ -22,6 +23,7 @@ import { RecordingFolders } from '../platform/RecordingFolders';
 @Component
 struct ChannelPage {
   private ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+  private hasScreenHistory: boolean = ScreenArchive.available(this.ctx.filesDir);
   private store: ChannelStore = new ChannelStore(this.ctx);
   private scroller: Scroller = new Scroller();
   private gone: boolean = false;
@@ -168,11 +170,11 @@ struct ChannelPage {
   private save(): void {
     if (this.job || this.blocked || this.gone) return;
     try {
-      if (!enabledTopics(this.row.plan).length && this.row.enabled) throw new Error('subscription');
+      if (!enabledTopics(this.row.plan, this.hasScreenHistory).length && this.row.enabled) throw new Error('subscription');
       this.store.prepare(this.row, this.edits, this.cleared);
       if (this.row.enabled && (this.dirty || !this.row.revision)) {
         this.confirm(UiLanguage.text($r('app.string.ui_ch_ask_on'), [this.row.name]),
-          summary(this.row) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_ask_detail')),
+          summary(this.row, this.hasScreenHistory) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_ask_detail')),
           $r('app.string.ui_save'), () => { this.apply(); });
       } else {
         this.apply();
@@ -280,12 +282,12 @@ struct ChannelPage {
           return;
         }
         this.confirm(UiLanguage.text($r('app.string.ui_ch_backfill_ask'), [this.row.name, String(days.length)]),
-          summary(this.row) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_backfill_hint')),
+          summary(this.row, this.hasScreenHistory) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_backfill_hint')),
           $r('app.string.ui_ch_backfill'), () => { this.execute(mode); });
       } catch (_) { this.note(channelProblem('fields'), true); }
     } else {
       this.confirm(UiLanguage.text($r('app.string.ui_ch_send_q'), [this.row.name]),
-        this.day + '\n' + summary(this.row) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_send_hint')),
+        this.day + '\n' + summary(this.row, this.hasScreenHistory) + '\n\n' + UiLanguage.text($r('app.string.ui_ch_send_hint')),
         $r('app.string.ui_ch_send'), () => { this.execute(mode); });
     }
   }
@@ -376,7 +378,7 @@ struct ChannelPage {
       Button($r('app.string.ui_ch_preview')).width('100%').height(40).fontSize(14)
         .fontColor(AppColors.primary).backgroundColor(AppColors.primarySoft).onClick(() => { this.preview(); })
     }
-    ChannelPlanEditor({ plan: this.row.plan, kind: this.row.kind, changed: (value: ChannelPlan) => {
+    ChannelPlanEditor({ hasScreenHistory: this.hasScreenHistory, plan: this.row.plan, kind: this.row.kind, changed: (value: ChannelPlan) => {
       this.row.plan = value;
       this.day = isoDay(Date.now());
       this.dirty = true;

@@ -68,3 +68,18 @@ test('无包名的熄屏、锁屏、重启仍切断前台时长，无归属的�
     assert.equal(usageMillis(out,0,15000),9000)
   }
 })
+
+test('只在有迁入历史时展示屏幕时间，空文件或无法访问不会生成无效入口',()=>{
+  const fileIo={accessSync:()=>false,statSync:()=>({size:0})}
+  const {ScreenArchive}=arkts('core/screentime/ScreenArchive',['ScreenArchive'],{...rules,fileIo})
+  const available=()=>ScreenArchive.available('test')
+  assert.equal(available(),false)
+  fileIo.accessSync=path=>path.endsWith('events.jsonl')
+  assert.equal(available(),false)
+  fileIo.statSync=()=>({size:28})
+  assert.equal(available(),true)
+  fileIo.accessSync=path=>path.endsWith('bounds.json')
+  assert.equal(available(),true)
+  fileIo.accessSync=()=>{throw Error('unreadable')}
+  assert.equal(available(),false)
+})

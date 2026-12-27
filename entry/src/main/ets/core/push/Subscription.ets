@@ -76,7 +76,7 @@ export function validPlan(kind: string, plan: ChannelPlan): boolean {
     timingValid(sub.topicsTiming, false) && timingValid(sub.thingsTiming, false);
 }
 
-export function enabledTopics(plan: ChannelPlan): string[] {
+export function enabledTopics(plan: ChannelPlan, hasScreenHistory: boolean = true): string[] {
   const s: PushSub = plan.sub;
   const list: string[] = [];
   if (s.dailyReview) list.push('dailyReview');
@@ -88,7 +88,7 @@ export function enabledTopics(plan: ChannelPlan): string[] {
   if (s.topics) list.push('topics');
   if (s.things) list.push('things');
   if (s.footprint) list.push('footprint');
-  if (s.screenTime) list.push('screenTime');
+  if (s.screenTime && hasScreenHistory) list.push('screenTime');
   if (s.sleep) list.push('sleep');
   if (plan.audio !== 'off') list.push('audio');
   return list;

@@ -16,6 +16,7 @@ import { LocationFootprintView } from './LocationFootprintView';
 import { LocationStore } from '../core/LocationStore';
 import { BackupHistory, BackupEntry } from '../core/BackupHistory';
 import { AsrPolicy } from '../common/AsrPolicy';
+import { ScreenArchive } from '../core/screentime/ScreenArchive';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
@@ -288,7 +289,7 @@ export struct SettingsView {
   @State nightEndText: string = '12:00';
   @State nightWindowHint: string = '自动 · 20:00 – 次日 12:00';
   @State nightAutoNote: string = '';
-  @State nightFullNight: boolean = true;
+  @State hasScreenHistory: boolean = false;
   @State nightSharedRoom: boolean = false;
   @State nightLowBattery: boolean = true;
   @State nightDreamPrompt: boolean = true;
@@ -978,7 +979,6 @@ export struct SettingsView {
     this.nightAuto = AppFlags.nightAuto;
     this.nightStartText = NightWindow.clock(AppFlags.nightStartMin);
     this.nightEndText = NightWindow.clock(AppFlags.nightEndMin);
-    this.nightFullNight = AppFlags.nightFullNight;
     this.nightSharedRoom = AppFlags.nightSharedRoom;
     this.nightLowBattery = AppFlags.nightLowBattery;
     this.nightDreamPrompt = AppFlags.nightDreamPrompt;
@@ -1257,6 +1257,7 @@ export struct SettingsView {
 
   /** #238 对齐原版设置首页动态摘要：模型/转写/声纹/推送/备份都展示真实状态，不再写死。 */
   private refreshMenuSummaries(ctx: common.UIAbilityContext): void {
+    this.hasScreenHistory = ScreenArchive.available(ctx.filesDir);
     this.skillLine = Skills.summaryLine(ctx);
     // 整理模型：原版“服务商名 · 每 N 分钟 / 时间点 / 停录整理”
     let pv: string = '未设置';
@@ -3173,7 +3174,7 @@ export struct SettingsView {
   }
 
   @Builder
-  pushSwitchRow(label: string, desc: string, on: boolean, enabled: boolean, key: string) {
+  pushSwitchRow(label: string, desc: string, on: boolean, key: string) {
     Row({ space: 10 }) {
       Column({ space: 2 }) {
         Text(label).fontSize(12).fontColor(AppColors.text).width('100%')
@@ -3184,11 +3185,10 @@ export struct SettingsView {
       Toggle({ type: ToggleType.Switch, isOn: on })
         .selectedColor(AppColors.primary)
         .width(50).height(30)
-        .enabled(enabled)
         .onChange((v: boolean) => {
           this.setPushFlag(key, v);
         })
-    }.width('100%').opacity(enabled ? 1 : 0.45)
+    }.width('100%')
   }
 
   /** 足迹订阅：开关或时间一改就落盘，并立刻让到点任务重算一次（不必等下一次心跳）。 */
@@ -3681,10 +3681,10 @@ export struct SettingsView {
     Column() {
       this.groupTitle($r('app.string.ui_settings_context'))
       Column() {
-        this.menuRow(SettingsGlyph.Clock, SettingsTints.screenTime, $r('app.string.ui_screen_time'),
-          $r('app.string.ui_sc_hint'), true, () => {
-          router.pushUrl({ url: 'pages/ScreenTimePage' });
-        })
+        if (this.hasScreenHistory) {
+          this.menuRow(SettingsGlyph.Clock, SettingsTints.screenTime, $r('app.string.ui_screen_time'),
+            $r('app.string.ui_sc_hint'), true, () => { router.pushUrl({ url: 'pages/ScreenTimePage' }); })
+        }
         this.menuRow(SettingsGlyph.Pin, SettingsTints.location, $r('app.string.ui_location'),
           this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'), true, () => {
           this.page = 'location';
@@ -6115,10 +6115,10 @@ export struct SettingsView {
 
     SectionCard({ title: '推什么', hint: '打开要推到这里的内容' }) {
       Text('回顾与提醒').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%')
-      this.pushSwitchRow('每日回顾', '每天自动生成的当天回顾，随每日文档一起推', this.psDailyReview, true, 'dailyReview')
-      this.pushSwitchRow('每周回顾', '每周回顾技能卡；关闭技能卡片时仍单独推每周回顾', this.psWeeklyReview, true, 'weeklyReview')
-      this.pushSwitchRow('技能卡片', '会议速记、收工打卡、情绪日记等整理出的技能卡', this.psSkillCards, true, 'skillCards')
-      this.pushSwitchRow('待办提醒', '到期和已过期的待办，随每日推送提醒一次', this.psReminders, true, 'reminders')
+      this.pushSwitchRow('每日回顾', '每天自动生成的当天回顾，随每日文档一起推', this.psDailyReview, 'dailyReview')
+      this.pushSwitchRow('每周回顾', '每周回顾技能卡；关闭技能卡片时仍单独推每周回顾', this.psWeeklyReview, 'weeklyReview')
+      this.pushSwitchRow('技能卡片', '会议速记、收工打卡、情绪日记等整理出的技能卡', this.psSkillCards, 'skillCards')
+      this.pushSwitchRow('待办提醒', '到期和已过期的待办，随每日推送提醒一次', this.psReminders, 'reminders')
       Text('记录').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
       Row({ space: 10 }) {
         Column({ space: 2 }) {
@@ -6168,14 +6168,10 @@ export struct SettingsView {
         }.width('100%')
       }.width('100%').margin({ top: 2 })
       Text('长期整理').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
-      this.pushSwitchRow('专题', '长期跟进的事，有更新就推新版本', this.psTopics, true, 'topics')
-      this.pushSwitchRow('物品', '东西放在哪，有变化就更新', this.psThings, true, 'things')
+      this.pushSwitchRow('专题', '长期跟进的事，有更新就推新版本', this.psTopics, 'topics')
+      this.pushSwitchRow('物品', '东西放在哪，有变化就更新', this.psThings, 'things')
       Text('每日数据').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
-      Text($r('app.string.ui_sc_no_live')).fontSize(12).fontColor(AppColors.sub).width('100%')
-        .onClick(() => { router.pushUrl({ url: 'pages/ScreenTimePage' }); })
-      this.pushSwitchRow('每晚睡眠', '昨晚睡眠摘要、鼾声/梦话与记梦（只文字，不含录音）', this.psSleep, true, 'sleep')
-      Text('文件').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
-      this.pushSwitchRow('录音', '当前通道还没接入录音文件推送，先保留开关位', false, false, 'audio')
+      this.pushSwitchRow('每晚睡眠', '昨晚睡眠摘要、鼾声/梦话与记梦（只文字，不含录音）', this.psSleep, 'sleep')
       if (this.psMsg !== '') {
         Text(this.psMsg).fontSize(10).fontColor(AppColors.sub).width('100%').lineHeight(15)
       }
@@ -6247,7 +6243,7 @@ export struct SettingsView {
             })
         }, (d: number) => `ps_range_${d}`)
       }.width('100%')
-      this.pushSwitchRow('排除媒体声', '外放的音乐、视频、通话不算原话，也不推给模型', this.psExcludeMedia, true, 'excludeMedia')
+      this.pushSwitchRow('排除媒体声', '外放的音乐、视频、通话不算原话，也不推给模型', this.psExcludeMedia, 'excludeMedia')
       Text('文件怎么放').fontSize(12).fontColor(AppColors.text).width('100%')
       Row({ space: 6 }) {
         Button('按内容分文件').layoutWeight(1).height(32).fontSize(11).padding(0)
@@ -6628,18 +6624,6 @@ export struct SettingsView {
               Settings.saveAutoSleep(ctx, on);
               this.sendSleepCmd(on ? 'autoOn' : 'autoOff');
               this.msg = on ? `已开启自动睡眠：${this.nightWindowHint} 熄屏静置后自动开始` : '已关闭自动睡眠（仍可手动开始）';
-            })
-        }.width('100%')
-        Row({ space: 8 }) {
-          this.settingLabel('整晚完整识别', '当前鸿蒙始终实时整段识别；关闭后的“夜里先存声音、充电再认”暂存补认尚未实现')
-          Toggle({ type: ToggleType.Switch, isOn: this.nightFullNight })
-            .selectedColor(AppColors.primary)
-            .width(50).height(30)
-            .onChange((on: boolean) => {
-              this.nightFullNight = on;
-              const ctx = getContext() as common.UIAbilityContext;
-              Settings.saveNightFullNight(ctx, on);
-              this.msg = on ? '已开启整晚完整识别' : '已关闭整晚完整识别（鸿蒙暂未实现暂存补认，仍实时整段识别）';
             })
         }.width('100%')
       }.width('100%').alignItems(HorizontalAlign.Start)

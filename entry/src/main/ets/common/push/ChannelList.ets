@@ -1,3 +1,4 @@
+import { ScreenArchive } from '../../core/screentime/ScreenArchive';
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { AppColors, SectionCard } from '../AppUi';
@@ -34,6 +35,7 @@ export struct DeliveryRow {
 @Component
 export struct ChannelList {
   private ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+  private hasScreenHistory: boolean = ScreenArchive.available(this.ctx.filesDir);
   private store: ChannelStore = new ChannelStore(this.ctx);
   private kinds: string[] = CHANNEL_KINDS;
   @StorageProp('channelHistoryAt') @Watch('refresh') version: number = 0;
@@ -91,7 +93,7 @@ export struct ChannelList {
     Row({ space: 8 }) {
       Column({ space: 5 }) {
         Text(row.name).fontSize(16).fontWeight(500).fontColor(AppColors.text).width('100%').maxLines(2)
-        Text(summary(row) + ' → ' + kindName(row.kind)).fontSize(12).fontColor(AppColors.sub).maxLines(3)
+        Text(summary(row, this.hasScreenHistory) + ' → ' + kindName(row.kind)).fontSize(12).fontColor(AppColors.sub).maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         if (this.active.includes(row.id)) {
           Text($r('app.string.ui_ch_sending')).fontSize(12).fontColor(AppColors.primary)

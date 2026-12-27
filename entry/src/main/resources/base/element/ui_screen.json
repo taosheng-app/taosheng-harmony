@@ -40,8 +40,6 @@
     {"name": "ui_sc_show", "value": "显示更多记录"},
     {"name": "ui_sc_hide", "value": "收起记录"},
     {"name": "ui_sc_weekdays", "value": "一 二 三 四 五 六 日"},
-    {"name": "ui_sc_open", "value": "查看这一天的记忆"},
-    {"name": "ui_sc_no_live", "value": "可查看迁入的历史，本机暂不支持每日用时采集。"},
-    {"name": "ui_sc_private", "value": "屏幕时间和播放标题仅在本机展示。"}
+    {"name": "ui_sc_open", "value": "查看这一天的记忆"}
   ]
 }

@@ -15,6 +15,7 @@ export struct ChannelPlanEditor {
   @Prop plan: ChannelPlan;
   changed: (plan: ChannelPlan) => void = () => {};
   private records: string[] = PUSH_RECORD_KINDS;
+  @Prop hasScreenHistory: boolean = false;
   private ranges: number[] = [7, 30, 90, 365, 0];
 
   private update(change: (p: ChannelPlan) => void): void {
@@ -128,7 +129,7 @@ export struct ChannelPlanEditor {
       if (this.plan.sub.footprint) {
         this.whenReady('footprint', this.plan.sub.footprintAt, false)
       }
-      if (this.plan.sub.screenTime) {
+      if (this.hasScreenHistory && this.plan.sub.screenTime) {
         this.whenReady('screenTime', this.plan.sub.screenTimeAt, false)
       }
       if (supportsRecords(this.kind) && this.kind !== 'Ima') {
@@ -188,8 +189,10 @@ export struct ChannelPlanEditor {
         Divider().color(AppColors.hairline)
         SwitchRow({ label: topicLabel('footprint'), on: this.plan.sub.footprint,
           changed: (v: boolean) => { this.update(p => { p.sub.footprint = v; }); } })
-        SwitchRow({ label: topicLabel('screenTime'), on: this.plan.sub.screenTime,
-          changed: (v: boolean) => { this.update(p => { p.sub.screenTime = v; }); } })
+        if (this.hasScreenHistory) {
+          SwitchRow({ label: $r('app.string.ui_sc_src'), on: this.plan.sub.screenTime,
+            changed: (v: boolean) => { this.update(p => { p.sub.screenTime = v; }); } })
+        }
         SwitchRow({ label: topicLabel('sleep'), on: this.plan.sub.sleep,
           changed: (v: boolean) => { this.update(p => { p.sub.sleep = v; }); } })
       }

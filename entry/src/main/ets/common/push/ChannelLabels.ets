@@ -115,8 +115,9 @@ export function optionName(key: string): string {
 }
 
 
-export function summary(row: PushChannel): string {
-  const items = enabledTopics(row.plan).map((k: string): string => UiLanguage.text(topicLabel(k)));
+export function summary(row: PushChannel, hasScreenHistory: boolean): string {
+  const items = enabledTopics(row.plan, hasScreenHistory).map((k: string): string =>
+    UiLanguage.text(k === 'screenTime' ? $r('app.string.ui_sc_src') : topicLabel(k)));
   if (row.plan.sub.lines === 'me') {
     const i = items.indexOf(UiLanguage.text(topicLabel('lines')));
     if (i >= 0) items[i] = optionName('me');

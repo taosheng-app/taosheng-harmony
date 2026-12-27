@@ -40,8 +40,6 @@
     {"name": "ui_sc_show", "value": "Show more records"},
     {"name": "ui_sc_hide", "value": "Show fewer records"},
     {"name": "ui_sc_weekdays", "value": "M T W T F S S"},
-    {"name": "ui_sc_open", "value": "View memories from this day"},
-    {"name": "ui_sc_no_live", "value": "You can view imported history. Daily screen time collection is unavailable on this device."},
-    {"name": "ui_sc_private", "value": "Screen time and playback titles are shown locally."}
+    {"name": "ui_sc_open", "value": "View memories from this day"}
   ]
 }

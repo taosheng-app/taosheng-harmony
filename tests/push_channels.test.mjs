@@ -83,3 +83,12 @@ test('Local HTTP, header names, provider origins and folder paths match the sele
   assert.ok(r.safeFolder('涛声/笔记'))
   for (const path of ['/abc','../abc','a//b','a/%2F/a','a#b']) assert.equal(r.safeFolder(path),false)
 })
+
+test('History-only topics stay hidden without imported data and do not mutate saved choices',()=>{
+  const {runtime:r}=channelHost()
+  const {plan}=r.newChannel(r.CHANNEL_KINDS[0],'test')
+  plan.sub.screenTime=true
+  assert.equal(r.enabledTopics(plan,false).includes('screenTime'),false)
+  assert.equal(r.enabledTopics(plan,true).includes('screenTime'),true)
+  assert.equal(plan.sub.screenTime,true)
+})

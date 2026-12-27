@@ -67,7 +67,10 @@ export class ScreenArchive {
 
   static available(files: string): boolean {
     const dir = files + '/screen-time/';
-    return fileIo.accessSync(dir + 'bounds.json') || fileIo.accessSync(dir + 'events.jsonl');
+    try {
+      return fileIo.accessSync(dir + 'bounds.json') || (fileIo.accessSync(dir + 'events.jsonl') &&
+        fileIo.statSync(dir + 'events.jsonl').size > 0);
+    } catch (_) { return false; }
   }
 
   async open(): Promise<void> {
