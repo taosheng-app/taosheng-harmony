@@ -2,14 +2,14 @@
   "string": [
     {"name": "ui_ab_hmos", "value": "TaoSheng for HarmonyOS"},
     {"name": "ui_ab_slogan", "value": "Listen, remember and reflect."},
-    {"name": "ui_ab_cap", "value": "What you can do"},
+    {"name": "ui_ab_cap", "value": "Key features"},
     {"name": "ui_ab_cap1", "value": "Listen throughout the day and keep recordings when speech is detected."},
     {"name": "ui_ab_cap2", "value": "Transcribe on this phone or use a cloud service."},
     {"name": "ui_ab_cap3", "value": "Use voiceprints to recognize yourself and people you know."},
     {"name": "ui_ab_cap4", "value": "Review tasks found in speech before adding them to your list."},
-    {"name": "ui_ab_cap5", "value": "Review snoring, coughs and speech in the morning report."},
+    {"name": "ui_ab_cap5", "value": "Review each day and week and see your sleep report in the morning"},
     {"name": "ui_ab_cap6", "value": "Ask questions and jump to the original transcript."},
-    {"name": "ui_ab_cap7", "value": "Organize daily records and back up locally or to WebDAV."},
+    {"name": "ui_ab_cap7", "value": "Schedule backups on your device, Nutstore, WebDAV or S3"},
     {"name": "ui_ab_cap8", "value": "Turn on location history to see places on your timeline."},
     {"name": "ui_ab_privacy", "value": "Privacy"},
     {"name": "ui_ab_local", "value": "Transcription runs on this phone by default. Cloud transcription or organization sends relevant audio or text to your chosen provider."},
@@ -26,7 +26,7 @@
     {"name": "ui_ab_env", "value": "Copy device details"},
     {"name": "ui_ab_copied", "value": "Device details copied"},
     {"name": "ui_ab_intro", "value": "For crashes, slow responses or recording issues, you can include a diagnostic report."},
-    {"name": "ui_ab_project", "value": "Project website"},
+    {"name": "ui_ab_project", "value": "Source code"},
     {"name": "ui_ab_github", "value": "Find source code, releases and issues on GitHub. Licensed under FSL-1.1-MIT."},
     {"name": "ui_ab_visit", "value": "Open ›"},
     {"name": "ui_ab_link", "value": "Couldn’t open the browser. Link copied."},
@@ -35,6 +35,9 @@
     {"name": "ui_ab_sharing", "value": "Choose how to share “{0}” in the share sheet."},
     {"name": "ui_ab_saved", "value": "Saved “{0}” to the selected location."},
     {"name": "ui_ab_cancel", "value": "Save canceled"},
-    {"name": "ui_ab_share_failed", "value": "Couldn’t share or save the file. Try again later."}
+    {"name": "ui_ab_share_failed", "value": "Couldn’t share or save the file. Try again later."},
+    {"name": "ui_ab_what", "value": "What is Taosheng?"},
+    {"name": "ui_ab_what_story", "value": "Your HarmonyOS phone can listen throughout the day, transcribe speech, identify speakers and organize conversations into tasks, plans and memories."},
+    {"name": "ui_ab_what_local", "value": "No extra hardware is needed. Record and transcribe offline without signing up."}
   ]
 }

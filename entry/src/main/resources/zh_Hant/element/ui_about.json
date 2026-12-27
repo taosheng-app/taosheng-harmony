@@ -2,14 +2,14 @@
   "string": [
     {"name": "ui_ab_hmos", "value": "濤聲 · 鴻蒙版"},
     {"name": "ui_ab_slogan", "value": "替你聽，替你記，替你想。"},
-    {"name": "ui_ab_cap", "value": "這個版本能做什麼"},
+    {"name": "ui_ab_cap", "value": "主要能做什麼"},
     {"name": "ui_ab_cap1", "value": "全天聆聽，按人聲活動保留錄音"},
     {"name": "ui_ab_cap2", "value": "在手機上轉寫，也可以選擇雲端服務"},
     {"name": "ui_ab_cap3", "value": "用聲紋區分自己、熟人和未辨識的說話人"},
     {"name": "ui_ab_cap4", "value": "從原話提取待辦，確認後加入清單"},
-    {"name": "ui_ab_cap5", "value": "監測夜間鼾聲、咳嗽和說話，早上查看報告"},
+    {"name": "ui_ab_cap5", "value": "每天、每週回顧，早上查看睡眠報告"},
     {"name": "ui_ab_cap6", "value": "在“問問”里提問，查看回答引用的原話"},
-    {"name": "ui_ab_cap7", "value": "每天整理記錄，備份到本機或 WebDAV"},
+    {"name": "ui_ab_cap7", "value": "定時備份到本機、堅果雲、WebDAV 或 S3 儲存"},
     {"name": "ui_ab_cap8", "value": "選擇開啟位置記錄，在時間線上查看足跡"},
     {"name": "ui_ab_privacy", "value": "隱私"},
     {"name": "ui_ab_local", "value": "預設在本機轉寫。使用雲端轉寫或整理時，所需錄音或文字會發送給你設定的服務商。"},
@@ -26,7 +26,7 @@
     {"name": "ui_ab_env", "value": "複製環境資訊"},
     {"name": "ui_ab_copied", "value": "環境資訊已複製"},
     {"name": "ui_ab_intro", "value": "回饋閃退、卡頓或錄音異常時，可以附上診斷包。"},
-    {"name": "ui_ab_project", "value": "項目首頁"},
+    {"name": "ui_ab_project", "value": "開放原始碼"},
     {"name": "ui_ab_github", "value": "可在項目首頁查看濤聲源碼、更新記錄和問題。許可協議為 FSL-1.1-MIT。"},
     {"name": "ui_ab_visit", "value": "打開 ›"},
     {"name": "ui_ab_link", "value": "沒打開瀏覽器，鏈接已複製"},
@@ -35,6 +35,9 @@
     {"name": "ui_ab_sharing", "value": "已打開分享面板，你可以選擇分享“{0}”"},
     {"name": "ui_ab_saved", "value": "已將“{0}”儲存到所選位置"},
     {"name": "ui_ab_cancel", "value": "已取消儲存"},
-    {"name": "ui_ab_share_failed", "value": "未能分享或儲存檔案，請稍後重試。"}
+    {"name": "ui_ab_share_failed", "value": "未能分享或儲存檔案，請稍後重試。"},
+    {"name": "ui_ab_what", "value": "濤聲是什麼"},
+    {"name": "ui_ab_what_story", "value": "一部鴻蒙手機就能全天收音，自動轉寫、區分說話者，把對話整理成待辦、約定和回憶。"},
+    {"name": "ui_ab_what_local", "value": "不用另買裝置。使用本機錄音和離線轉寫無需註冊。"}
   ]
 }

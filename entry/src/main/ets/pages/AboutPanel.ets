@@ -1,9 +1,3 @@
-/**
- * 关于涛声（P6）：版本、能做什么、隐私、更新日志、检查更新、问题反馈。
- *
- * 对齐原版 AboutPage 的信息结构，但按鸿蒙版的真实能力写；
- * 检查更新交给应用市场，问题反馈走本地诊断包，不依赖官方账号体系。
- */
 import { UiLanguage } from '../i18n/UiLanguage';
 import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
 import { common } from '@kit.AbilityKit';
@@ -24,8 +18,8 @@ const ABILITIES: AbilityLine[] = [
   { icon: '📴', text: $r('app.string.ui_ab_cap2') },
   { icon: '🧑‍🤝‍🧑', text: $r('app.string.ui_ab_cap3') },
   { icon: '✅', text: $r('app.string.ui_ab_cap4') },
-  { icon: '🌙', text: $r('app.string.ui_ab_cap5') },
   { icon: '💬', text: $r('app.string.ui_ab_cap6') },
+  { icon: '🌙', text: $r('app.string.ui_ab_cap5') },
   { icon: '☁️', text: $r('app.string.ui_ab_cap7') },
   { icon: '📍', text: $r('app.string.ui_ab_cap8') },
 ];
@@ -131,28 +125,27 @@ export struct AboutPanel {
           .width('100%').padding({ top: 14, bottom: 6 })
           .alignItems(HorizontalAlign.Center)
 
+          SectionCard({ title: $r('app.string.ui_ab_what') }) {
+            Column({ space: 6 }) {
+              Text($r('app.string.ui_ab_what_story')).fontSize(15).fontColor(AppColors.text).lineHeight(22)
+              Text($r('app.string.ui_ab_what_local')).fontSize(15).fontColor(AppColors.sub).lineHeight(22)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          }
+
           SectionCard({ title: $r('app.string.ui_ab_cap') }) {
             Column({ space: 8 }) {
               ForEach(ABILITIES, (a: AbilityLine) => {
                 Row({ space: 8 }) {
-                  Text(a.icon).fontSize(14).width(22)
-                  Text(a.text).fontSize(12).fontColor(AppColors.text).layoutWeight(1).lineHeight(18)
+                  Text(a.icon).fontSize(15).width(24)
+                  Text(a.text).fontSize(15).fontColor(AppColors.text).layoutWeight(1).lineHeight(22)
                 }.width('100%').alignItems(VerticalAlign.Top)
               }, (a: AbilityLine) => a.icon)
-              Row({ space: 6 }) {
-                Blank()
-                Text($r('app.string.ui_settings_guide')).fontSize(11).fontColor(AppColors.primary)
-                  .onClick(() => {
-                    AppStorage.setOrCreate<boolean>('showOnboarding', true);
-                    this.navigation.close();
-                  })
-              }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
           SectionCard({ title: $r('app.string.ui_ab_privacy') }) {
             Column({ space: 6 }) {
-              Text($r('app.string.ui_ab_local')).fontSize(12).fontColor(AppColors.text)
+              Text($r('app.string.ui_ab_local')).fontSize(14).lineHeight(21).fontColor(AppColors.text)
               Text($r('app.string.ui_ab_key'))
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)
               Text($r('app.string.ui_ab_logs'))
@@ -231,6 +224,12 @@ export struct AboutPanel {
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
+          Text($r('app.string.ui_settings_guide')).fontSize(14).fontColor(AppColors.primary)
+            .padding(10).width('100%').textAlign(TextAlign.Center)
+            .onClick(() => {
+              AppStorage.setOrCreate<boolean>('showOnboarding', true);
+              this.navigation.close();
+            })
           if (this.msg !== '') {
             Text(this.msg).fontSize(10).fontColor(AppColors.primary).width('100%')
               .padding({ left: 4, right: 4 })
