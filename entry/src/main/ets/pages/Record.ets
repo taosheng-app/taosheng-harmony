@@ -130,6 +130,14 @@ const AUTO_SUPPRESS_AFTER_DONE_MS: number = 6 * 3600 * 1000;
  *  这只是失控兜底，不是起床判定：正常起床由 WakeRules 证据（亮屏簇/拔电/拿起/醒满 30 分）收口，
  *  不再到点硬切——12-19 夜就是 6:00 窗口边界把已睡会话杀掉，误判成起床。 */
 const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
+/** 原版 WakeRules.deepNight 边界：18:00–次日 05:00 是深夜，醒着多久都不算“早上醒来”、不结束整夜。
+ *  12-27 23:35 就是缺了上界，亮屏 2 分钟被误判“早上醒来”，又被 6 小时 suppress 卡到 05:35，漏记约 6 小时。 */
+const AUTO_WAKE_END_MIN: number = 18 * 60;
+
+/** 早上收尾判定只允许在 05:00–17:59 生效；18:00 之后到午夜一律按深夜处理。 */
+function isMorningWakeMinute(minute: number): boolean {
+  return minute >= AUTO_WAKE_MIN && minute < AUTO_WAKE_END_MIN;
+}
 
 /** "22:30" -> 1350；非法值返回 -1。 */
 function clockMinute(s: string): number {
@@ -7093,7 +7101,7 @@ export struct RecordView {
         if (this.autoScreenOnSince === 0) {
           this.autoScreenOnSince = now;
         }
-        if (this.sleeping && minute >= AUTO_WAKE_MIN) {
+        if (this.sleeping && isMorningWakeMinute(minute)) {
           // 早晨亮屏按“簇”累计，对齐原版 WakeRules 的 CLUSTER=10 分钟：
           // 两段亮屏隔太久算另一次起床事件，重新计数。
           if (this.morningScreenEnd > 0 && now - this.morningScreenEnd > AUTO_SCREEN_CLUSTER_MS) {
@@ -7175,7 +7183,7 @@ export struct RecordView {
           // 保证白天手动开的小睡仍由人自己停。
           const curM: SleepSession | undefined = this.sleepTracker.current();
           const durM: number = curM !== undefined ? Math.max(0, now - curM.startMs) : 0;
-          if (screenOn && minute >= AUTO_WAKE_MIN &&
+          if (screenOn && isMorningWakeMinute(minute) &&
             this.morningScreenTotal() >= AUTO_SCREEN_ON_CANCEL_MS &&
             durM >= MANUAL_WAKE_MIN_MS) {
             log('sleep_manual_wake', `${durM}:${this.morningScreenTotal()}`);
@@ -7274,7 +7282,7 @@ export struct RecordView {
             this.autoStartedAt = now;
             const screenFor: number = this.autoScreenOnSince > 0 ? now - this.autoScreenOnSince : 0;
             // 早上亮屏且暂定已超半小时：按“早上醒来”收口，不能一直录到中午。
-            if (minute >= AUTO_WAKE_MIN && this.autoTentativeAt > 0 &&
+            if (isMorningWakeMinute(minute) && this.autoTentativeAt > 0 &&
               now - this.autoTentativeAt >= AUTO_EARLY_CANCEL_MS) {
               await this.stopSleep(false, '早上醒来');
               return;
@@ -7317,7 +7325,7 @@ export struct RecordView {
           this.selfAwakeAt = now;
           log('sleep_self_awake', `${this.selfTalkMs}:${now}`);
         }
-        if (this.selfAwakeAt > 0 &&
+        if (isMorningWakeMinute(minute) && this.selfAwakeAt > 0 &&
           now - this.selfAwakeAt >= AUTO_AWAKE_FINISH_MS &&
           now - Math.max(this.lastSnoreAt, this.selfAwakeAt) >= AUTO_AWAKE_FINISH_MS) {
           await this.stopSleep(false, '本人已起床');
@@ -7325,24 +7333,24 @@ export struct RecordView {
         }
         // 原版有“拿起手机”取消；加速度计识别到 pickup 后，早上亮屏满 30 秒即停止。
         // 不管走哪条判据结束，只要早上出现“人醒了”的证据就先把真实起床时刻记下来。
-        if (screenOn && minute >= AUTO_WAKE_MIN && this.morningWakeAt === 0) {
+        if (screenOn && isMorningWakeMinute(minute) && this.morningWakeAt === 0) {
           this.morningWakeAt = now;
           log('sleep_morning_evidence', `${now}`);
         }
         const pickedUp: boolean = this.autoPickupAt > 0 && now - this.autoPickupAt <= 5 * 60 * 1000;
-        if (screenOn && minute >= AUTO_WAKE_MIN && pickedUp &&
+        if (screenOn && isMorningWakeMinute(minute) && pickedUp &&
           this.autoScreenOnSince > 0 && now - this.autoScreenOnSince >= AUTO_WAKE_FAST_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
         }
         // 拿起手机，或夜里充电后早上拔电，都是醒来证据；亮屏满 30 秒即停止。
         const unplugged: boolean = this.autoUnplugAt > 0 && now - this.autoUnplugAt <= AUTO_WAKE_FRESH_MS;
-        if (screenOn && minute >= AUTO_WAKE_MIN && (pickedUp || unplugged) &&
+        if (screenOn && isMorningWakeMinute(minute) && (pickedUp || unplugged) &&
           this.autoScreenOnSince > 0 && now - this.autoScreenOnSince >= AUTO_WAKE_FAST_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
         }
-        if (screenOn && minute >= AUTO_WAKE_MIN &&
+        if (screenOn && isMorningWakeMinute(minute) &&
           this.morningScreenTotal() >= AUTO_SCREEN_ON_CANCEL_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
