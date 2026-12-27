@@ -95,6 +95,8 @@ import { CrashLog, CrashEntry } from '../core/CrashLog';
 import { Diagnostics } from '../core/Diagnostics';
 import { LocationTracker } from '../core/LocationStore';
 import { PlaybackStore } from '../core/PlaybackStore';
+import { applyPlayback, clipPolicy } from '../core/playback/ClipPolicy';
+import { PlaybackReview } from '../core/playback/PlaybackReview';
 import { EnvSound, EnvHourSound, EnvSpan } from '../core/EnvSound';
 import { Situation } from '../core/Situation';
 import { EnvSoundRules } from '../core/EnvSoundRules';
@@ -445,6 +447,8 @@ export struct RecordView {
   @State status: string = '初始化中…';
   /** 手动暂停的到点时刻（0 = 没暂停）。暂停期间状态行只认它，不被「已停止 / 整理中」等消息盖掉。 */
   @State pauseUntilUi: number = 0;
+  @StorageProp('playbackPaused') playbackPaused: boolean = false;
+  @StorageProp('playbackSwitchFailed') playbackError: boolean = false;
   @State segments: SegItem[] = [];
   @State cloudLines: CloudLine[] = [];
   @State pendingCount: number = 0;
@@ -3236,7 +3240,8 @@ export struct RecordView {
     if (sp.rows.length === 0) {
       return '';
     }
-    return this.rawSpanHasAudio(sp) ? '' : '录音已删';
+    if (sp.rows[0].playbackDigest === 1) return UiLanguage.text($r('app.string.ui_pl_wait'));
+    return this.rawSpanHasAudio(sp) ? '' : UiLanguage.text($r('app.string.ui_pl_audio_gone'));
   }
 
   /** 原版 RawTimeline 的按钮映射：首页首行 ⋯ 直接挂原生菜单。 */
@@ -4303,6 +4308,10 @@ export struct RecordView {
       const who: string = '';
       log('seg_who', `pending:0:${durSec.toFixed(1)}s`);
       const f: SegFile = SegmentStore.save(ctx, boosted, epoch, m.index);
+      if (clipPolicy(f.path).skip) {
+        this.spoolAck(ctx, spoolId);
+        return;
+      }
       const job: PendingJob = {
         id: f.id, path: f.path, day: f.day, startMs: f.startMs, attempts: 0, spkName: who,
         spkScore: 0, overlap: false, peakDb: f.peakDb,
@@ -4503,6 +4512,13 @@ export struct RecordView {
   /** #247 转写队列手动动作：设置页状态卡按钮与首页快捷入口都走这里（与自动链路同一队列）。 */
   private handleAsrHook(action: string): boolean {
     const ctx = getContext() as common.UIAbilityContext;
+    if (action.startsWith('speaker:')) {
+      const id = action.substring(8);
+      if (!PlaybackReview.queue(ctx, id.substring(0, 10), id, this.pending)) return false;
+      this.pendingCount = this.pending.length;
+      this.pumpUploads();
+      return true;
+    }
     if (action === 'ignore') {
       if (!AsrQueue.clearFailed(ctx)) {
         return false;
@@ -4767,7 +4783,7 @@ export struct RecordView {
     }
     const t0: number = Date.now();
     let sr: SpeakerResult;
-    const separate = AsrRouter.separateAt(ctx, job.startMs, job.importKind);
+    const separate = !clipPolicy(job.path).digest && AsrRouter.separateAt(ctx, job.startMs, job.importKind);
     if (!separate) {
       // #247 关闭「区分说话人与认人」或课堂模式/临时不区分期间：不做本机分人（更快更省电），原话不标说话人。
       sr = SpeakerAnalysis.unavailable('');
@@ -4823,6 +4839,7 @@ export struct RecordView {
     }
     // 卡 228：同人相邻短句出口兜底并回（对齐原版 ShortLines），再落盘。
     const joined: TranscriptRow[] = ShortLines.merge(rows);
+    applyPlayback(job, joined, res.durationMs);
     if (persist && job.importId) {
       SegmentStore.appendImported(ctx, job, joined);
     } else if (persist) {
@@ -4968,6 +4985,7 @@ export struct RecordView {
       return false;
     }
     const joined: TranscriptRow[] = ShortLines.merge(rows);
+    applyPlayback(job, joined, res.durationMs);
     for (let i = 0; i < joined.length; i++) {
       if (this.textLen(joined[i].text) === 0) {
         continue;
@@ -7243,6 +7261,10 @@ export struct RecordView {
       this.autoLog('watchdog_bg_lost', 1);
     }
     this.capture.checkLongTask();
+    if (PlaybackStore.paused) {
+      this.lastPcmAt = Date.now();
+      return;
+    }
     if (idleMs > 12000) {
       this.watchdogCount += 1;
       log('watchdog_mic_stall_ms', idleMs);
@@ -7365,6 +7387,8 @@ export struct RecordView {
 
   /** 首页状态胶囊文案（对齐原版 OverviewCard 的 HeadRow：专题优先，其次暂停/聆听/停止）。 */
   private heroStateText(): string {
+    if ((this.recording || this.sleeping) && this.playbackError) return UiLanguage.text($r('app.string.ui_pl_failed'));
+    if ((this.recording || this.sleeping) && this.playbackPaused) return UiLanguage.text($r('app.string.ui_pl_held'));
     if (this.topicId > 0) {
       return this.topicHomeTitleUi();
     }
@@ -8878,7 +8902,15 @@ export struct RecordView {
         }
       }.width('100%').margin({ top: 10 }).alignItems(HorizontalAlign.Start)
 
-      if (sp.waiting > 0 || sp.eventCount > 0) {
+      if (sp.rows.length && sp.rows[0].playbackDigest === 1 && !this.rawSelActive) {
+        Button($r('app.string.ui_pl_approve')).fontSize(13).height(38).margin({ top: 10 })
+          .fontColor(AppColors.primary).backgroundColor(AppColors.primarySoft)
+          .onClick(() => {
+            const ok = PlaybackReview.approve(getContext(this) as common.UIAbilityContext, sp.rows);
+            this.refreshToday();
+            promptAction.showToast({ message: ok ? UiLanguage.text($r('app.string.ui_pl_ready')) : UiLanguage.text($r('app.string.ui_pl_changed')) });
+          })
+      } else if (sp.waiting > 0 || sp.eventCount > 0) {
         Row({ space: 6 }) {
           if (sp.waiting > 0) {
             Row().width(6).height(6).borderRadius(3).backgroundColor(AppColors.amber)

@@ -72,6 +72,10 @@ export class RestoreImports {
     if (!segment) return;
     row['model'] = String(segment['asrSource'] || '');
     row['sourceSegment'] = Number(segment['id']);
+    const playback = Number(segment['playbackMillis']);
+    const decision = Number(segment['playbackDigest']);
+    if (Number.isSafeInteger(playback) && playback > 0) row['playbackMillis'] = playback;
+    if (decision === 1 || decision === 2) row['playbackDigest'] = decision;
     row['sourceStart'] = Number(segment['startAt']);
     row['sourceEnd'] = Number(segment['endAt']);
     const entry = this.imports.get(Number(segment['importRecordId']));

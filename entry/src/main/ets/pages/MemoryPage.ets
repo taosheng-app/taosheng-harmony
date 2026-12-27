@@ -926,6 +926,15 @@ export struct MemoryView {
       }
       const row: TranscriptRow = {
         id: i === 0 ? head.id : `${head.id}#p${i + 1}`,
+        playbackDigest: head.playbackDigest,
+        playbackMillis: head.playbackMillis,
+        sourceStart: head.sourceStart,
+        sourceEnd: head.sourceEnd,
+        sourceSegment: head.sourceSegment,
+        sourceEventId: head.sourceEventId,
+        sourceEventDay: head.sourceEventDay,
+        importId: head.importId,
+        importKind: head.importKind,
         day: head.day,
         startMs: cursor,
         durMs: dur,
@@ -1007,6 +1016,11 @@ export struct MemoryView {
       }
     }
     const rowsBefore: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, r.day);
+    if (snap.some((v: TranscriptRow): boolean => (v.playbackDigest ?? 0) !== (r.playbackDigest ?? 0) ||
+      (!!v.playbackDigest && (v.sourceSegment ?? v.id.split('#')[0]) !== (r.sourceSegment ?? r.id.split('#')[0])))) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_pl_merge')) });
+      return;
+    }
     const ok: boolean = SegmentStore.spliceRows(ctx, r.day, removeIds, rows);
     log('transcript_splice_save', `${removeIds.length}->${rows.length}:${ok ? 1 : 0}`);
     if (ok) {

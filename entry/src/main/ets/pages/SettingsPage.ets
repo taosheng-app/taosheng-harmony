@@ -17,6 +17,8 @@ import { LocationStore } from '../core/LocationStore';
 import { BackupHistory, BackupEntry } from '../core/BackupHistory';
 import { AsrPolicy } from '../common/AsrPolicy';
 import { OfficialAccount } from '../core/official/OfficialAccount';
+import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
+import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
 import { OfficialAudio } from '../core/official/OfficialAudio';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../core/AsrRouter';
 import { AsrQueue, QueueState } from '../core/AsrQueue';
@@ -2723,8 +2725,14 @@ export struct SettingsView {
     const ctx = getContext() as common.UIAbilityContext;
     const now: number = Date.now();
     const from: number = Privacy.recentStart(minutes, now);
-    const pv: PrivacyPreview = Privacy.previewRange(ctx, from, now);
-    if (pv.lines === 0) {
+    let pv: PrivacyPreview;
+    try {
+      pv = Privacy.previewRange(ctx, from, now);
+    } catch (_) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_pl_read_err')) });
+      return;
+    }
+    if (pv.lines === 0 && pv.audioMs === 0) {
       this.privacyMsg = `最近 ${minutes} 分钟里没有可删的原话（这一段没有录音段）。`;
       promptAction.showToast({ message: `最近 ${minutes} 分钟没有要删的` });
       return;
@@ -2742,7 +2750,13 @@ export struct SettingsView {
       ],
     }).then((res: promptAction.ShowDialogSuccessResponse) => {
       if (res.index === 1) {
-        const r: PrivacyResult = Privacy.deleteRecent(ctx, minutes);
+        let r: PrivacyResult;
+        try {
+          r = Privacy.deleteRecent(ctx, minutes, now);
+        } catch (_) {
+          promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_pl_changed')) });
+          return;
+        }
         this.itemCount = MemoryStore.loadItems(ctx).length;
         this.activeCount = MemoryStore.listTodos(ctx, false).length;
         this.privacyMsg = `已删最近 ${minutes} 分钟：原话 ${r.lines} 条 · 录音 ${r.parts} 段 · 事件 ${r.events} 件 · 提取 ${r.items} 条` +
@@ -3607,7 +3621,7 @@ export struct SettingsView {
             this.page = 'capture';
           }, true)
         this.menuRow(SettingsGlyph.Speaker, SettingsTints.playback, $r('app.string.ui_playback'),
-          $r('app.string.ui_as_usual'), true, () => {
+          playbackTitle(AppFlags.playback), true, () => {
             this.page = 'playback';
           })
         this.envMenuRow()
@@ -4000,16 +4014,10 @@ export struct SettingsView {
 
   @Builder
   playbackPage() {
-    SectionCard({ title: '外放声音', hint: '这台手机放的声音（刷视频、听音乐）' }) {
-      Row({ space: 8 }) {
-        Text('处理方式').fontSize(12).fontColor(AppColors.text).layoutWeight(1)
-        Text('照常记录').fontSize(12).fontColor(AppColors.sub)
-      }.width('100%')
-      Text('当前鸿蒙版固定「照常记录」：媒体声在转写与整理链路做防误记，尚未接入原版的「不录音 / 不转写 / 不整理 / 按应用单独设置」。')
-        .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-    }
+    PlaybackPolicyCard()
+    PlaybackReviewCard()
 
-    SectionCard({ title: '原声播放倍速（鸿蒙补充项）', hint: '只改快慢，不改音调' }) {
+    SectionCard({ title: $r('app.string.ui_pl_speed'), hint: $r('app.string.ui_pl_speed_note') }) {
       Row({ space: 6 }) {
         ForEach(SPEED_STEPS, (s: number) => {
           Button(`${s}`)
@@ -4022,11 +4030,11 @@ export struct SettingsView {
             .onClick(() => {
               this.playSpeed = s;
               Player.setSpeed(s);
-              this.msg = s === 1 ? '播放已回到正常速度' : `播放倍速 ${Player.label(s)}`;
+              this.msg = s === 1 ? UiLanguage.text($r('app.string.ui_pl_normal')) : UiLanguage.text($r('app.string.ui_pl_rate'), [Player.label(s)]);
             })
         }, (s: number) => `${s}`)
       }.width('100%')
-      Text('拔耳机、来电或被别的应用抢声音时，涛声会自动停，不会在后台继续响。')
+      Text($r('app.string.ui_pl_unplug'))
         .fontSize(10).fontColor(AppColors.faint).margin({ top: 6 })
     }
   }
@@ -4149,8 +4157,8 @@ export struct SettingsView {
     Column() {
       Row() {
         Column({ space: 2 }) {
-          Text('外放声音').fontSize(15).fontColor(AppColors.text)
-          Text('这台手机放的声音').fontSize(11).fontColor(AppColors.sub)
+          Text($r('app.string.ui_playback')).fontSize(15).fontColor(AppColors.text)
+          Text($r('app.string.ui_pl_route')).fontSize(11).fontColor(AppColors.sub)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         Text('›').fontSize(16).fontColor(AppColors.faint)
       }

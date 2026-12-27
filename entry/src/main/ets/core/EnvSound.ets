@@ -20,6 +20,7 @@ import {
 } from './EnvSoundRules';
 import { PendingJob, SegmentStore, TranscriptRow } from './SegmentStore';
 import { PlaybackStore } from './PlaybackStore';
+import { clipPolicy } from './playback/ClipPolicy';
 
 const TAG: string = 'TAOSHENG';
 const DOMAIN: number = 0x0001;
@@ -887,7 +888,8 @@ export class EnvSound {
       gapValid ? res.evidence.gaps : {} as Record<string, number>);
     const durMs: number = Math.max(0, EnvSound.wavDurationMs(job.path));
     const endAt: number = durMs > 0 ? job.startMs + durMs : job.startMs + Math.max(0, Math.round(durMs));
-    const playback: boolean = PlaybackStore.mostlyPlaybackAt(job.startMs, Math.max(1, endAt - job.startMs));
+    const playback: boolean = clipPolicy(job.path).digest > 0 ||
+      PlaybackStore.mostlyPlaybackAt(job.startMs, Math.max(1, endAt - job.startMs));
     const skip: boolean = dec.skip && !playback;
     const hold: boolean = dec.hold;
     const row: EnvRow = {
@@ -949,7 +951,7 @@ export class EnvSound {
       const id: string = rows[i].id;
       const hash: number = id.indexOf('#');
       const base: string = hash >= 0 ? id.substring(0, hash) : id;
-      if (held.get(base) === true) {
+      if (held.get(base) === true && rows[i].playbackDigest !== 2) {
         continue;
       }
       out.push(rows[i]);

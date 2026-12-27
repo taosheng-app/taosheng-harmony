@@ -1,5 +1,6 @@
 import { BackupPassword } from './backup/BackupPassword';
 import { BackupCatalog } from './backup/BackupCatalog';
+import { playbackMode, PLAYBACK_NORMAL } from './playback/PlaybackRules';
 import { speechPreference } from '../i18n/SpeechLanguage';
 /**
  * 设置持久化：档位 / 线程数 / arena 开关。
@@ -22,6 +23,7 @@ interface BackupIndexAt {
 
 /** 跨模块共享的自动开录开关（设置页写入，录音页读取）。 */
 export class AppFlags {
+  static playback: string = PLAYBACK_NORMAL;
   /** 启动即录：新装默认打开（打开 App 就进入聆听，不必再手动点开始）。 */
   static autoStart: boolean = true;
   static autoDigest: boolean = false;
@@ -365,6 +367,7 @@ export class Settings {
       AppFlags.onboardStep = obStep >= 0 && obStep <= 5 ? Math.floor(obStep) : 0;
       AppFlags.startChecklistDismissed = p.getSync(KEY_CHECKLIST_DISMISSED, false) as boolean;
       AppFlags.playerSpeed = Settings.cleanSpeed(p.getSync(KEY_PLAYER_SPEED, 1) as number);
+      AppFlags.playback = playbackMode(p.getSync('playbackMode', PLAYBACK_NORMAL) as string);
       const src: string = p.getSync(KEY_ASR_SOURCE, 'local') as string;
       AppFlags.asrSource = ['official', 'custom', 'doubao'].includes(src) ? src : 'local';
       AppFlags.doubaoPlan = p.getSync(KEY_DOUBAO_PLAN, true) as boolean;
@@ -558,6 +561,11 @@ export class Settings {
       return 15;
     }
     return n > 720 ? 720 : Math.floor(n);
+  }
+
+  static savePlayback(ctx: common.Context, mode: string): void {
+    AppFlags.playback = playbackMode(mode);
+    Settings.put(ctx, 'playbackMode', AppFlags.playback);
   }
 
   static saveAsrWifiOnly(ctx: common.Context, on: boolean): void {

@@ -5,6 +5,10 @@
  * 做法：每秒读一次系统当前活跃 AudioRenderer 的 streamUsage，
  * 记录时间跨度到 files/playback/<day>.jsonl；转写落盘时按时间重叠改标「外放」。
  */
+import { CaptureSwitch } from './playback/CaptureSwitch';
+import { SoundInterval, PlaybackPause, coveredMillis } from './playback/PlaybackRules';
+import { PlaybackReading, probeOutput } from './playback/OutputProbe';
+import { AppFlags } from './Settings';
 import { audio } from '@kit.AudioKit';
 import { media } from '@kit.MediaKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -25,6 +29,7 @@ export interface PlaybackSpan {
   start: number;
   end: number;
   kind: string;
+  audible?: boolean;
   // Restored playback metadata is historical only. Never resume a foreign session.
   sessionKey?: string;
   pkg?: string;
@@ -48,6 +53,16 @@ function dayKey(ms: number): string {
 }
 
 export class PlaybackStore {
+  private static gate: PlaybackPause = new PlaybackPause();
+  private static failures: Set<CaptureSwitch> = new Set<CaptureSwitch>();
+  private static consumers: Set<CaptureSwitch> = new Set<CaptureSwitch>();
+  private static previousDay: string = '';
+  private static previous: PlaybackSpan[] = [];
+  private static streamChange: (info: audio.AudioRendererChangeInfoArray) => void = () => {
+    if (PlaybackStore.timer !== -1) PlaybackStore.poll();
+  };
+  static paused: boolean = false;
+  static reading: PlaybackReading = { kind: '', count: 0, route: 'unknown', active: false, muted: false };
   static spans: PlaybackSpan[] = [];
   static loadedDay: string = '';
   static timer: number = -1;
@@ -69,6 +84,10 @@ export class PlaybackStore {
     PlaybackStore.timer = setInterval(() => {
       PlaybackStore.poll();
     }, POLL_MS);
+    try {
+      audio.getAudioManager().getStreamManager().on('audioRendererChange', PlaybackStore.streamChange);
+    } catch (_) {}
+    PlaybackStore.poll();
     log('playback_monitor_start', 1);
   }
 
@@ -77,6 +96,9 @@ export class PlaybackStore {
       clearInterval(PlaybackStore.timer);
       PlaybackStore.timer = -1;
     }
+    try {
+      audio.getAudioManager().getStreamManager().off('audioRendererChange', PlaybackStore.streamChange);
+    } catch (_) {}
     PlaybackStore.closeActive(Date.now());
     PlaybackStore.noteLocalStop();
     PlaybackStore.persist();
@@ -144,40 +166,34 @@ export class PlaybackStore {
     }
   }
 
+  static async attach(capture: CaptureSwitch): Promise<void> {
+    PlaybackStore.refresh();
+    PlaybackStore.consumers.add(capture);
+    try {
+      await capture.setPaused(PlaybackStore.paused);
+    } catch (e) {
+      PlaybackStore.consumers.delete(capture);
+      throw e as Error;
+    }
+  }
+
+  static detach(capture: CaptureSwitch): void {
+    PlaybackStore.consumers.delete(capture);
+    if (PlaybackStore.failures.delete(capture)) AppStorage.setOrCreate('playbackSwitchFailed', PlaybackStore.failures.size > 0);
+  }
+
+  static refresh(): void {
+    if (PlaybackStore.timer !== -1) PlaybackStore.poll();
+  }
+
   private static currentKind(): string {
     try {
-      const mgr: audio.AudioStreamManager = audio.getAudioManager().getStreamManager();
-      const arr: audio.AudioRendererChangeInfoArray = mgr.getCurrentAudioRendererInfoArraySync();
+      PlaybackStore.reading = probeOutput();
       PlaybackStore.probeN++;
-      if (arr.length === 0) {
-        PlaybackStore.emptyN++;
-      }
-      for (let i = 0; i < arr.length; i++) {
-        const u: number = Number(arr[i].rendererInfo.usage);
-        if (u === Number(audio.StreamUsage.STREAM_USAGE_VOICE_ASSISTANT)) {
-          return 'assistant';
-        }
-        if (u === Number(audio.StreamUsage.STREAM_USAGE_VOICE_COMMUNICATION)) {
-          return 'call';
-        }
-        if (u === Number(audio.StreamUsage.STREAM_USAGE_VOICE_MESSAGE)) {
-          return 'voice_msg';
-        }
-      }
-      for (let i = 0; i < arr.length; i++) {
-        const u: number = Number(arr[i].rendererInfo.usage);
-        if (u === Number(audio.StreamUsage.STREAM_USAGE_MUSIC) ||
-          u === Number(audio.StreamUsage.STREAM_USAGE_MOVIE) ||
-          u === Number(audio.StreamUsage.STREAM_USAGE_AUDIOBOOK) ||
-          u === Number(audio.StreamUsage.STREAM_USAGE_GAME) ||
-          u === Number(audio.StreamUsage.STREAM_USAGE_MEDIA)) {
-          return 'media';
-        }
-      }
-      return '';
-    } catch (e) {
-      const err = e as BusinessError;
-      log('playback_probe_error', `${err.code}:${err.message}`);
+      if (!PlaybackStore.reading.count) PlaybackStore.emptyN++;
+      return PlaybackStore.reading.kind;
+    } catch (_) {
+      PlaybackStore.reading = { kind: '', count: 0, route: 'unknown', active: false, muted: false };
       return '';
     }
   }
@@ -189,9 +205,25 @@ export class PlaybackStore {
       PlaybackStore.closeActive(now);
       PlaybackStore.persist();
       PlaybackStore.spans = [];
+      PlaybackStore.previousDay = '';
       PlaybackStore.loadedDay = day;
     }
     const kind: string = PlaybackStore.currentKind();
+    const paused = PlaybackStore.gate.update(AppFlags.playback, !!kind, now);
+    if (paused !== PlaybackStore.paused) {
+      PlaybackStore.paused = paused;
+      AppStorage.setOrCreate('playbackPaused', paused);
+    }
+    PlaybackStore.consumers.forEach((c: CaptureSwitch): void => {
+      c.setPaused(paused).then(() => {
+        if (PlaybackStore.failures.delete(c)) AppStorage.setOrCreate('playbackSwitchFailed', PlaybackStore.failures.size > 0);
+      }).catch(() => {
+        if (!PlaybackStore.consumers.has(c) || PlaybackStore.failures.has(c)) return;
+        PlaybackStore.failures.add(c);
+        AppStorage.setOrCreate('playbackSwitchFailed', true);
+        log('playback_switch_failed', paused ? 1 : 0);
+      });
+    });
     if (kind !== '') {
       if (PlaybackStore.activeStart === 0) {
         PlaybackStore.activeStart = now;
@@ -218,7 +250,7 @@ export class PlaybackStore {
     const a: number = PlaybackStore.activeStart - PAD_MS;
     const b: number = now + PAD_MS;
     if (b > a) {
-      PlaybackStore.spans.push({ start: a, end: b, kind: PlaybackStore.activeKind });
+      PlaybackStore.spans.push({ start: a, end: b, kind: PlaybackStore.activeKind, audible: true });
       log('playback_span', `${PlaybackStore.activeKind}:${Math.round((b - a) / 1000)}s`);
     }
     PlaybackStore.activeStart = 0;
@@ -228,22 +260,22 @@ export class PlaybackStore {
 
   /** 返回与转写段落重叠的外放类型；本机播放返回 local，系统外放返回 assistant/media 等。 */
   static kindAt(startMs: number, durMs: number): string {
-    if (PlaybackStore.ctx && PlaybackStore.loadedDay !== dayKey(startMs)) {
-      PlaybackStore.load(PlaybackStore.ctx, dayKey(startMs));
-    }
+    const spans = PlaybackStore.atDay(dayKey(startMs));
     const a: number = startMs - PAD_MS;
     const b: number = startMs + Math.max(0, durMs) + PAD_MS;
     // 正在播放的本机试听还没落 span，先按 [localStart, now+PAD] 算重叠。
     if (PlaybackStore.localStart > 0 && a < Date.now() + PAD_MS && b > PlaybackStore.localStart - PAD_MS) {
       return 'local';
     }
-    for (let i = 0; i < PlaybackStore.spans.length; i++) {
-      const s: PlaybackSpan = PlaybackStore.spans[i];
+    let kind = PlaybackStore.activeStart > 0 && a < Date.now() + PAD_MS && b > PlaybackStore.activeStart - PAD_MS ?
+      PlaybackStore.activeKind : '';
+    for (const s of spans) {
       if (a < s.end && b > s.start) {
-        return s.kind;
+        if (s.kind === 'local') return 'local';
+        if (!kind) kind = s.kind;
       }
     }
-    return '';
+    return kind;
   }
 
   static isLocalAt(startMs: number, durMs: number): boolean {
@@ -255,33 +287,38 @@ export class PlaybackStore {
     return PlaybackStore.kindAt(startMs, durMs) !== '';
   }
 
-  /** 手机外放是否占了这段的大半（> 一半时长）；环境音跳过只对不属于外放主的片段生效。 */
+  /** 已确认扬声器输出按实际时间计算，不把轮询保护时间计入是否跳过转写的判断。 */
+  static overlap(start: number, duration: number, verifiedOnly: boolean = false): number {
+    if (duration <= 0) return 0;
+    const spans: SoundInterval[] = [];
+    const now = Date.now();
+    if (PlaybackStore.activeStart > 0) spans.push({ start: PlaybackStore.activeStart, end: now });
+    if (!verifiedOnly && PlaybackStore.localStart > 0) {
+      spans.push({ start: PlaybackStore.localStart - PAD_MS, end: now + PAD_MS });
+    }
+    const days = new Set<string>([dayKey(start), dayKey(start + duration)]);
+    days.forEach((date: string) => {
+      for (const s of PlaybackStore.atDay(date)) {
+        if (verifiedOnly && !s.audible) continue;
+        if (s.start >= start + duration || s.end <= start) continue;
+        const pad = verifiedOnly ? PAD_MS : 0;
+        spans.push({ start: s.start + pad, end: s.end - pad });
+      }
+    });
+    return coveredMillis(start, duration, spans);
+  }
+
   static mostlyPlaybackAt(startMs: number, durMs: number): boolean {
-    if (durMs <= 0) {
-      return false;
+    return durMs > 0 && PlaybackStore.overlap(startMs, durMs) * 2 > durMs;
+  }
+
+  private static atDay(day: string): PlaybackSpan[] {
+    if (day === PlaybackStore.loadedDay || !PlaybackStore.ctx) return PlaybackStore.spans;
+    if (PlaybackStore.previousDay !== day) {
+      PlaybackStore.previous = PlaybackStore.readDay(PlaybackStore.ctx, day);
+      PlaybackStore.previousDay = day;
     }
-    if (PlaybackStore.ctx && PlaybackStore.loadedDay !== dayKey(startMs)) {
-      PlaybackStore.load(PlaybackStore.ctx, dayKey(startMs));
-    }
-    const a: number = startMs;
-    const b: number = startMs + durMs;
-    let overlap: number = 0;
-    if (PlaybackStore.localStart > 0) {
-      const ls: number = PlaybackStore.localStart - PAD_MS;
-      const le: number = Date.now() + PAD_MS;
-      const o: number = Math.min(b, le) - Math.max(a, ls);
-      if (o > 0) {
-        overlap += o;
-      }
-    }
-    for (let i = 0; i < PlaybackStore.spans.length; i++) {
-      const s: PlaybackSpan = PlaybackStore.spans[i];
-      const o: number = Math.min(b, s.end) - Math.max(a, s.start);
-      if (o > 0) {
-        overlap += o;
-      }
-    }
-    return overlap * 2 > durMs;
+    return PlaybackStore.previous;
   }
 
   private static path(ctx: common.Context, day: string): string {
@@ -291,10 +328,15 @@ export class PlaybackStore {
   static load(ctx: common.Context, day: string): void {
     PlaybackStore.ctx = ctx as common.UIAbilityContext;
     PlaybackStore.loadedDay = day;
-    PlaybackStore.spans = [];
+    PlaybackStore.previousDay = '';
+    PlaybackStore.spans = PlaybackStore.readDay(ctx, day);
+  }
+
+  private static readDay(ctx: common.Context, day: string): PlaybackSpan[] {
+    const list: PlaybackSpan[] = [];
     const p: string = PlaybackStore.path(ctx, day);
     if (!fileIo.accessSync(p)) {
-      return;
+      return list;
     }
     try {
       const f: fileIo.File = fileIo.openSync(p, fileIo.OpenMode.READ_ONLY);
@@ -312,16 +354,17 @@ export class PlaybackStore {
         try {
           const o: PlaybackSpan = JSON.parse(s) as PlaybackSpan;
           if (o.end > o.start) {
-            PlaybackStore.spans.push(o);
+            list.push(o);
           }
         } catch (e) {
           // 单行坏了不影响其它跨度
         }
       }
-      log('playback_loaded', `${day}:${PlaybackStore.spans.length}`);
+      log('playback_loaded', `${day}:${list.length}`);
     } catch (e) {
       log('playback_load_error', `${e}`);
     }
+    return list;
   }
 
   private static persist(): void {

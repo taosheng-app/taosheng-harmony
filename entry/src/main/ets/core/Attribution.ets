@@ -491,7 +491,14 @@ export class Attribution {
       const rg: MediaRange | undefined = Attribution.rangeOf(r.startMs, ranges);
       let label: string = 'people';
       let why: string = '';
-      if (r.spkName === '外放') {
+      if (r.playbackDigest === 1) {
+        label = 'broadcast';
+        why = 'playback_held';
+      } else if (r.playbackDigest === 2) {
+        // 准许整理，仍保留外放来源，不当成用户的声纹。
+        label = 'people';
+        why = 'playback_allowed';
+      } else if (r.spkName === '外放') {
         label = 'broadcast';
         why = 'external';
       } else if (blocks.has(r.id)) {

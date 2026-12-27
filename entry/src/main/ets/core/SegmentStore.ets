@@ -8,6 +8,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PlaybackStore } from './PlaybackStore';
+import { clipPolicy, clipPrefix } from './playback/ClipPolicy';
+import { AppFlags } from './Settings';
 import { AudioPrep } from './AudioPrep';
 import { AtomicFile } from './AtomicFile';
 import { collectReadyPcm } from './SpoolRecovery';
@@ -50,6 +52,9 @@ export interface PendingJob {
 }
 
 export interface TranscriptRow {
+  /** 0 非主要外放，1 仅转写，2 允许整理。跨端沿用录音片段的决定。 */
+  playbackDigest?: number;
+  playbackMillis?: number;
   /** 还原来源分段与事件关联，不包含原设备的路径或任务。 */
   sourceSegment?: number;
   sourceStart?: number;
@@ -175,7 +180,9 @@ export class SegmentStore {
       fileIo.mkdirSync(dir, true);
     }
     const id: string = `${day}_${startMs}_${index}`;
-    const path: string = `${dir}/${timeKey(startMs)}_${startMs}_${index}.wav`;
+    const duration = Math.round(samples.length * 1000 / SAMPLE_RATE);
+    const prefix = clipPrefix(AppFlags.playback, duration, PlaybackStore.overlap(startMs, duration, true));
+    const path: string = `${dir}/${prefix}${timeKey(startMs)}_${startMs}_${index}.wav`;
     const i16: Int16Array = new Int16Array(samples.length);
     let peak: number = 0;
     for (let i = 0; i < samples.length; i++) {
@@ -195,7 +202,7 @@ export class SegmentStore {
       path: path,
       day: day,
       startMs: startMs,
-      durMs: Math.round(samples.length * 1000 / SAMPLE_RATE),
+      durMs: duration,
       peakDb: peakDb,
     };
     log('seg_saved', `${id}:${out.durMs}ms:${peakDb}dB`);
@@ -341,7 +348,7 @@ export class SegmentStore {
   }
 
   /** 读 WAV 头算时长：优先 dataSize/byteRate；头不可读时按本应用固定 PCM16 单声道 16k 用文件大小兜底。 */
-  private static readWavDurationMs(path: string): number {
+  static readWavDurationMs(path: string): number {
     let fd: number = -1;
     try {
       const st = fileIo.statSync(path);
@@ -870,7 +877,10 @@ export class SegmentStore {
       }
       try {
         const job: PendingJob = SegmentStore.recoveryJob(ctx, pcmPath, startMs, 9000 + recovered);
-        if (!queued.has(job.path)) {
+        if (clipPolicy(job.path).skip) {
+          // 录音本身已持久化，重启时仍尊重“不转写”。
+          log('spool_playback_held', base);
+        } else if (!queued.has(job.path)) {
           jobs.push(job);
           if (!SegmentStore.savePending(ctx, jobs)) {
             jobs.pop();

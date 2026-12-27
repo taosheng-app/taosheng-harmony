@@ -118,6 +118,10 @@ function exportFlags(settings: Values, src: Values): void {
   setValue(settings, 'transcribe', 'useLocal.Custom', 'boolean', src['customUseLocal']);
   setValue(settings, 'transcribe', 'useLocal.Doubao', 'boolean', src['doubaoUseLocal']);
   setValue(settings, 'transcribe', 'realtime', 'boolean', src['asrRealtime']);
+  if (src['playbackMode'] !== undefined) {
+    setValue(settings, 'transcribe', 'playbackMode', 'string', src['playbackMode']);
+    setValue(settings, 'transcribe', 'playbackDefault085', 'boolean', true);
+  }
   setValue(settings, 'transcribe', 'interval', 'int', src['asrIntervalMin']);
   if (typeof src['autoPushAt'] === 'string') {
     const at = timePoints(src['autoPushAt'] as string);

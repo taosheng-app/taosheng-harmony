@@ -128,6 +128,12 @@ export class ShortLines {
       const merged: TranscriptRow = {
         id: last.id,
         day: last.day,
+        importId: last.importId,
+        importKind: last.importKind,
+        sourceStart: last.sourceStart,
+        sourceEnd: last.sourceEnd,
+        playbackMillis: last.playbackMillis,
+        playbackDigest: last.playbackDigest,
         startMs: last.startMs,
         durMs: endMs - last.startMs,
         text: left + sep + right,

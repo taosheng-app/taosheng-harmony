@@ -1,0 +1,21 @@
+{
+  "string": [
+    {"name": "ui_pl_review", "value": "未转写的外放录音"},
+    {"name": "ui_pl_review_info", "value": "选择一段在本机补转。转写后可在原话里单独允许整理。原声按录音保留期限清理。"},
+    {"name": "ui_pl_none", "value": "这天没有待补转的录音"},
+    {"name": "ui_pl_repair", "value": "本机补转"},
+    {"name": "ui_pl_pending", "value": "已加入本机转写队列"},
+    {"name": "ui_pl_read_err", "value": "暂时无法读取录音，请稍后再试"},
+    {"name": "ui_pl_changed", "value": "录音或原话已变动，请刷新再试"},
+    {"name": "ui_pl_approve", "value": "允许这段参与整理"},
+    {"name": "ui_pl_ready", "value": "这段会参与下次整理"},
+    {"name": "ui_pl_wait", "value": "外放 · 暂不整理"},
+    {"name": "ui_pl_back", "value": "前一天"},
+    {"name": "ui_pl_next", "value": "后一天"},
+    {"name": "ui_pl_preview", "value": "试听"},
+    {"name": "ui_pl_route", "value": "这台手机放的声音"},
+    {"name": "ui_pl_playerr", "value": "这段原声暂时无法播放"},
+    {"name": "ui_pl_audio_gone", "value": "录音已删"},
+    {"name": "ui_pl_merge", "value": "这两句的外放处理方式不同，请分开编辑"}
+  ]
+}

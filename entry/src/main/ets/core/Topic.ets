@@ -788,7 +788,8 @@ export class Topic {
     return true;
   }
 
-  static outside(ctx: common.Context, rows: TranscriptRow[]): TranscriptRow[] {
+  static outside(ctx: common.Context, all: TranscriptRow[]): TranscriptRow[] {
+    const rows = all.filter((row: TranscriptRow): boolean => row.playbackDigest !== 1);
     const list: TopicRec[] = Topic.load(ctx);
     const spans: TopicRec[] = [];
     for (let i = 0; i < list.length; i++) {

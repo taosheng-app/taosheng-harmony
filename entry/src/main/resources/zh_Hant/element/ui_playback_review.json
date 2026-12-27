@@ -1,0 +1,21 @@
+{
+  "string": [
+    {"name": "ui_pl_review", "value": "未轉寫的外放錄音"},
+    {"name": "ui_pl_review_info", "value": "選擇一段在本機補轉。轉寫後可在原話裡單獨允許整理。原聲按錄音保留期限清理。"},
+    {"name": "ui_pl_none", "value": "這天沒有待補轉的錄音"},
+    {"name": "ui_pl_repair", "value": "本機補轉"},
+    {"name": "ui_pl_pending", "value": "已加入本機轉寫隊列"},
+    {"name": "ui_pl_read_err", "value": "暫時無法讀取錄音，請稍後再試"},
+    {"name": "ui_pl_changed", "value": "錄音或原話已變動，請刷新再試"},
+    {"name": "ui_pl_approve", "value": "允許這段參與整理"},
+    {"name": "ui_pl_ready", "value": "這段會參與下次整理"},
+    {"name": "ui_pl_wait", "value": "外放 · 暫不整理"},
+    {"name": "ui_pl_back", "value": "前一天"},
+    {"name": "ui_pl_next", "value": "後一天"},
+    {"name": "ui_pl_preview", "value": "試聽"},
+    {"name": "ui_pl_route", "value": "這台手機放的聲音"},
+    {"name": "ui_pl_playerr", "value": "這段原聲暫時無法播放"},
+    {"name": "ui_pl_audio_gone", "value": "錄音已刪"},
+    {"name": "ui_pl_merge", "value": "這兩句的外放處理方式不同，請分開編輯"}
+  ]
+}

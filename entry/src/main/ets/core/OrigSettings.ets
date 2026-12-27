@@ -216,6 +216,16 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
   }
 
   const tr: Record<string, Object> = group(settings, 'transcribe');
+  const playback = sStr(tr, 'playbackMode', '');
+  if (['NoRecord', 'Skip', 'Transcribe', 'Digest'].includes(playback)) {
+    out['playbackMode'] = playback;
+  } else if (!playback) {
+    const skip = sBool(tr, 'skipPlayback');
+    const keep = sBool(tr, 'includePlaybackDigest');
+    if (skip !== undefined || keep !== undefined) {
+      out['playbackMode'] = keep ? 'Digest' : skip === false ? 'Transcribe' : 'Skip';
+    }
+  }
   const src: string = sStr(tr, 'source', '');
   if (src.toLowerCase() === 'local') out['asrSource'] = 'local';
   const lang = sStr(tr, 'localLanguage', '');

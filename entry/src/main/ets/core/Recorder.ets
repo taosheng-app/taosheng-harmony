@@ -5,6 +5,7 @@
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { CaptureSwitch } from './playback/CaptureSwitch';
 import { PlaybackStore } from './PlaybackStore';
 
 const SAMPLE_RATE: number = 16000;
@@ -78,6 +79,7 @@ interface PcmBlock {
 
 export class Recorder {
   private capturer: audio.AudioCapturer | undefined = undefined;
+  private gate?: CaptureSwitch;
   private running: boolean = false;
   private seq: number = 0;
   private samples: number = 0;
@@ -125,7 +127,7 @@ export class Recorder {
   }
 
   private handle(buffer: ArrayBuffer): void {
-    if (!this.running || (this.sinks.length === 0 && MicBus.taps.length === 0)) {
+    if (!this.running || !this.gate?.accepting || (this.sinks.length === 0 && MicBus.taps.length === 0)) {
       return;
     }
     const i16: Int16Array = new Int16Array(buffer);
@@ -221,7 +223,11 @@ export class Recorder {
     this.draining = false;
     this.overrunSamples = 0;
     try {
-      await this.capturer.start();
+      const device = this.capturer;
+      const gate = new CaptureSwitch(() => device.start(), () => device.stop());
+      this.gate = gate;
+      await PlaybackStore.attach(gate);
+      if (this.gate !== gate) throw new Error('stopped');
       this.running = true;
       MicBus.producers += 1;
     } catch (e) {
@@ -283,6 +289,9 @@ export class Recorder {
   async stop(): Promise<void> {
     const wasRunning: boolean = this.running;
     this.running = false;
+    const gate = this.gate;
+    this.gate = undefined;
+    if (gate) PlaybackStore.detach(gate);
     if (wasRunning && MicBus.producers > 0) {
       MicBus.producers -= 1;
     }
@@ -296,9 +305,9 @@ export class Recorder {
       this.pending = [];
       this.pendingSamples = 0;
     }
-    if (this.capturer) {
+    if (gate) {
       try {
-        await this.capturer.stop();
+        await gate.close();
       } catch (e) {
         const err = e as BusinessError;
         console.error(`capturer stop failed: ${err.code} ${err.message}`);

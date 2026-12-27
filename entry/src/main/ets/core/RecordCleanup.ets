@@ -64,7 +64,7 @@ export class RecordCleanup {
         }
       }
     }
-    const preview: PrivacyPreview = Privacy.previewRange(ctx, from, until);
+    const preview: PrivacyPreview = Privacy.previewRange(ctx, from, until, false);
     return { from: from, until: until, versions: versions, preview: preview };
   }
 

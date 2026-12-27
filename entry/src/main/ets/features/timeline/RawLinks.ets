@@ -88,7 +88,7 @@ export class RawLinks {
         const e = link.event;
         seen.add(e.sourceEventId ? 'source-' + e.sourceEventId : link.day + '-' + e.from + '-' + e.to);
       } else if (row.sourceEventId) seen.add('source-' + row.sourceEventId);
-      else if (this.pending.has(row.id)) result.waiting++;
+      else if (row.playbackDigest !== 1 && this.pending.has(row.id)) result.waiting++;
     }
     result.count = seen.size;
     return result;
@@ -107,7 +107,11 @@ export function speechSpans(rows: TranscriptRow[]): SpeechSpan[] {
     const end = begin + Math.max(0, row.durMs);
     const file = row.importId ?? '';
     let span: SpeechSpan | undefined = file ? imports.get(file) : live;
-    if (!span || (!file && (!begin || !span.end || begin - span.end > 300000))) {
+    const head = span?.rows[0];
+    const held = head?.playbackDigest === 1 || row.playbackDigest === 1;
+    const split = held && head && (head.playbackDigest !== row.playbackDigest ||
+      (head.sourceSegment ?? head.id.split('#')[0]) !== (row.sourceSegment ?? row.id.split('#')[0]));
+    if (!span || split || (!file && (!begin || !span.end || begin - span.end > 300000))) {
       span = { start: begin, end: end, rows: [] };
       if (file) imports.set(file, span);
       else live = span;

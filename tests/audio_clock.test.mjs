@@ -48,6 +48,7 @@ test('恢复录音和按住说话不收取加入前的积压语音，收尾只�
   const listener = values => ({ onPcm: (_, seq) => values.push(seq) })
   const capture = listener(current), tap = listener(quick)
   recorder.running = true
+  recorder.gate = { accepting:true }
   recorder.addSink(listener(keeper))
   emit()
   recorder.addSink(capture)
@@ -75,6 +76,7 @@ test('没有录音任务时仍可单独使用按住说话，松开后不保留�
   const result = []
   const tap = { onPcm: (_, seq) => result.push(seq) }
   rec.running = true
+  rec.gate = { accepting:true }
   MicBus.add(tap)
   rec.handle(new Int16Array([12, 1]).buffer)
   MicBus.remove(tap)

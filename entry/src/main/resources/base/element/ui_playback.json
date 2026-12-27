@@ -1,0 +1,25 @@
+{
+  "string": [
+    {"name": "ui_pl_hint", "value": "这台手机放的音乐、视频和语音"},
+    {"name": "ui_pl_pause", "value": "不录音"},
+    {"name": "ui_pl_skip", "value": "不转写"},
+    {"name": "ui_pl_text", "value": "不整理"},
+    {"name": "ui_pl_method", "value": "处理方式"},
+    {"name": "ui_pl_pause_info", "value": "检测到外放时暂停麦克风，停播两秒后继续。暂停期间也录不到身边的人说话。"},
+    {"name": "ui_pl_skip_info", "value": "外放占一半以上的录音保留原声，不自动转写。你可以单独补转。"},
+    {"name": "ui_pl_text_info", "value": "外放占一半以上的录音只转成原话，不自动整理成事件或回顾。"},
+    {"name": "ui_pl_all_info", "value": "照常转写和整理，保留外放标记和原有的防误记处理。"},
+    {"name": "ui_pl_system", "value": "只在系统能确认扬声器正在发声时生效。耳机、静音和暂停播放不触发。电视和其他设备的声音请在「环境声音」中设置。"},
+    {"name": "ui_pl_held", "value": "外放暂停中"},
+    {"name": "ui_pl_on", "value": "检测到外放"},
+    {"name": "ui_pl_mute", "value": "媒体已静音"},
+    {"name": "ui_pl_other", "value": "当前通过其他设备播放"},
+    {"name": "ui_pl_off", "value": "未检测到外放"},
+    {"name": "ui_pl_speed", "value": "原声播放倍速"},
+    {"name": "ui_pl_speed_note", "value": "只改快慢，不改音调"},
+    {"name": "ui_pl_unplug", "value": "拔耳机、来电或被别的应用抢声音时，涛声会自动停，不会在后台继续响。"},
+    {"name": "ui_pl_normal", "value": "播放已回到正常速度"},
+    {"name": "ui_pl_rate", "value": "播放倍速 {0}"},
+    {"name": "ui_pl_failed", "value": "麦克风切换失败，正在重试"}
+  ]
+}

@@ -17,6 +17,7 @@ import { RedoJournal } from './RedoJournal';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { AtomicFile } from './AtomicFile';
+import { PlaybackReview } from './playback/PlaybackReview';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DigestEvent, DigestItem } from './Digest';
 import { MemoryStore } from './MemoryStore';
@@ -81,7 +82,8 @@ export class Privacy {
   }
 
   /** 预览：这段区间里会被删掉多少条原话、多长时间、几件事、几条提取。 */
-  static previewRange(ctx: common.Context, from: number, until: number): PrivacyPreview {
+  static previewRange(ctx: common.Context, from: number, until: number,
+    includePending: boolean = true): PrivacyPreview {
     let a: number = from;
     let b: number = until;
     if (a > b) {
@@ -90,6 +92,9 @@ export class Privacy {
       b = t;
     }
     const out: PrivacyPreview = emptyPreview();
+    if (includePending) {
+      for (const clip of PlaybackReview.range(ctx, a, b, false)) out.audioMs += clip.duration;
+    }
     const days: string[] = MemoryStore.allDays(ctx);
     for (let d = 0; d < days.length; d++) {
       const day: string = days[d];
@@ -179,6 +184,7 @@ export class Privacy {
     }
     if (includePending) {
       total.parts += Privacy.dropPending(ctx, a, b);
+      total.parts += PlaybackReview.range(ctx, a, b, true).length;
     }
     log('privacy_delete_range', `${a}~${b}:${total.parts}p/${total.lines}l/${total.events}e/${total.items}i/${total.marks}m/${total.stars}s`);
     return total;

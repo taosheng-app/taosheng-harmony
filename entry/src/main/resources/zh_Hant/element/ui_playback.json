@@ -1,0 +1,25 @@
+{
+  "string": [
+    {"name": "ui_pl_hint", "value": "這台手機放的音樂、影片和語音"},
+    {"name": "ui_pl_pause", "value": "不錄音"},
+    {"name": "ui_pl_skip", "value": "不轉寫"},
+    {"name": "ui_pl_text", "value": "不整理"},
+    {"name": "ui_pl_method", "value": "處理方式"},
+    {"name": "ui_pl_pause_info", "value": "檢測到外放時暫停麥克風，停播兩秒後繼續。暫停期間也錄不到身邊的人說話。"},
+    {"name": "ui_pl_skip_info", "value": "外放佔一半以上的錄音保留原聲，不自動轉寫。你可以單獨補轉。"},
+    {"name": "ui_pl_text_info", "value": "外放佔一半以上的錄音只轉成原話，不自動整理成事件或回顧。"},
+    {"name": "ui_pl_all_info", "value": "照常轉寫和整理，保留外放標記和原有的防誤記處理。"},
+    {"name": "ui_pl_system", "value": "只在系統能確認揚聲器正在發聲時生效。耳機、靜音和暫停播放不觸發。電視和其他設備的聲音請在「環境聲音」中設定。"},
+    {"name": "ui_pl_held", "value": "外放暫停中"},
+    {"name": "ui_pl_on", "value": "檢測到外放"},
+    {"name": "ui_pl_mute", "value": "媒體已靜音"},
+    {"name": "ui_pl_other", "value": "目前通過其他設備播放"},
+    {"name": "ui_pl_off", "value": "未檢測到外放"},
+    {"name": "ui_pl_speed", "value": "原聲播放倍速"},
+    {"name": "ui_pl_speed_note", "value": "只改快慢，不改音調"},
+    {"name": "ui_pl_unplug", "value": "拔耳機、來電或被別的應用搶聲音時，濤聲會自動停，不會在後台繼續響。"},
+    {"name": "ui_pl_normal", "value": "播放已回到正常速度"},
+    {"name": "ui_pl_rate", "value": "播放倍速 {0}"},
+    {"name": "ui_pl_failed", "value": "麥克風切換失敗，正在重試"}
+  ]
+}

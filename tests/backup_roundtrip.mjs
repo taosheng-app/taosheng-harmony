@@ -25,7 +25,9 @@ for (const pass of ['',secret]) test('recover linked native records through '+(p
   assert.equal(converted.transcripts,2)
   assert.equal(converted.items,5)
   assert.equal(converted.diary,1)
-  const row=lines(restored,'transcripts/'+day+'.jsonl')[1]
+  const [speaker,row]=lines(restored,'transcripts/'+day+'.jsonl')
+  assert.equal(speaker.playbackMillis,1200)
+  assert.equal(speaker.playbackDigest,2)
   assert.equal(row.importId,fileId)
   verifyCollections(restored,row,false,Boolean(pass))
   assert.equal(row.text,'明天核对电池。')

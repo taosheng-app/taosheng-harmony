@@ -1,0 +1,25 @@
+{
+  "string": [
+    {"name": "ui_pl_hint", "value": "Music, videos and speech played by this phone"},
+    {"name": "ui_pl_pause", "value": "Pause mic"},
+    {"name": "ui_pl_skip", "value": "Skip transcription"},
+    {"name": "ui_pl_text", "value": "Skip summaries"},
+    {"name": "ui_pl_method", "value": "Mode"},
+    {"name": "ui_pl_pause_info", "value": "The microphone pauses during speaker playback and resumes two seconds after it stops. Nearby conversations are also missed during the pause."},
+    {"name": "ui_pl_skip_info", "value": "Keep the audio without automatic transcription when speaker playback covers at least half of a clip. You can transcribe it later."},
+    {"name": "ui_pl_text_info", "value": "When speaker playback covers at least half a clip, keep the transcript out of events and reviews until you include it."},
+    {"name": "ui_pl_all_info", "value": "Transcribe and summarize normally. Keep playback labels and existing safeguards against misattribution."},
+    {"name": "ui_pl_system", "value": "Applies to confirmed speaker output. Headphones, mute and paused media do not trigger it. For TVs and other devices, use Environmental sounds."},
+    {"name": "ui_pl_held", "value": "Paused for playback"},
+    {"name": "ui_pl_on", "value": "Speaker playback detected"},
+    {"name": "ui_pl_mute", "value": "Media muted"},
+    {"name": "ui_pl_other", "value": "Playing on another device"},
+    {"name": "ui_pl_off", "value": "No speaker playback detected"},
+    {"name": "ui_pl_speed", "value": "Audio playback speed"},
+    {"name": "ui_pl_speed_note", "value": "Change speed without changing pitch"},
+    {"name": "ui_pl_unplug", "value": "Playback stops if headphones are disconnected, a call comes in or another app takes audio focus."},
+    {"name": "ui_pl_normal", "value": "Normal playback speed restored"},
+    {"name": "ui_pl_rate", "value": "Playback speed {0}"},
+    {"name": "ui_pl_failed", "value": "Microphone switch failed. Retrying…"}
+  ]
+}

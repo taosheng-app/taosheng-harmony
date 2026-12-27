@@ -67,7 +67,8 @@ function exportLine(row: TranscriptRow, day: string, index: number, writer: Volu
   const id = writer.id('transcript_lines', row.id);
   const end = row.startMs + Math.max(0, row.durMs);
   const imported = writer.lookup('import_records', row.importId);
-  const group = row.sourceSegment ? 'source:' + row.sourceSegment : 'line:' + row.id;
+  const group = row.sourceSegment ? 'source:' + row.sourceSegment :
+    'line:' + (row.playbackMillis ? row.id.split('#')[0] : row.id);
   let seg = writer.lookup('segments', group);
   if (!seg) {
     seg = writer.id('segments', group);
@@ -76,6 +77,8 @@ function exportLine(row: TranscriptRow, day: string, index: number, writer: Volu
       'sourceId': imported ? 'import' : 'mic', 'path': 'harmony-' + seg + '.wav',
       'sizeBytes': 0, 'status': 'Done', 'completedAt': row.at || end, 'voiceprintProcessedAt': row.at || end
     };
+    if (row.playbackMillis) segment['playbackMillis'] = row.playbackMillis;
+    if (row.playbackDigest) segment['playbackDigest'] = row.playbackDigest;
     if (imported) segment['importRecordId'] = imported;
     putIf(segment, 'asrSource', row.model);
     writer.add('segments', segment);

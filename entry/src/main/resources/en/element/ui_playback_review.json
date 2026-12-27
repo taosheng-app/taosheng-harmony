@@ -1,0 +1,21 @@
+{
+  "string": [
+    {"name": "ui_pl_review", "value": "Speaker recordings without transcripts"},
+    {"name": "ui_pl_review_info", "value": "Transcribe a clip on this device. You can allow it in summaries from its transcript. Your audio retention setting still applies."},
+    {"name": "ui_pl_none", "value": "No skipped recordings on this day"},
+    {"name": "ui_pl_repair", "value": "Transcribe offline"},
+    {"name": "ui_pl_pending", "value": "Queued for offline transcription"},
+    {"name": "ui_pl_read_err", "value": "Can’t read these recordings right now. Try again later."},
+    {"name": "ui_pl_changed", "value": "The recording or transcript has changed. Refresh and try again."},
+    {"name": "ui_pl_approve", "value": "Include this clip in summaries"},
+    {"name": "ui_pl_ready", "value": "This clip will be included in the next summary"},
+    {"name": "ui_pl_wait", "value": "Speaker audio · Excluded from summaries"},
+    {"name": "ui_pl_back", "value": "Previous day"},
+    {"name": "ui_pl_next", "value": "Next day"},
+    {"name": "ui_pl_preview", "value": "Play"},
+    {"name": "ui_pl_route", "value": "Audio from this phone"},
+    {"name": "ui_pl_playerr", "value": "This recording can’t be played right now"},
+    {"name": "ui_pl_audio_gone", "value": "Audio deleted"},
+    {"name": "ui_pl_merge", "value": "These lines have different speaker audio settings. Edit them separately."}
+  ]
+}

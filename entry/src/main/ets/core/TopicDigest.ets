@@ -180,7 +180,7 @@ export class TopicDigest {
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, days[d]);
       for (let i = 0; i < rows.length; i++) {
         const r: TranscriptRow = rows[i];
-        if (r.importId || !(r.startMs > 0) || r.text === '') {
+        if (r.importId || r.playbackDigest === 1 || !(r.startMs > 0) || r.text === '') {
           continue;
         }
         if (seen.indexOf(r.id) >= 0) {
@@ -271,7 +271,7 @@ export class TopicDigest {
     let last: number = 0;
     for (let i = 0; i < all.length; i++) {
       const r: TranscriptRow = all[i];
-      if (r.importId || !(r.startMs > 0) || r.text === '') {
+      if (r.importId || r.playbackDigest === 1 || !(r.startMs > 0) || r.text === '') {
         continue;
       }
       if (!Topic.covers(t, r.startMs)) {

@@ -111,7 +111,8 @@ export class DigestReadiness {
     const maxWaitMin: number = maxWaitMinutes > 0 ? maxWaitMinutes : 30;
     const gapMs: number = pauseMin * 60000;
     const maxWaitMs: number = maxWaitMin * 60000;
-    const sessions: TranscriptRow[][] = DigestReadiness.sessions(rows, gapMs);
+    const eligible = rows.filter((row: TranscriptRow): boolean => row.playbackDigest !== 1);
+    const sessions: TranscriptRow[][] = DigestReadiness.sessions(eligible, gapMs);
     const ready: TranscriptRow[] = [];
     for (let s = 0; s < sessions.length; s++) {
       const session: TranscriptRow[] = sessions[s];

@@ -9,7 +9,7 @@ export const lineId = 'clip_' + fileId
 export const secret = '跨端 roundtrip 测试'
 export function fixture(h,dir) {
   write(dir,'settings.json',{prefs:{theme:'Dark',pauseMin:12,localLang:'en',asrSource:'local',asrIntervalMin:40,
-    asrWifiOnly:true,asrRealtime:false,autoDigestIntervalMin:40,digestDeepThinking:false,digestFailover:true,
+    playbackMode:'Transcribe',asrWifiOnly:true,asrRealtime:false,autoDigestIntervalMin:40,digestDeepThinking:false,digestFailover:true,
     autoDigestMode:'time',autoDigestTimes:'07:40,21:30',nightNap:true,nightAuto:false,nightFullNight:false,
     nightStartMin:1290,nightSharedRoom:true,nightNapStartMin:730,nightEndMin:500,nightWeeklyReport:false,
     nightCustomWindows:JSON.stringify([{id:'extra',name:'班后',startMinute:600,endMinute:670,enabled:true}]),
@@ -32,7 +32,7 @@ export function fixture(h,dir) {
 
   const rows = [
     { id:'line-1', day, startMs:time, durMs:710, text:'Check the prototype.', speaker:0, spkTag:'S0',
-      spkName:'A', spkManual:true, spkScore:0.7, at:time, model:'local', segments:'[]' },
+      playbackMillis:1200, playbackDigest:2, spkName:'A', spkManual:true, spkScore:0.7, at:time, model:'local', segments:'[]' },
     { id:lineId, importId:fileId, importKind:'meeting', day, startMs:time+1000, durMs:1210, text:'明天核对电池。',
       speaker:1, spkName:'B', spkTag:'S1', spkScore:0, at:time+2220, model:'local', segments:'[]' }
   ]
@@ -118,6 +118,7 @@ export function verifyCollections(dir,row,includeProvider=false,encrypted=includ
   assert.equal(prefs.autoDigestTimes,'07:40,21:30')
   assert.equal(prefs.autoPushAt,'23:08')
   assert.equal(prefs.localLang,'en')
+  assert.equal(prefs.playbackMode,'Transcribe')
   assert.equal(prefs.digestDeepThinking,false)
   assert.equal(prefs.nightNapStartMin,730)
   assert.equal(prefs.nightSharedRoom,true)
