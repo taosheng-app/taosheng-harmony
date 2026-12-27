@@ -21,6 +21,10 @@ import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
 import { ReviewSettings } from '../features/settings/ReviewSettings';
+import { SettingsMenuRow } from '../features/settings/SettingsMenuRow';
+import { amount } from '../core/official/Wallet';
+import { RecorderHub } from '../core/devices/RecorderHub';
+import { ChannelStore } from '../core/push/ChannelStore';
 import { RecorderSection } from '../features/settings/RecorderSection';
 import { InputSection } from '../features/settings/InputSection';
 import { OfficialAudio } from '../core/official/OfficialAudio';
@@ -307,7 +311,16 @@ export struct SettingsView {
   @State nightPersonalStatus: string = '';
   private customStartScroller: Scroller = new Scroller();
   private customEndScroller: Scroller = new Scroller();
-  @State skillLine: string = '开了 3 个';
+  @StorageProp('officialAccountRefresh') @Watch('onWalletChanged') walletRefresh: number = 0;
+  @StorageProp('cardRevision') @Watch('onRecorderChange') recorderRevision: number = 0;
+  @State recorderLine: string = '';
+  @State officialLine: string = '';
+  @State officialEmpty: boolean = false;
+  @State modelMissing: boolean = false;
+  @State voiceAlert: boolean = false;
+  @State transcriptReady: boolean = false;
+  @State playbackMode: string = AppFlags.playback;
+  @State skillLine: string = '';
   @State skillsOn: boolean[] = [true, true, true, false, false];
   // #242 整理技能完整页：列表 / 详情 / 编辑（内置与我的版本）
   @State skillList: SkillDef[] = [];
@@ -429,10 +442,10 @@ export struct SettingsView {
   @State asrTestState: string = '';
   @State asrTestMsg: string = '';
   // #238 设置首页动态摘要（对齐原版各行的真实状态，不再用写死文案）
-  @State providerLine: string = '未设置';
-  @State transcriptLine: string = '实时';
-  @State voiceprintLine: string = '还差 3 段样本';
-  @State pushLine: string = '只发手机通知';
+  @State providerLine: string = '';
+  @State transcriptLine: string = '';
+  @State voiceprintLine: string = '';
+  @State pushLine: string = '';
   @State backupLine: string = '';
   // #239 环境声音（对齐原版 EnvSoundPage / 设置首页「环境声音」行）
   @StorageProp('envSoundSeq') @Watch('onEnvChanged') envSeq: number = 0;
@@ -446,7 +459,7 @@ export struct SettingsView {
   @State envProgress: number = 0;
   @State envMsgModel: string = '';
   @State envUsage: string = '';
-  @State envLine: string = '未开启';
+  @State envLine: string = '';
   // #238 本机私有密钥输入（不回显已保存密钥；留空沿用）
   @State asrEndpointInput: string = '';
   @State asrModelInput: string = '';
@@ -991,7 +1004,7 @@ export struct SettingsView {
     this.nightCustom = NightSchedule.sanitize(AppFlags.nightCustomWindows);
     this.refreshNightPersonalUi();
     this.skillsOn = Skills.states(ctx);
-    this.skillLine = Skills.summaryLine(ctx);
+    this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.optionalCount(ctx))]);
     this.skillList = Skills.list(ctx);
     this.refreshNightWindowUi(ctx);
     this.pauseMin = AppFlags.pauseMin;
@@ -1188,23 +1201,23 @@ export struct SettingsView {
   @Builder
   healthCard() {
     if (this.health.issues.length === 0) {
-      Row({ space: 10 }) {
+      Row() {
         this.healthBadge(true, false)
-        Text('一切正常').fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-        Text(this.healthFactsLine()).fontSize(11).fontColor(AppColors.sub).maxLines(1)
+        Text($r('app.string.ui_sm_ok')).fontSize(15).lineHeight(21).fontWeight(FontWeight.Bold).fontColor(AppColors.text).margin({ left: 10 })
+        Text(this.healthFactsLine()).fontSize(12).lineHeight(16).fontColor(AppColors.sub).maxLines(1).margin({ left: 6 })
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       }
       .width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .alignItems(VerticalAlign.Center)
-      .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
+      .backgroundColor(AppColors.card).borderRadius(20)
     } else {
       Column() {
         Row({ space: 10 }) {
           this.healthBadge(false, this.healthHasCritical())
           Column({ space: 2 }) {
-            Text(`${this.health.issues.length} 件事要处理`).fontSize(15).fontWeight(FontWeight.Medium)
+            Text(UiLanguage.text($r('app.string.ui_sm_issues'), [String(this.health.issues.length)])).fontSize(15).lineHeight(21).fontWeight(FontWeight.Bold)
               .fontColor(AppColors.text)
-            Text('处理完就恢复正常').fontSize(10).fontColor(AppColors.sub)
+            Text($r('app.string.ui_sm_after')).fontSize(12).lineHeight(16).fontColor(AppColors.sub)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         }.width('100%').alignItems(VerticalAlign.Center)
         ForEach(this.health.issues, (issue: HealthIssue, idx: number) => {
@@ -1255,42 +1268,48 @@ export struct SettingsView {
       `热词：${Hotwords.words.length}/200（设置页可改）`;
   }
 
-  /** #238 对齐原版设置首页动态摘要：模型/转写/声纹/推送/备份都展示真实状态，不再写死。 */
+  private onRecorderChange(): void {
+    const view = RecorderHub.use(getContext(this)).view;
+    this.recorderLine = view.connected ? view.name || UiLanguage.text($r('app.string.ui_of_ready')) : UiLanguage.text($r('app.string.ui_in_offline'));
+  }
+
+  private onWalletChanged(): void {
+    const account = OfficialAccount.get(getContext(this));
+    const known = account.accepted && !account.removed && !account.moved && account.wallet.revision >= 0;
+    this.officialEmpty = known && account.wallet.remaining <= 0;
+    this.officialLine = !known ? UiLanguage.text($r('app.string.ui_sm_credit_hint')) : this.officialEmpty ? UiLanguage.text($r('app.string.ui_sm_topup'))
+      : UiLanguage.text($r('app.string.ui_of_left'), [amount(account.wallet.remaining)]);
+    const providers = Providers.ordered();
+    const label = account.selected('digest') ? UiLanguage.text($r('app.string.ui_sm_official')) : providers.length ? providers[0].name : '';
+    this.modelMissing = label === '';
+    const schedule = !this.autoDigestTimer ? (this.autoDigest ? UiLanguage.text($r('app.string.ui_sm_stop')) : UiLanguage.text($r('app.string.ui_sm_manual')))
+      : this.digestMode === 'interval' ? UiLanguage.text($r('app.string.ui_sm_every'), [String(this.digestInterval)])
+      : UiLanguage.text($r('app.string.ui_sm_timed'), [String(this.digestTimes.split(',').filter((v: string) => v.trim() !== '').length)]);
+    this.providerLine = label ? label + ' · ' + schedule : UiLanguage.text($r('app.string.ui_sm_none'));
+  }
+
+  private voiceSummary(): ResourceStr {
+    if (!this.transcriptReady) return $r('app.string.ui_sm_not_ready');
+    if (this.asrUiFailed > 0) return UiLanguage.text($r('app.string.ui_sm_failed'), [String(this.asrUiFailed)]);
+    if (this.asrUiRunning) return $r('app.string.ui_sm_work');
+    const timing = this.asrUiPending > 0 ? UiLanguage.text($r('app.string.ui_sm_queued'), [String(this.asrUiPending)])
+      : this.asrRealtime ? UiLanguage.text($r('app.string.ui_sm_live')) : UiLanguage.text($r('app.string.ui_sm_every'), [String(this.asrIntervalMin)]);
+    return this.transcriptLine + ' · ' + timing;
+  }
+
   private refreshMenuSummaries(ctx: common.UIAbilityContext): void {
     this.hasScreenHistory = ScreenArchive.available(ctx.filesDir);
-    this.skillLine = Skills.summaryLine(ctx);
-    // 整理模型：原版“服务商名 · 每 N 分钟 / 时间点 / 停录整理”
-    let pv: string = '未设置';
-    const ms: string = this.modelSummary;
-    if (ms !== '' && ms !== '未配置') {
-      const first: string = ms.split(' → ')[0];
-      const dot: number = first.indexOf(' · ');
-      const name: string = dot > 0 ? first.substring(0, dot) : first;
-      let when: string = '手动整理';
-      if (this.autoDigestTimer) {
-        when = this.digestMode === 'interval' ? `每 ${this.digestInterval} 分钟`
-          : (this.digestTimes.split(',')[0].trim() || '按时间点');
-      } else if (this.autoDigest) {
-        when = '停录整理';
-      }
-      pv = `${name} · ${when}`;
-    }
-    this.providerLine = pv;
-
-    // 语音转写：来源 · 实时；未配置密钥时明确提示
-    const customReady: boolean = CloudAsr.endpoint !== '' && CloudAsr.apiKey !== '';
-    const doubaoReady: boolean = DoubaoAsr.ready();
-    const when: string = this.asrRealtime ? '实时' : `每 ${this.asrIntervalMin} 分钟`;
-    if (this.asrSource === ASR_OFFICIAL) {
-      this.transcriptLine = UiLanguage.text($r('app.string.ui_oc_asr')) + ' · ' + when;
-    } else if (this.asrSource === ASR_DOUBAO) {
-      this.transcriptLine = doubaoReady ? `豆包 · ${when}` : '豆包 · 未配置密钥';
-    } else if (this.asrSource === ASR_LOCAL) {
-      this.localBackend = LocalAsr.backend();
-      this.transcriptLine = this.localBackend !== '' ? `本机 · ${this.localBackend} · ${when}` : `本机 · ${when}`;
-    } else {
-      this.transcriptLine = customReady ? `自定义 · ${when}` : '自定义 · 未配置密钥';
-    }
+    this.playbackMode = AppFlags.playback;
+    this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.optionalCount(ctx))]);
+    this.onRecorderChange();
+    this.onWalletChanged();
+    this.transcriptReady = AsrRouter.ready(ctx, this.asrSource);
+    if (this.asrSource === ASR_LOCAL) this.localBackend = LocalAsr.backend();
+    this.transcriptLine = this.asrSource === ASR_OFFICIAL ? UiLanguage.text($r('app.string.ui_oc_asr')) : this.asrSource === ASR_DOUBAO
+      ? UiLanguage.text($r('app.string.ui_redo_doubao')) : this.asrSource === ASR_LOCAL ? UiLanguage.text($r('app.string.ui_sm_local')) : UiLanguage.text($r('app.string.ui_asr_cloud'));
+    this.asrUiPending = SegmentStore.loadPending(ctx).length;
+    this.asrUiFailed = AsrQueue.countFailed(ctx);
+    this.asrUiRunning = Runtime.asrRunning;
 
     // 人物声纹：原版“已能认出你 / 还差 N 段样本”
     const ps = Voiceprint.listPeople();
@@ -1303,19 +1322,20 @@ export struct SettingsView {
         break;
       }
     }
-    if (meReady) {
-      this.voiceprintLine = '已能认出你';
-    } else {
-      const lack: number = Math.max(0, 3 - meSamples);
-      this.voiceprintLine = lack > 0 ? `还差 ${lack} 段样本` : '已能认出你';
-    }
+    this.voiceAlert = !meReady;
+    this.voiceprintLine = meReady ? UiLanguage.text($r('app.string.ui_sm_vp_ok'))
+      : UiLanguage.text($r('app.string.ui_sm_vp_left'), [String(Math.max(0, 3 - meSamples))]);
 
-    // 推送通道：启用的通道数量（坚果云 + 邮件），都没配就是只发手机通知
     const mc: MailCfg = MailPush.load(ctx);
     const nutOn: boolean = Nutstore.base !== '' && Nutstore.account !== '' && Nutstore.password !== '';
     const mailOn: boolean = mc.enabled && mailReady(mc);
-    const cnt: number = (nutOn ? 1 : 0) + (mailOn ? 1 : 0);
-    this.pushLine = cnt > 0 ? `${cnt} 个通道` : '只发手机通知';
+    let cnt: number = (nutOn ? 1 : 0) + (mailOn ? 1 : 0);
+    try {
+      for (const channel of new ChannelStore(ctx).list()) if (channel.enabled) cnt++;
+      this.pushLine = cnt > 0 ? UiLanguage.text($r('app.string.ui_sm_push'), [String(cnt)]) : UiLanguage.text($r('app.string.ui_sm_local_push'));
+    } catch (_) {
+      this.pushLine = '';
+    }
 
     // 备份恢复：最近一次本机备份时间；没有则按自动备份计划显示
     let latest: number = 0;
@@ -2124,7 +2144,7 @@ export struct SettingsView {
     const ctx = getContext() as common.UIAbilityContext;
     this.skillList = Skills.list(ctx);
     this.skillsOn = Skills.states(ctx);
-    this.skillLine = Skills.summaryLine(ctx);
+    this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.optionalCount(ctx))]);
   }
 
   private parseHmText(text: string): number {
@@ -2714,7 +2734,7 @@ export struct SettingsView {
     this.skillsOn = next;
     Skills.setEnabled(ctx, def.id, on);
     // 立即用刚改的状态算摘要，避免偏好异步落盘期间回读出旧值。
-    this.skillLine = Skills.summaryOf(next);
+    this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.count(next))]);
     this.msg = on ? `已开启「${def.name}」` : `已关闭「${def.name}」`;
   }
 
@@ -3306,6 +3326,7 @@ export struct SettingsView {
   /** 二级页顶栏标题。 */
   private pageTitle(): ResourceStr {
     switch (this.page) {
+      case 'devices': return $r('app.string.ui_devices');
       case 'capture': return $r('app.string.ui_capture');
       case 'playback': return $r('app.string.ui_playback');
       case 'env': return $r('app.string.ui_env');
@@ -3366,7 +3387,7 @@ export struct SettingsView {
         iconSize: 16
       })
       TextInput({ placeholder: $r('app.string.ui_settings_search_hint'), text: this.query })
-        .layoutWeight(1).height(22).fontSize(15)
+        .layoutWeight(1).height(21).fontSize(15)
         .fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .placeholderFont({ size: 15 })
         .caretColor(AppColors.primary)
@@ -3434,120 +3455,16 @@ export struct SettingsView {
     }
   }
 
-  // ===================== 批次A：四组设置首页 + 二级页（对齐 v0.8.12 信息架构） =====================
-
-  /** 原版 SRow：28dp 彩色图标 + 15sp 标题 + 右侧状态 + ›；最小行高 50，分隔线从文字处（54dp）开始。 */
-  @Builder
-  menuRow(glyph: string, tint: string, title: ResourceStr, value: ResourceStr, divider: boolean, onTap: () => void,
-    dynamicListen: boolean = false) {
-    Column() {
-      Row() {
-        SettingsIcon({ glyph: glyph, tint: tint, iconSize: 28 })
-        Text(title).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
-        // 注意：@Builder 按值参数不会响应状态变化；录音管理行必须在 Builder 内直接读 this.listeningNow/autoStart，
-        // 否则进页或录音启停后右侧仍停在旧的「启动即录」，直到整块列表重建。
-        Text(dynamicListen ? (this.listeningNow ? $r('app.string.ui_listening') : (this.autoStart ? $r('app.string.ui_auto_start') : $r('app.string.ui_disabled'))) :
-          (glyph === SettingsGlyph.Up && this.updateReady ? $r('app.string.ui_up_ready') :
-            glyph === SettingsGlyph.Chat && this.feedbackUnread ? $r('app.string.ui_fb_received') : value))
-          .fontSize(13).fontColor((glyph === SettingsGlyph.Up && this.updateReady) ||
-            (glyph === SettingsGlyph.Chat && this.feedbackUnread) ? AppColors.primary : AppColors.faint).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
-        Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
-      }
-      .width('100%').constraintSize({ minHeight: 50 })
-      .padding({ left: 14, right: 16 })
-      .alignItems(VerticalAlign.Center)
-      .clickEffect(AppMotion.press())
-      .onClick(() => {
-        onTap();
-      })
-      if (divider) {
-        Divider().color(AppColors.line).strokeWidth(0.5).margin({ left: 54 })
-      }
-    }.width('100%')
-  }
-
   @Builder
   groupTitle(text: ResourceStr) {
-    Text(text).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.faint)
-      .letterSpacing(0.4)
-      .width('100%')
-      .textAlign(TextAlign.Start)
-      .padding({ left: 4, bottom: 7 })
+    Text(text).fontSize(13).lineHeight(18).fontWeight(FontWeight.Medium).fontColor(AppColors.faint)
+      .letterSpacing(0.4).width('100%').textAlign(TextAlign.Start).padding({ left: 4, bottom: 7 })
   }
 
-  /** 原版 SettingsHome 记录组「环境声音 ›」行：副标题直接读状态，随开关/模型准备进度刷新。 */
-  @Builder
-  envMenuRow() {
-    Column() {
-      Row() {
-        SettingsIcon({ glyph: SettingsGlyph.Wave, tint: SettingsTints.env, iconSize: 28 })
-        Text($r('app.string.ui_env')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
-        Text(this.envLine)
-          .fontSize(13).fontColor(AppColors.faint).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
-        Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
-      }
-      .width('100%').constraintSize({ minHeight: 50 })
-      .padding({ left: 14, right: 16 })
-      .alignItems(VerticalAlign.Center)
-      .clickEffect(AppMotion.press())
-      .onClick(() => {
-        this.page = 'env';
-      })
-      Divider().color(AppColors.line).strokeWidth(0.5).margin({ left: 54 })
-    }.width('100%')
-  }
-
-  /** 整理模型行：右侧摘要直接读 this.providerLine，避免 @Builder 按值传参在改间隔/模型后不刷新。 */
-  @Builder
-  modelMenuRow() {
-    Column() {
-      Row() {
-        SettingsIcon({ glyph: SettingsGlyph.Sparkle, tint: SettingsTints.model, iconSize: 28 })
-        Text($r('app.string.ui_model')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
-        Text(this.providerLine)
-          .fontSize(13).fontColor(AppColors.faint).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
-        Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
-      }
-      .width('100%').constraintSize({ minHeight: 50 })
-      .padding({ left: 14, right: 16 })
-      .alignItems(VerticalAlign.Center)
-      .clickEffect(AppMotion.press())
-      .onClick(() => {
-        this.page = 'model';
-      })
-      Divider().color(AppColors.line).strokeWidth(0.5).margin({ left: 54 })
-    }.width('100%')
-  }
-
-  /** 整理技能行：右侧「开了 N 个」直接读 this.skillLine，切开关返回首页即时刷新。 */
-  @Builder
-  skillMenuRow() {
-    Column() {
-      Row() {
-        SettingsIcon({ glyph: SettingsGlyph.Grid, tint: SettingsTints.skills, iconSize: 28 })
-        Text($r('app.string.ui_skills')).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
-        Text(this.skillLine)
-          .fontSize(13).fontColor(AppColors.faint).maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
-        Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
-      }
-      .width('100%').constraintSize({ minHeight: 50 })
-      .padding({ left: 14, right: 16 })
-      .alignItems(VerticalAlign.Center)
-      .clickEffect(AppMotion.press())
-      .onClick(() => {
-        this.page = 'skills';
-        this.refreshSkillList();
-      })
-      Divider().color(AppColors.line).strokeWidth(0.5).margin({ left: 54 })
-    }.width('100%')
+  private openSettingsRoute(page: string): void {
+    router.pushUrl({ url: 'pages/' + page }).catch(() => {
+      this.msg = UiLanguage.text($r('app.string.ui_sm_unavailable'));
+    });
   }
 
   /** 原版 SettingsHome 通用组第一行：外观（自动/浅色/深色分段，点即切换全局主题）。 */
@@ -3611,126 +3528,119 @@ export struct SettingsView {
 
   @Builder
   homePage() {
-    // ---------- 体检（#202 只读，对齐原版设置首页：记录分组之上） ----------
+    Column() {
+      SettingsMenuRow({ glyph: SettingsGlyph.Bolt, tint: SettingsTints.credits, title: $r('app.string.ui_of_title'),
+        value: this.officialLine, tone: this.officialEmpty ? 'warning' : '', divider: false,
+        onOpen: () => { this.openSettingsRoute('OfficialPage'); } })
+    }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 }).margin({ bottom: 18 })
+
     Column() {
       this.healthCard()
     }.width('100%').margin({ bottom: 18 })
 
-    // ---------- 记录 ----------
     Column() {
       this.groupTitle($r('app.string.ui_settings_record'))
       Column() {
-        this.menuRow(SettingsGlyph.Mic, SettingsTints.capture, $r('app.string.ui_capture'), '', true, () => {
-            this.page = 'capture';
-          }, true)
-        this.menuRow(SettingsGlyph.Speaker, SettingsTints.playback, $r('app.string.ui_playback'),
-          playbackTitle(AppFlags.playback), true, () => {
-            this.page = 'playback';
-          })
-        this.envMenuRow()
-        this.menuRow(SettingsGlyph.Lines, SettingsTints.transcript, $r('app.string.ui_voice'),
-          this.transcriptLine, true, () => {
-            this.page = 'transcript';
-          })
-        this.menuRow(SettingsGlyph.People, SettingsTints.voiceprint, $r('app.string.ui_voiceprint'),
-          this.voiceprintLine, true, () => {
-            router.pushUrl({ url: 'pages/VoiceprintPage' }).catch((e: Error) => {
-              this.msg = `打开人物声纹失败：${e.message}`;
-            });
-          })
-        this.menuRow(SettingsGlyph.Chat, SettingsTints.transcript, $r('app.string.ui_labeling'),
-          $r('app.string.ui_label_hint'), true, () => {
-            router.pushUrl({ url: 'pages/LabelPage' }).catch((e: Error) => {
-              this.msg = `打开转写标注失败：${e.message}`;
-            });
-          })
-        this.menuRow(SettingsGlyph.Book, SettingsTints.playback, $r('app.string.ui_sessions'),
-          $r('app.string.ui_sessions_hint'), false, () => {
-            router.pushUrl({ url: 'pages/Sessions' }).catch((e: Error) => {
-              this.msg = `打开会话记录失败：${e.message}`;
-            });
-          })
+        SettingsMenuRow({ glyph: SettingsGlyph.Mic, tint: SettingsTints.capture, title: $r('app.string.ui_capture'),
+          value: !this.capMicOk ? $r('app.string.ui_sm_need') : this.listeningNow ? $r('app.string.ui_listening') : this.captureSnapshot().kind === 'paused' ? $r('app.string.ui_imp_folder_paused') : $r('app.string.ui_disabled'), tone: this.capMicOk && (this.listeningNow || this.captureSnapshot().kind === 'paused') ? '' : 'danger',
+          onOpen: () => { this.page = 'capture'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Speaker, tint: SettingsTints.playback, title: $r('app.string.ui_playback'),
+          value: playbackTitle(this.playbackMode),
+          onOpen: () => { this.page = 'playback'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Wave, tint: SettingsTints.env, title: $r('app.string.ui_env'),
+          value: this.envLine,
+          onOpen: () => { this.page = 'env'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Device, tint: SettingsTints.devices, title: $r('app.string.ui_devices'),
+          value: this.recorderLine,
+          onOpen: () => { this.page = 'devices'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Lines, tint: SettingsTints.transcript, title: $r('app.string.ui_voice'),
+          value: this.voiceSummary(), tone: !this.transcriptReady || this.asrUiFailed > 0 ? 'warning' : '',
+          onOpen: () => { this.page = 'transcript'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.People, tint: SettingsTints.voiceprint, title: $r('app.string.ui_voiceprint'),
+          value: this.voiceprintLine, tone: this.voiceAlert ? 'warning' : '', divider: false,
+          onOpen: () => { this.openSettingsRoute('VoiceprintPage'); } })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
-    // ---------- 整理 ----------
     Column() {
       this.groupTitle($r('app.string.ui_settings_digest'))
       Column() {
-        this.menuRow(SettingsGlyph.Cloud, SettingsTints.model, $r('app.string.ui_of_title'),
-          $r('app.string.ui_of_sub'), true, () => { router.pushUrl({ url: 'pages/OfficialPage' }); })
-        this.modelMenuRow()
-        this.skillMenuRow()
-        this.menuRow(SettingsGlyph.Send, SettingsTints.push, $r('app.string.ui_push'),
-          this.pushLine, true, () => {
-          this.psTimingDetail = '';
-          this.page = 'push';
-        })
-        this.menuRow(SettingsGlyph.Clock, SettingsTints.model, $r('app.string.ui_reminders'),
-          this.todoLeadMin > 0 ? UiLanguage.text($r('app.string.ui_minutes_before'), [this.todoLeadMin.toString()]) : $r('app.string.ui_reminder_settings'), true, () => {
-          this.page = 'todo';
-        })
-                this.menuRow(SettingsGlyph.Sun, SettingsTints.transcript, $r('app.string.ui_review'),
-          this.autoDiary ? UiLanguage.text($r('app.string.ui_daily_at'), [this.autoDiaryAt]) : $r('app.string.ui_disabled'), false, () => {
-          this.page = 'review';
-        })
+        SettingsMenuRow({ glyph: SettingsGlyph.Sparkle, tint: SettingsTints.model, title: $r('app.string.ui_model'),
+          value: this.providerLine, tone: this.modelMissing ? 'danger' : '',
+          onOpen: () => { this.page = 'model'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Grid, tint: SettingsTints.skills, title: $r('app.string.ui_skills'),
+          value: this.skillLine,
+          onOpen: () => { this.page = 'skills'; this.refreshSkillList(); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Send, tint: SettingsTints.push, title: $r('app.string.ui_push'),
+          value: this.pushLine, divider: false,
+          onOpen: () => { this.psTimingDetail = ''; this.page = 'push'; } })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
-    // ---------- 线索 ----------
     Column() {
       this.groupTitle($r('app.string.ui_settings_context'))
       Column() {
         if (this.hasScreenHistory) {
-          this.menuRow(SettingsGlyph.Clock, SettingsTints.screenTime, $r('app.string.ui_screen_time'),
-            $r('app.string.ui_sc_hint'), true, () => { router.pushUrl({ url: 'pages/ScreenTimePage' }); })
+          SettingsMenuRow({ glyph: SettingsGlyph.Clock, tint: SettingsTints.screenTime, title: $r('app.string.ui_screen_time'),
+            value: $r('app.string.ui_sc_hint'),
+            onOpen: () => { this.openSettingsRoute('ScreenTimePage'); } })
         }
-        this.menuRow(SettingsGlyph.Pin, SettingsTints.location, $r('app.string.ui_location'),
-          this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'), true, () => {
-          this.page = 'location';
-        })
-        this.menuRow(SettingsGlyph.Moon, SettingsTints.night, $r('app.string.ui_night'),
-          $r('app.string.ui_settings_night_hint'), false, () => {
-          this.page = 'night';
-        })
+        SettingsMenuRow({ glyph: SettingsGlyph.Pin, tint: SettingsTints.location, title: $r('app.string.ui_location'),
+          value: this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'),
+          onOpen: () => { this.page = 'location'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Moon, tint: SettingsTints.night, title: $r('app.string.ui_night'),
+          value: $r('app.string.ui_settings_night_hint'), divider: false,
+          onOpen: () => { this.page = 'night'; } })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
-    // ---------- 通用 ----------
     Column() {
       this.groupTitle($r('app.string.ui_settings_general'))
       Column() {
         this.appearanceRow()
-        LanguageRow()
-        this.menuRow(SettingsGlyph.Cloud, SettingsTints.backup, $r('app.string.ui_backup'),
-          this.backupLine, true, () => {
-          router.pushUrl({ url: 'pages/DataPage' });
-        })
-        this.menuRow(SettingsGlyph.Drive, SettingsTints.advanced, $r('app.string.ui_storage'),
-          $r('app.string.ui_store_caption'), true, () => {
-          router.pushUrl({ url: 'pages/StoragePage' });
-        })
-        this.menuRow(SettingsGlyph.Up, SettingsTints.update, $r('app.string.ui_update'),
-          BuildInfo.version(), false, () => { router.pushUrl({ url: 'pages/UpdatePage' }); })
+        SettingsMenuRow({ glyph: SettingsGlyph.Cloud, tint: SettingsTints.backup, title: $r('app.string.ui_backup'),
+          value: this.backupLine,
+          onOpen: () => { this.openSettingsRoute('DataPage'); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Box, tint: SettingsTints.storage, title: $r('app.string.ui_storage'),
+          value: $r('app.string.ui_sm_storage'),
+          onOpen: () => { this.openSettingsRoute('StoragePage'); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Up, tint: SettingsTints.update, title: $r('app.string.ui_update'),
+          value: this.updateReady ? $r('app.string.ui_up_ready') : BuildInfo.version(), tone: this.updateReady ? 'info' : '', divider: false,
+          onOpen: () => { this.openSettingsRoute('UpdatePage'); } })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
-    // ---------- 帮助与关于 ----------
     Column() {
       this.groupTitle($r('app.string.ui_settings_help'))
       Column() {
-        this.menuRow(SettingsGlyph.Chat, SettingsTints.feedback, $r('app.string.ui_feedback'),
-          '', true, () => { router.pushUrl({ url: 'pages/FeedbackPage' }); })
-        this.menuRow(SettingsGlyph.Tool, SettingsTints.advanced, $r('app.string.ui_advanced'),
-          $r('app.string.ui_diagnostics_hint'), true, () => {
-          this.page = 'advanced';
-        })
-        this.menuRow(SettingsGlyph.Info, SettingsTints.about, $r('app.string.ui_about'),
-          '', false, () => {
-          router.pushUrl({ url: 'pages/AboutPage' }).catch((e: Error) => {
-            this.msg = `打开关于失败：${e.message}`;
-          });
-        })
+        SettingsMenuRow({ glyph: SettingsGlyph.Chat, tint: SettingsTints.feedback, title: $r('app.string.ui_feedback'),
+          value: this.feedbackUnread ? $r('app.string.ui_fb_received') : '', tone: this.feedbackUnread ? 'info' : '',
+          onOpen: () => { this.openSettingsRoute('FeedbackPage'); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Tool, tint: SettingsTints.advanced, title: $r('app.string.ui_advanced'),
+          value: $r('app.string.ui_diagnostics_hint'),
+          onOpen: () => { this.page = 'advanced'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Info, tint: SettingsTints.about, title: $r('app.string.ui_about'),
+          divider: false,
+          onOpen: () => { this.openSettingsRoute('AboutPage'); } })
+      }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
+    }.width('100%').margin({ bottom: 18 })
+
+    Column() {
+      this.groupTitle($r('app.string.ui_sm_extra'))
+      Column() {
+        LanguageRow()
+        SettingsMenuRow({ glyph: SettingsGlyph.Chat, tint: SettingsTints.transcript, title: $r('app.string.ui_labeling'),
+          value: $r('app.string.ui_label_hint'),
+          onOpen: () => { this.openSettingsRoute('LabelPage'); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Book, tint: SettingsTints.playback, title: $r('app.string.ui_sessions'),
+          value: $r('app.string.ui_sessions_hint'),
+          onOpen: () => { this.openSettingsRoute('Sessions'); } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Clock, tint: SettingsTints.model, title: $r('app.string.ui_reminders'),
+          value: this.todoLeadMin > 0 ? UiLanguage.text($r('app.string.ui_minutes_before'), [String(this.todoLeadMin)]) : $r('app.string.ui_reminder_settings'),
+          onOpen: () => { this.page = 'todo'; } })
+        SettingsMenuRow({ glyph: SettingsGlyph.Sun, tint: SettingsTints.transcript, title: $r('app.string.ui_review'),
+          value: this.autoDiary ? UiLanguage.text($r('app.string.ui_daily_at'), [this.autoDiaryAt]) : $r('app.string.ui_disabled'), divider: false,
+          onOpen: () => { this.page = 'review'; } })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
   }
@@ -3928,12 +3838,9 @@ export struct SettingsView {
         onCommand: (cmd: string): void => this.sendCaptureCmd(cmd)
       })
 
-      InputSection()
-      RecorderSection()
-
       CaptureStoreSection()
-
       QuietSectionView({ active: this.active })
+      InputSection()
 
       // 原版「后台设置」：麦克风 / 通知 / 后台常驻 / 最近任务锁定（鸿蒙系统对应的 4 项检查）。
       Column({ space: 10 }) {
@@ -7363,7 +7270,7 @@ export struct SettingsView {
               Text($r('app.string.ui_settings'))
                 .fontSize(32).lineHeight(38).fontWeight(FontWeight.Bold)
                 .fontColor(AppColors.text).letterSpacing(0.2)
-                .padding({ left: 4, right: 4, top: 8, bottom: 8 })
+                .padding({ left: 4, right: 4, top: 8, bottom: 12 })
                 .width('100%')
               this.searchBar()
             }
@@ -7397,6 +7304,8 @@ export struct SettingsView {
             Column({ space: 12 }) {
               if (this.page === 'capture') {
                 this.capturePage()
+              } else if (this.page === 'devices') {
+                RecorderSection()
               } else if (this.page === 'playback') {
                 this.playbackPage()
               } else if (this.page === 'env') {

@@ -47,7 +47,7 @@ function toRoute(title: string, group: string, route: string, words: string, tab
 export const SETTINGS_ENTRIES: SettingsEntry[] = [
   // ---------------- 记录 ----------------
   inPage('录音管理', '记录', 'capture', '录音 麦克风 收音 录音设置 启动即录 暂停 停录 档位 线程'),
-  inPage('录音设备', '录音管理', 'capture', '录音卡 补传 配对 蓝牙 D3200 录音豆 声云 SoniCloud QS668 DayoTag CB08 绑定 设备 recorder import'),
+  inPage('硬件设备', '硬件设备', 'devices', '录音设备 录音卡 补传 配对 蓝牙 D3200 录音豆 声云 SoniCloud QS668 DayoTag CB08 绑定 设备 recorder import'),
   inPage('录音输入', '录音管理', 'capture', '自动 耳机 蓝牙 星闪 麦克风 USB 外接 输入设备'),
   inPage('启动即录', '录音管理', 'capture', '自动开始 打开就录 自启 开机录音'),
   inPage('快捷暂停时长', '录音管理', 'capture', '暂停多久 半小时 30分钟 到点恢复 自动恢复'),

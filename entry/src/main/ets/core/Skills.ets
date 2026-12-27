@@ -1344,7 +1344,7 @@ export class Skills {
     return Skills.count(Skills.states(ctx));
   }
 
-  static summaryLine(ctx: common.Context): string {
+  static optionalCount(ctx: common.Context): number {
     let n: number = 0;
     const arr: SkillDef[] = Skills.current(ctx);
     for (let i = 0; i < arr.length; i++) {
@@ -1352,7 +1352,11 @@ export class Skills {
         n++;
       }
     }
-    return `开了 ${n} 个`;
+    return n;
+  }
+
+  static summaryLine(ctx: common.Context): string {
+    return `开了 ${Skills.optionalCount(ctx)} 个`;
   }
 
   static summaryOf(list: boolean[]): string {
