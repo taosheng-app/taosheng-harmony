@@ -1,3 +1,4 @@
+import { Modules, Part } from '../../core/modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../../core/AsrRouter';
 import { AppFlags } from '../../core/Settings';
@@ -21,6 +22,7 @@ export const LOCAL_MERGE: string = 'merge:on-device';
 export function speechChoices(ctx: common.Context): RedoChoice[] {
   const choices: RedoChoice[] = [];
   for (const id of [ASR_LOCAL, ASR_OFFICIAL, ASR_CUSTOM, ASR_DOUBAO]) {
+    if (!Modules.speechSources().includes(id)) continue;
     const ready = AsrRouter.ready(ctx, id);
     const current: boolean = id === AsrRouter.current();
     const label: Resource = id === ASR_OFFICIAL ? $r('app.string.ui_oc_asr') : id === ASR_LOCAL ? $r('app.string.ui_redo_offline') :
@@ -46,19 +48,22 @@ export function speechChoices(ctx: common.Context): RedoChoice[] {
 
 export function modelChoices(ctx: common.Context, merge: boolean, preferLocal: boolean): RedoChoice[] {
   Providers.load(ctx);
-  const enabled: ProviderRec[] = Providers.ordered();
+  const enabled: ProviderRec[] = Modules.has(Part.Models) ? Providers.ordered() : [];
   const choices: RedoChoice[] = [];
   const readyIds = new Set<string>(enabled.map((r: ProviderRec): string => r.id));
   const account = OfficialAccount.get(ctx);
   const available = account.accepted && !account.removed && !account.paused('digest') && account.wallet.revision >= 0;
-  const official = account.selected('digest') || account.paused('digest');
+  const official = Modules.has(Part.Digest) && (account.selected('digest') || account.paused('digest'));
   const local: boolean = merge && (preferLocal || (enabled.length === 0 && !official));
   if (merge) {
     choices.push({ id: LOCAL_MERGE, title: UiLanguage.text($r('app.string.ui_redo_edit_local')),
       note: UiLanguage.text($r('app.string.ui_redo_edit_local_note')), ready: true, current: local });
   }
-  choices.push({ id: OFFICIAL_MODEL, title: UiLanguage.text($r('app.string.ui_oc_chat_service')),
-    note: available ? UiLanguage.text($r('app.string.ui_oc_text_one')) : UiLanguage.text($r('app.string.ui_redo_unset')), ready: available, current: official && !local });
+  if (Modules.has(Part.Digest)) {
+    choices.push({ id: OFFICIAL_MODEL, title: UiLanguage.text($r('app.string.ui_oc_chat_service')),
+      note: available ? UiLanguage.text($r('app.string.ui_oc_text_one')) : UiLanguage.text($r('app.string.ui_redo_unset')), ready: available, current: official && !local });
+  }
+  if (!Modules.has(Part.Models)) return choices;
   const ordered = enabled.concat(Providers.items.filter((r: ProviderRec): boolean => !readyIds.has(r.id)));
   for (const provider of ordered) {
     const ready = readyIds.has(provider.id);

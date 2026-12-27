@@ -6,8 +6,11 @@ import { runInNewContext } from 'node:vm'
 export function arkts(file, exports, imports = {}) {
   const raw = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
   // Use the real default policy for consumers. A test may supply its own isolated policy.
+  if (raw.includes("/modules/Modules'")) {
+    imports = { ...arkts('core/modules/Modules', ['Modules', 'Part']), ...imports }
+  }
   if (raw.includes("/access/Access'")) {
-    imports = { ...arkts('core/access/Access', ['Access', 'Feature']), ...imports }
+    imports = { ...arkts('core/access/Access', ['Access', 'Feature'], imports.Modules ? {Modules:imports.Modules} : {}), ...imports }
   }
   const source = raw
     .replace(/^import\s+[^;]+;\s*/gm, '')

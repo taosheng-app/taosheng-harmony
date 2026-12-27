@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 import { http } from '@kit.NetworkKit';
 import { ProviderRec } from './ProviderStorage';
 import { balanceAllowed, BalanceReading, endpoint, modelIds, readBalance } from './ModelOptions';
@@ -5,6 +6,7 @@ import { balanceAllowed, BalanceReading, endpoint, modelIds, readBalance } from 
 /** 只根据用户选中的服务请求模型列表或余额。网络异常及响应原文均不写入日志。 */
 export class ModelQuery {
   private static async get(address: string, key: string): Promise<string> {
+    if (!Modules.has(Part.Models)) throw new Error('feature_unavailable');
     const req: http.HttpRequest = http.createHttp();
     try {
       const response: http.HttpResponse = await req.request(address, {

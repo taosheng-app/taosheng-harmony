@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
@@ -93,7 +94,7 @@ export class WeChatClient implements WeChatTransport {
   }
 
   private check(): void {
-    if (this.stopped) throw new WeChatFailure('closed');
+    if (this.stopped || !Modules.has(Part.WeChat)) throw new WeChatFailure('closed');
   }
 
   private async request(url: string, headers: Record<string, string>, body?: string | ArrayBuffer): Promise<Packet> {

@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 /**
  * 本地离线整段转写 worker（对齐原版 TranscribeSource.Local）：
  * 用随包 SenseVoice / paraformer 模型对一段 WAV 做离线识别；不联网、不计云端用量。
@@ -350,7 +351,7 @@ function readWavSamples(path: string): WavData {
 
 /** NPU 链只烘焙了 language=auto + withitn 前缀；显式语种仍走 CPU sherpa（语言设置语义不变）。 */
 function npuEligible(): boolean {
-  return initTier === TIER_SENSE_VOICE && cleanLang(initLang) === 'auto';
+  return Modules.has(Part.Npu) && initTier === TIER_SENSE_VOICE && cleanLang(initLang) === 'auto';
 }
 
 /** 确保 filesDir/om 下 7 个 OM 完整：缺失或大小不符时从随包 rawfile 复制（只做一次，耗时记日志）。 */

@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { http } from '@kit.NetworkKit';
 import { LinkEvents, LinkFailure, LinkReceiver, LinkTicket, RemoteLink, linkList } from './LinkWire';
 import { LinkPayload } from './LinkPacks';
@@ -41,6 +42,7 @@ function delay(ms: number): Promise<void> {
 export class LinkRelay {
   private async request(t: LinkTicket, path: string, method: http.RequestMethod, body?: string | ArrayBuffer,
     job?: LinkTransfer, offset: number = 0, total: number = 0): Promise<string> {
+    if (!Modules.has(Part.Agent)) throw new LinkFailure(403);
     job?.check();
     const h = headers(t);
     if (body !== undefined) h['Content-Type'] = total ? 'application/octet-stream' : 'application/json';
@@ -156,6 +158,7 @@ export class LinkRelay {
   }
 
   listen(t: LinkTicket, stream: LinkTransfer, connected: () => void, receive: LinkReceiver): Promise<void> {
+    if (!Modules.has(Part.Agent)) return Promise.reject(new LinkFailure(403));
     stream.check();
     const h = headers(t);
     h['Accept'] = 'text/event-stream';

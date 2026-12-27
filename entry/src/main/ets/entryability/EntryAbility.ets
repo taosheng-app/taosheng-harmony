@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 import { RecordingPacker } from '../core/recordings/RecordingPacker';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
 import ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
@@ -504,11 +505,13 @@ export default class EntryAbility extends UIAbility {
 
   private async refreshAccount(): Promise<void> {
     if (!AppStorage.get<boolean>('officialPageShown')) {
-      try { await OfficialAccount.get(this.context).foreground(); } catch (_) {}
+      if (Modules.has(Part.Official)) {
+        try { await OfficialAccount.get(this.context).foreground(); } catch (_) {}
+      }
     }
     if (AppStorage.get<boolean>('appForeground') && !this.recoveryBlocked) {
-      ClawService.current()?.refresh();
-      await AgentLink.foreground(this.context);
+      if (Modules.has(Part.WeChat)) ClawService.current()?.refresh();
+      if (Modules.has(Part.Agent)) await AgentLink.foreground(this.context);
     }
   }
 

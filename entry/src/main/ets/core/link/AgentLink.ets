@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { OfficialAccount } from '../official/OfficialAccount';
 import { LinkKeys, linkId, linkKeys, makeCode } from './LinkCrypto';
@@ -64,6 +65,7 @@ export class AgentLink {
   static current(): AgentLink | undefined { return AgentLink.shared; }
 
   static async foreground(ctx: common.Context): Promise<void> {
+    if (!Modules.has(Part.Agent)) return;
     const account = OfficialAccount.get(ctx);
     if (!AgentLink.shared && (!account.accepted || !account.wallet.features.includes('agentLink'))) return;
     const agent = AgentLink.get(ctx);
@@ -195,6 +197,7 @@ export class AgentLink {
   }
 
   async refresh(wallet: boolean = true): Promise<void> {
+    if (!Modules.has(Part.Agent)) return;
     await this.action(async () => {
       if (wallet && this.account.consent) await this.account.reconcile();
       this.verifyOwner();

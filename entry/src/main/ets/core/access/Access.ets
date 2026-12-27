@@ -1,3 +1,4 @@
+import { Modules } from '../modules/Modules';
 // Stable action identifiers. Do not use page names, payment product IDs or wallet balances here.
 export enum Feature {
   Record = 'record',
@@ -76,6 +77,7 @@ export class AccessPolicy {
   }
 
   canUse(feature: Feature, now: number = Date.now()): boolean {
+    if (!Modules.feature(feature)) return false;
     return !this.restricted.includes(feature) ||
       this.grants.some((grant: VerifiedGrant) => grantsFeature(grant, feature, now));
   }

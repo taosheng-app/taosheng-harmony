@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 import { fileIo, hash, statfs } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { GENERAL, SHORT, NpuShard } from './NpuManifest';
@@ -85,6 +86,7 @@ export class NpuPacks {
   }
 
   static async install(root: string, short: boolean): Promise<void> {
+    if (!Modules.has(Part.Npu)) return;
     if (NpuPacks.busy || (short && !NpuPacks.ready(root, false))) return;
     NpuPacks.busy = true;
     NpuPacks.percent = 0;

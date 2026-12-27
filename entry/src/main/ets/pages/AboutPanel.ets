@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 import { UiLanguage } from '../i18n/UiLanguage';
 import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
 import { common } from '@kit.AbilityKit';
@@ -172,11 +173,13 @@ export struct AboutPanel {
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
-          SectionCard({ title: $r('app.string.ui_update'), hint: $r('app.string.ui_up_gal') }) {
-            Button($r('app.string.ui_up_check'))
-              .height(44).fontSize(15).width('100%')
-              .backgroundColor(AppColors.action).fontColor(AppColors.onAction)
-              .onClick(() => { this.navigation.next('UpdatePage'); })
+          if (Modules.has(Part.Update)) {
+            SectionCard({ title: $r('app.string.ui_update'), hint: $r('app.string.ui_up_gal') }) {
+              Button($r('app.string.ui_up_check'))
+                .height(44).fontSize(15).width('100%')
+                .backgroundColor(AppColors.action).fontColor(AppColors.onAction)
+                .onClick(() => { this.navigation.next('UpdatePage'); })
+            }
           }
 
           SectionCard({ title: $r('app.string.ui_feedback'), hint: this.crashCount > 0 ?
@@ -186,10 +189,12 @@ export struct AboutPanel {
                 Text($r('app.string.ui_ab_recent'))
                   .fontSize(11).fontColor(AppColors.danger).width('100%')
               }
-              Button($r('app.string.ui_feedback')).height(44).fontSize(15).width('100%')
-                .backgroundColor(AppColors.action).fontColor(AppColors.onAction).onClick(() => {
-                  this.navigation.next('FeedbackPage', this.unreadCrash ? 'crash' : 'settings');
-                })
+              if (Modules.has(Part.Feedback)) {
+                Button($r('app.string.ui_feedback')).height(44).fontSize(15).width('100%')
+                  .backgroundColor(AppColors.action).fontColor(AppColors.onAction).onClick(() => {
+                    this.navigation.next('FeedbackPage', this.unreadCrash ? 'crash' : 'settings');
+                  })
+              }
               Button(this.busy ? $r('app.string.ui_ab_exporting') : $r('app.string.ui_ab_export'))
                 .height(34).fontSize(12).width('100%')
                 .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)

@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { updateManager } from '@kit.AppGalleryKit';
@@ -43,6 +44,7 @@ export class AppUpdates {
   }
 
   static async check(ctx: common.UIAbilityContext, manual: boolean): Promise<UpdateCheck> {
+    if (!Modules.has(Part.Update)) return AppUpdates.last(ctx);
     const last = AppUpdates.last(ctx);
     if (!manual && !AppUpdates.enabled(ctx)) return last;
     if (AppUpdates.pending !== undefined) return AppUpdates.pending;
@@ -88,6 +90,7 @@ export class AppUpdates {
 
   /** 仅由用户点击调用。展示成功不能用来判断已安装。 */
   static async show(ctx: common.UIAbilityContext): Promise<UpdateState> {
+    if (!Modules.has(Part.Update)) return UpdateState.Unsupported;
     try {
       if (!canIUse(CAPABILITY)) return UpdateState.Unsupported;
       const res = await updateManager.showUpdateDialog(ctx);

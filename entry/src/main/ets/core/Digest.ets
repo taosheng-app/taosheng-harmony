@@ -1,3 +1,4 @@
+import { Modules } from './modules/Modules';
 import { Access, Feature } from './access/Access';
 /**
  * 整理、回顾、问答共用模型适配。每次整理固定自己的模型顺序与原话行号，
@@ -577,6 +578,7 @@ export class Digest {
   /** 把 Providers 的当前顺序映射成整理链路用的列表；主用第一，其余按顺序兜底。 */
   private static candidates(ctx: common.Context, prefer: string = '', purpose: string = 'digest'): DigestProvider[] {
     if (OfficialChat.handles(ctx, purpose, prefer)) {
+      if (!Modules.purpose(purpose === 'ask' ? 'ask' : 'digest')) return [];
       return [{ id: OFFICIAL_MODEL, official: true, explicit: prefer === OFFICIAL_MODEL,
         name: UiLanguage.text($r('app.string.ui_of_title')), baseUrl: '', apiKey: '', model: 'TaoSheng' }];
     }

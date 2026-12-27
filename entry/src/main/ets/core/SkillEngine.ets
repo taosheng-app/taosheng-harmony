@@ -730,6 +730,7 @@ export class SkillEngine {
       const reply = await OfficialChat.text(ctx, feature, system, user, !!presetId);
       return { content: reply.content, tokens: 0, provider: reply.provider, promptTokens: 0, completionTokens: 0 };
     }
+    if (!Access.canUse(Feature.CustomModel)) throw new Error('feature_unavailable');
     Providers.load(ctx);
     const ordered: ProviderRec[] = Providers.ordered();
     if (ordered.length === 0) {

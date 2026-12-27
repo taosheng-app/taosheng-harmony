@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common, wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
@@ -7,6 +8,7 @@ import { FeedbackStore } from './FeedbackStore';
 
 export class FeedbackInbox {
   static async foreground(ctx: common.Context): Promise<void> {
+    if (!Modules.has(Part.Feedback)) return;
     try {
       if (!OfficialSession.get(ctx).registered()) return;
       const fresh = await FeedbackStore.get(ctx).refresh(true);

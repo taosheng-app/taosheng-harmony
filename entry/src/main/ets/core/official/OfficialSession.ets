@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { BuildInfo } from '../BuildInfo';
@@ -45,6 +46,11 @@ export class OfficialSession {
   }
 
   async endpoint(): Promise<ServiceEndpoint> {
+    if (!Modules.has(Part.Official)) throw new ServiceFailure('FEATURE_DISABLED');
+    return this.resolveEndpoint();
+  }
+
+  private async resolveEndpoint(): Promise<ServiceEndpoint> {
     const target = await this.discovery.resolve();
     if (target.minimum && target.minimum > BuildInfo.versionCode()) throw new ServiceFailure('UPDATE_REQUIRED');
     return target;
@@ -63,9 +69,10 @@ export class OfficialSession {
 
   async request(input: OfficialRequest): Promise<string> {
     const path = servicePath(input.path);
+    if (!Modules.request(path)) throw new ServiceFailure('FEATURE_DISABLED');
     const allow = input.allowRegistration === true;
     if (!allow && !this.registered()) throw new ServiceFailure('REGISTRATION_REQUIRED');
-    const api = await this.endpoint();
+    const api = await this.resolveEndpoint();
     const id = await this.identity.resolve(api, allow);
     const body = input.data ?? (input.body === undefined ? undefined : utf8(input.body));
     const method = body === undefined ? 'GET' : 'POST';

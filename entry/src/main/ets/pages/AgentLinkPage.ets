@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { SettingsNavigation } from '../common/SettingsBar';
 import { AgentLinkPanel } from './AgentLinkPanel';
 
@@ -12,7 +13,9 @@ struct AgentLinkPage {
 
   build() {
     Stack() {
-      AgentLinkPanel({ navigation: this.navigation })
+      if (Modules.route('AgentLinkPage')) {
+        AgentLinkPanel({ navigation: this.navigation })
+      }
     }.width('100%').height('100%')
   }
 }

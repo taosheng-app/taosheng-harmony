@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 /**
  * #201 设置内搜索（对齐原版 settingsearch/SettingsSearchContract + DefaultSettingsSearch）。
  *
@@ -22,6 +23,7 @@ export interface SettingsEntry {
   tab: number;
   /** 口语/同义词，空格分隔的词在构造时拆成数组。 */
   keywords: string[];
+  requires?: Part;
 }
 
 interface ScoredEntry {
@@ -31,20 +33,20 @@ interface ScoredEntry {
 }
 
 /** 内部二级页条目。words 为空格分隔的搜索词。 */
-function inPage(title: string, group: string, page: string, words: string): SettingsEntry {
-  return { title, group, page, route: '', tab: -1, keywords: words.split(' ') };
+function inPage(title: string, group: string, page: string, words: string, requires?: Part): SettingsEntry {
+  return { title, group, page, route: '', tab: -1, requires, keywords: words.split(' ') };
 }
 
 /** router 独立子页条目。 */
-function toRoute(title: string, group: string, route: string, words: string, tab: number = -1): SettingsEntry {
-  return { title, group, page: '', route, tab, keywords: words.split(' ') };
+function toRoute(title: string, group: string, route: string, words: string, tab: number = -1, requires?: Part): SettingsEntry {
+  return { title, group, page: '', route, tab, requires, keywords: words.split(' ') };
 }
 
 /**
  * 索引顺序即“页面行在前、页内常用项随后”，同分时保留该顺序（对齐原版 SettingsIndex）。
  * 新增条目前先确认 SettingsPage 里确有对应控件/入口。
  */
-export const SETTINGS_ENTRIES: SettingsEntry[] = [
+const CATALOG: SettingsEntry[] = [
   // ---------------- 记录 ----------------
   inPage('录音管理', '记录', 'capture', '录音 麦克风 收音 录音设置 启动即录 暂停 停录 档位 线程'),
   inPage('硬件设备', '硬件设备', 'devices', '录音设备 录音卡 补传 配对 蓝牙 D3200 录音豆 声云 SoniCloud QS668 DayoTag CB08 绑定 设备 recorder import'),
@@ -61,8 +63,8 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   inPage('外放声音与回放倍速', '外放声音', 'playback', '扬声器 外放 媒体声 刷视频 不录音 不转写 补转 不整理 照常记录 倍速 播放速度 声调'),
   inPage('环境声音', '记录', 'env', '环境音 背景声 影视声 音乐 电视 敲门 狗叫 婴儿哭声 警笛 雨声 键盘声 不转写 不整理'),
   inPage('语音转写', '记录', 'transcript', '转写 识别 听写 文字 asr 豆包 自建 sensevoice 模型 热词 说话人'),
-  inPage('转写服务来源', '语音转写', 'transcript', '豆包 自建 自定义 云端 wss 通道 切换 转写方式'),
-  inPage('云端转写密钥', '语音转写', 'transcript', 'apikey api key 密钥 服务地址 endpoint 模型 豆包 火山方舟 ark 本机密钥 私有'),
+  inPage('转写服务来源', '语音转写', 'transcript', (Modules.has(Part.Models) ? '豆包 自建 自定义 云端 wss ' : '') + '通道 切换 转写方式'),
+  inPage('云端转写密钥', '语音转写', 'transcript', 'apikey api key 密钥 服务地址 endpoint 模型 豆包 火山方舟 ark 本机密钥 私有', Part.Models),
   inPage('转写热词与同音纠正', '语音转写', 'transcript', '热词 纠错 错字 同音 人名 术语 近音'),
   toRoute('转写标注', '记录', 'pages/LabelPage', '标注 逐句 听一句 标一句 说话人 校对 原文'),
   toRoute('会话记录', '记录', 'pages/Sessions', '会话 场次 录音 整理 回看 历史'),
@@ -80,7 +82,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   inPage('每日回顾', '整理', 'review', '回顾 日记 总结 每天生成 晚间总结'),
   inPage('推送通道', '整理', 'push', '推送 通知 坚果云 邮件 渠道 推送时间 自动推送 每日文档'),
   inPage('邮件推送与授权码', '推送通道', 'push', '邮件 邮箱 授权码 密码 smtp 163 qq 发信 测试发送 收件 端口'),
-  toRoute('坚果云凭据与应用密码', '推送通道', 'pages/DataPage', '坚果云 webdav 账号 应用密码 凭据 密钥 本机密钥 私有'),
+  toRoute('坚果云凭据与应用密码', '推送通道', 'pages/DataPage', '坚果云 webdav 账号 应用密码 凭据 密钥 本机密钥 私有', -1, Part.BackupCloud),
   inPage('每日足迹推送', '推送通道', 'push', '足迹 位置推送 footprint 坚果云目录'),
   inPage('最近推送记录', '推送通道', 'push', '推送记录 发送历史 失败 重推'),
 
@@ -103,12 +105,13 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 
   // ---------------- 通用 / 帮助与关于 ----------------
   inPage('外观', '通用', 'home', '主题 深色 浅色 自动 跟随系统 夜间 日间 暗色 模式'),
-  toRoute('备份恢复', '通用', 'pages/DataPage', '备份 恢复 存储 备份与存储 自动备份 备份时间 保留份数 云端'),
-  toRoute('坚果云 / WebDAV', '备份恢复', 'pages/DataPage', '坚果云 webdav 云端 同步目录 网盘 账号 应用密码'),
+  toRoute('备份恢复', '通用', 'pages/DataPage', '备份 恢复 存储 备份与存储 自动备份 备份时间 保留份数' + (Modules.has(Part.BackupCloud) ? ' 云端' : '')),
+  toRoute('坚果云 / WebDAV', '备份恢复', 'pages/DataPage', '坚果云 webdav 云端 同步目录 网盘 账号 应用密码', -1, Part.BackupCloud),
   toRoute('屏幕时间', '线索', 'pages/ScreenTimePage', '屏幕用时 应用使用时长 播放记录 安卓历史 Screen time Usage Playback'),
   toRoute('存储空间', '通用', 'pages/StoragePage', '录音占用 原声保留 清理 缓存 安全副本 空间 Storage Cache Recordings'),
   toRoute('备份历史/加密/恢复', '备份恢复', 'pages/DataPage', '备份历史 加密 口令 恢复 还原 换机 导入 导出 zip'),
-  toRoute('官方服务', '整理', 'pages/OfficialPage', '会员 余额 点数 购买 绑定 微信 工具箱 兑换 恢复码 官方服务 用量 official credits wallet purchase'),
+  toRoute('官方服务', '整理', 'pages/OfficialPage', '会员 余额 点数 绑定 微信 工具箱 恢复码 官方服务 用量 official credits wallet' +
+    (Modules.has(Part.Purchases) ? ' 购买 兑换 purchase' : '') + (Modules.has(Part.Agent) ? ' 智能体' : '')),
   toRoute('问题反馈', '帮助与关于', 'pages/FeedbackPage', '反馈 回复 消息 提交问题 建议 截图 feedback support'),
   inPage('高级诊断', '帮助与关于', 'advanced', '隐私 诊断 隐私与诊断 删除 这段别记 重建归档 维护 每日统计 守护记录 导出问题记录'),
   inPage('整理要求', '高级诊断', 'advanced', '提示词 整理指令 模型 整理要求'),
@@ -121,6 +124,9 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   toRoute('版本更新', '通用', 'pages/UpdatePage', '检查更新 应用市场 升级 版本号 update AppGallery'),
   toRoute('关于涛声', '帮助与关于', 'pages/AboutPage', '关于 版本 更新 变更日志 帮助'),
 ];
+
+export const SETTINGS_ENTRIES: SettingsEntry[] = CATALOG.filter((row: SettingsEntry) =>
+  (row.requires === undefined || Modules.has(row.requires)) && Modules.route(row.route || row.page));
 
 /** 去空白并转小写；中文不受大小写影响（对齐 DefaultSettingsSearch.normalize）。 */
 export function normalizeQuery(text: string): string {

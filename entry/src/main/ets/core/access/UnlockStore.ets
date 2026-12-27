@@ -1,4 +1,4 @@
-import { Distribution, StoreBilling, StoreOffer } from '../official/Checkout';
+import { Distribution, StoreBilling, StoreOffer } from '../modules/StoreBilling';
 import { AccessPolicy, RightsSource } from './Access';
 
 // Separate catalog from plans and credit packs. Construct only for a signed-in store

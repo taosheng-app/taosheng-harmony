@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 /**
  * 每日整理 + 坚果云推送：录音页手动推送和记忆页“重推当天”共用这一条链路。
  * 每次结果写入 files/push_log.json，失败保留原因，方便事后重试。
@@ -369,6 +370,7 @@ export class PushDaily {
    */
   static async pushFootprint(ctx: common.Context, day: string): Promise<FootprintPushResult> {
     const out: FootprintPushResult = { ok: false, empty: false, mdCode: 0, jsonCode: 0, mailCode: 0, err: '' };
+    if (!Modules.has(Part.Push) || !Modules.has(Part.Location)) return out;
     const fp: Footprint | undefined = FootprintBuilder.build(ctx, day, Date.now());
     if (fp === undefined) {
       out.empty = true;
@@ -777,6 +779,7 @@ export class PushDaily {
    */
   static async run(ctx: common.Context, day: string, reDigest: boolean = true,
     wanted?: PushTargets, manual: boolean = false, onlyKinds?: string[]): Promise<PushResult> {
+    if (!Modules.has(Part.Push)) return PushDaily.fail(ctx, day, 'feature_unavailable');
     DocIds.ensure(ctx);
     const targets: PushTargets = PushDaily.resolveTargets(ctx, wanted);
     if (!targets.nutstore && !targets.mail) {

@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { SettingsNavigation } from '../common/SettingsBar';
 import { FeedbackPanel } from './FeedbackPanel';
 
@@ -12,7 +13,9 @@ struct FeedbackPage {
 
   build() {
     Stack() {
-      FeedbackPanel({ navigation: this.navigation })
+      if (Modules.route('FeedbackPage')) {
+        FeedbackPanel({ navigation: this.navigation })
+      }
     }.width('100%').height('100%')
   }
 }

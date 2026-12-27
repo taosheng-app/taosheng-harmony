@@ -9,7 +9,7 @@ export const wire = arkts('core/official/OfficialWire', ['ServiceFailure','parse
 const manifestKey = Buffer.from(readFileSync(new URL('../entry/src/main/resources/rawfile/device-cards-public-key.hex',
   import.meta.url),'utf8').trim(), 'hex')
 
-export function serviceHost({ signed, send, switches } = {}) {
+export function serviceHost({ signed, send, switches, modules } = {}) {
   const records = new Map(), requests = []
   const ctx = {
     filesDir: '/private', getApplicationContext() { return ctx },
@@ -87,6 +87,7 @@ export function serviceHost({ signed, send, switches } = {}) {
     }
   }
   const deps = { ...wire, ...files, ...crypto, ServiceTransport, UiLanguage: { locale: 'zh-Hans' }, BuildInfo: { versionCode: () => 1000000 }, util }
+  if (modules) deps.Modules = modules
   Object.assign(deps, arkts('core/official/ServiceDiscovery', ['ServiceDiscovery'], deps))
   Object.assign(deps, arkts('core/official/ServiceIdentity', ['ServiceIdentity'], deps))
   Object.assign(deps, arkts('core/official/OfficialSession', ['OfficialSession'], deps))
@@ -126,7 +127,8 @@ export function accountHost(host = serviceHost(), options = {}) {
   use('Wallet','blankWallet validAmount validWallet readWallet settledWallet amount serviceDate')
   use('ServiceInfo','purposeGroup notices trialInfo disclosure')
   use('AccountLedger','AccountLedger parseLedger parseUsage localMidnight')
-  use('Checkout','Checkout Distribution catalog readCatalog safeWebsite emptyStore')
+  Object.assign(globals, arkts('core/modules/StoreBilling', ['Distribution','DISTRIBUTION']))
+  use('Checkout','Checkout catalog readCatalog safeWebsite emptyStore')
   use('Toolbox','Toolbox blankCode')
   use('AccountRecovery','AccountRecovery recoveryCode redeemCode groupedCode')
   use('OfficialAccount','OfficialAccount')

@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { SettingsNavigation } from '../common/SettingsBar';
 import { VoiceprintPanel } from './VoiceprintPanel';
 
@@ -12,7 +13,9 @@ struct VoiceprintPage {
 
   build() {
     Stack() {
-      VoiceprintPanel({ navigation: this.navigation })
+      if (Modules.route('VoiceprintPage')) {
+        VoiceprintPanel({ navigation: this.navigation })
+      }
     }.width('100%').height('100%')
   }
 }

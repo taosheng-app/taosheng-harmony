@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { DeviceFiles } from './DeviceFiles';
 import { OfficialSession } from './OfficialSession';
@@ -89,7 +90,7 @@ export class OfficialAccount {
 
   get accepted(): boolean {
     const v = this.state.consent;
-    return !!v && (!this.wallet.processorsRevision || this.wallet.processorsRevision === v) &&
+    return Modules.has(Part.Official) && !!v && (!this.wallet.processorsRevision || this.wallet.processorsRevision === v) &&
       (!this.shown || this.shown.revision === v);
   }
 
@@ -117,11 +118,14 @@ export class OfficialAccount {
   }
 
   selected(purpose: string): boolean {
-    return this.state.purposes.includes(purposeGroup(purpose));
+    return Modules.purpose(purposeGroup(purpose)) && this.state.purposes.includes(purposeGroup(purpose));
   }
 
   paused(purpose: string): boolean {
-    return this.state.paused?.includes(purposeGroup(purpose)) === true;
+    const group = purposeGroup(purpose);
+    // A disabled service must never reroute an earlier selection to a different network provider.
+    return this.state.paused?.includes(group) === true ||
+      (!Modules.purpose(group) && this.state.purposes.includes(group));
   }
 
   get needsReview(): boolean { return (this.state.paused?.length ?? 0) > 0; }
@@ -135,6 +139,7 @@ export class OfficialAccount {
   choose(purpose: string, enabled: boolean): void {
     const group = purposeGroup(purpose);
     if (!group) throw new ServiceFailure('INVALID_REQUEST');
+    if (enabled && !Modules.purpose(group)) throw new ServiceFailure('FEATURE_DISABLED');
     if (enabled) this.requireAccount();
     if (this.selected(group) === enabled && !this.paused(group)) return;
     this.state.paused = (this.state.paused ?? []).filter(p => p !== group);
@@ -150,6 +155,7 @@ export class OfficialAccount {
   }
 
   requireAccount(): void {
+    if (!Modules.has(Part.Official)) throw new ServiceFailure('FEATURE_DISABLED');
     if (this.removed) throw new ServiceFailure('DEVICE_REMOVED');
     if (!this.accepted || this.wallet.revision < 0) throw new ServiceFailure('CONSENT_REQUIRED');
   }
@@ -218,7 +224,7 @@ export class OfficialAccount {
   async storeView(): Promise<StoreView> {
     const epoch = this.generation;
     const info = await this.api.endpoint();
-    const data = await readCatalog(this.api).catch(() => undefined);
+    const data = Modules.has(Part.Purchases) ? await readCatalog(this.api).catch(() => undefined) : undefined;
     const view = await this.checkout.view(this.wallet, data);
     if (epoch === this.generation) {
       this.sale = view;
@@ -270,6 +276,7 @@ export class OfficialAccount {
   }
 
   async toolbox(buy: boolean, again: boolean = false): Promise<MiniCode> {
+    if (buy && !Modules.has(Part.MiniPurchase)) throw new ServiceFailure('FEATURE_DISABLED');
     if (!this.removed || buy) this.requireAccount();
     if (!this.accepted) throw new ServiceFailure('CONSENT_REQUIRED');
     this.enter();
@@ -341,6 +348,7 @@ export class OfficialAccount {
 
   /** 普通页面回到前台时只读取已授权设备的余额，绝不新建身份或开启服务。 */
   async foreground(): Promise<void> {
+    if (!Modules.has(Part.Official)) return;
     if (this.syncing || this.changing || !this.accepted || !this.api.registered()) return;
     this.syncing = true;
     try {
@@ -358,6 +366,7 @@ export class OfficialAccount {
   }
 
   async reconcile(): Promise<void> {
+    if (!Modules.has(Part.Official)) return;
     if (!this.consent || this.removed || this.moved || !this.api.registered()) return;
     const epoch = this.generation;
     try {

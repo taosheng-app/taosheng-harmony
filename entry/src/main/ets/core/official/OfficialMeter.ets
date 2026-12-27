@@ -1,3 +1,4 @@
+import { Modules } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { OfficialAccount } from './OfficialAccount';
 import { OfficialRequest } from './OfficialSession';
@@ -73,6 +74,7 @@ export class OfficialMeter {
   }
 
   private validate(p: Permission): void {
+    if (!Modules.purpose(purposeGroup(p.purpose))) throw new ServiceFailure('FEATURE_DISABLED');
     this.account.requireAccount();
     if (this.account.paused(p.purpose)) throw new ServiceFailure('CHOICE_PAUSED');
     if (p.version !== this.account.version || p.revision !== this.account.consent ||

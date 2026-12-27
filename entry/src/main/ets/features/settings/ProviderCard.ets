@@ -1,3 +1,4 @@
+import { Modules, Part } from '../../core/modules/Modules';
 import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { OfficialAccount } from '../../core/official/OfficialAccount';
@@ -254,16 +255,18 @@ export struct ProviderCard {
             }
             this.row(item, index)
           }, (item: ProviderRow, index: number) => `${index}${item.id}/${item.name}/${item.model}/${item.enabled}/${this.locale}`)
-          if (this.rows.length > 0) {
-            Divider().color(AppColors.line).strokeWidth(0.5)
+          if (Modules.has(Part.Digest) || Modules.has(Part.Ask)) {
+            if (this.rows.length > 0) {
+              Divider().color(AppColors.line).strokeWidth(0.5)
+            }
+            Row({ space: 10 }) {
+              Column({ space: 3 }) {
+                Text($r('app.string.ui_sm_official')).fontSize(15).fontWeight(500).fontColor(AppColors.text)
+                Text(this.summary).fontSize(13).lineHeight(18).fontColor(AppColors.sub).maxLines(2)
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              Text($r('app.string.ui_oc_manage_use')).fontSize(14).fontColor(AppColors.primary).padding(6)
+            }.width('100%').constraintSize({ minHeight: 50 }).onClick(this.onOfficial)
           }
-          Row({ space: 10 }) {
-            Column({ space: 3 }) {
-              Text($r('app.string.ui_sm_official')).fontSize(15).fontWeight(500).fontColor(AppColors.text)
-              Text(this.summary).fontSize(13).lineHeight(18).fontColor(AppColors.sub).maxLines(2)
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Text($r('app.string.ui_oc_manage_use')).fontSize(14).fontColor(AppColors.primary).padding(6)
-          }.width('100%').constraintSize({ minHeight: 50 }).onClick(this.onOfficial)
           if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
             Row({ space: 10 }) {
               Text(this.balance).fontSize(13).lineHeight(18).fontColor(AppColors.sub).layoutWeight(1)

@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { OfficialAccount } from '../official/OfficialAccount';
@@ -47,13 +48,14 @@ export class ClawService {
   }
 
   refresh(): void {
+    if (!Modules.has(Part.WeChat)) return;
     try { this.session?.check(); }
     catch (e) { this.stop(failedReason(e as Error)); }
   }
 
   state(): ClawView { return this.view; }
 
-  visible(): boolean { return this.view.bound || authorized(this.account); }
+  visible(): boolean { return Modules.has(Part.WeChat) && (this.view.bound || authorized(this.account)); }
 
   allowed(): boolean { return eligible(this.account, Date.now()); }
 

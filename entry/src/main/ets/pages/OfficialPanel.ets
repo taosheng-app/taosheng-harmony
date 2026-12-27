@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { AppColors, AppMetrics, SectionCard } from '../common/AppUi';
@@ -399,11 +400,13 @@ export struct OfficialPanel {
       BalanceCard({ wallet: this.wallet, trial: this.trial, binding: this.binding, busy: this.busy || this.offline,
         onClaim: () => { this.reload('claim'); }, onBind: () => { this.show('bind'); },
         onLedger: () => { this.ledger(false); } })
-      WeChatCard()
-      if (this.wallet.features.includes('agentLink')) {
+      if (Modules.has(Part.WeChat)) {
+        WeChatCard()
+      }
+      if (Modules.has(Part.Agent) && this.wallet.features.includes('agentLink')) {
         LinkEntry({ onOpen: () => this.navigation.next('AgentLinkPage', 'account') })
       }
-      if (this.store.plans.length || this.store.packs.length || this.store.redeem || this.store.miniProgram) {
+      if (Modules.has(Part.Purchases) && (this.store.plans.length || this.store.packs.length || this.store.redeem || this.store.miniProgram)) {
         StoreCard({ view: this.store, busy: this.busy || this.offline, current: this.wallet.subscription,
           onBuy: (id: string) => { this.purchase(id); }, onRedeem: () => { this.show('redeem'); } })
       }
@@ -417,9 +420,11 @@ export struct OfficialPanel {
             .width('100%').onClick(() => { this.resumeOwn(); })
         }
       }
-      ServiceChoices({ speech: this.speech, digest: this.digest, ask: this.ask, cap: this.cap, busy: this.busy || this.offline,
-        onSelect: (scope: string, on: boolean) => { this.change(scope, on); },
-        onLimit: (n: number) => { this.limit(n); } })
+      if (Modules.has(Part.Speech) || Modules.has(Part.Digest) || Modules.has(Part.Ask)) {
+        ServiceChoices({ speech: this.speech, digest: this.digest, ask: this.ask, cap: this.cap, busy: this.busy || this.offline,
+          onSelect: (scope: string, on: boolean) => { this.change(scope, on); },
+          onLimit: (n: number) => { this.limit(n); } })
+      }
       if (this.pending) {
         SectionCard() {
           Text($r('app.string.ui_of_pending')).fontSize(14).lineHeight(21).width('100%').fontColor(AppColors.sub)

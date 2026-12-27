@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
@@ -510,8 +511,10 @@ export struct BackupPanel {
               .width('100%').onClick(() => { this.panel = 'restart'; this.restart(); })
           }
         } else {
-          SettingsTabs({ titles: [$r('app.string.ui_bk_local'), $r('app.string.ui_bk_remote')], selected: this.cloud ? 1 : 0,
-            onSelect: (i: number) => this.chooseDestination(i === 1) }).enabled(!this.busy)
+          if (Modules.has(Part.BackupCloud)) {
+            SettingsTabs({ titles: [$r('app.string.ui_bk_local'), $r('app.string.ui_bk_remote')], selected: this.cloud ? 1 : 0,
+              onSelect: (i: number) => this.chooseDestination(i === 1) }).enabled(!this.busy)
+          }
           Scroll(this.listScroller) {
             Column({ space: AppMetrics.gap }) {
               if (this.status !== '') {

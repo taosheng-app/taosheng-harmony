@@ -1,14 +1,8 @@
+import { Distribution, DISTRIBUTION, StoreOffer, StoreBilling } from '../modules/StoreBilling';
+import { Modules, Part } from '../modules/Modules';
 import { ServiceFailure, ServiceNotice } from './OfficialWire';
 import { Wallet, validAmount } from './Wallet';
 import { OfficialSession } from './OfficialSession';
-
-/** 发行方式由构建决定。远端目录不能修改发行方式。 */
-export enum Distribution {
-  Direct = 'direct',
-  AppGallery = 'appGallery'
-}
-
-export const DISTRIBUTION: Distribution = Distribution.Direct;
 
 export interface Product {
   id: string;
@@ -62,18 +56,6 @@ export interface Catalog {
   minutesPerCredit?: Record<string, number>;
   products: Product[];
   storefront?: Storefront;
-}
-
-/** 商店适配器负责取得本地化价格、发起购买和补单。由服务端验单并确认发放，客户端只刷新钱包。 */
-export interface StoreOffer {
-  productId: string;
-  price: string;
-}
-
-export interface StoreBilling {
-  offers(productIds: string[]): Promise<StoreOffer[]>;
-  purchase(productId: string): Promise<void>;
-  reconcile(): Promise<void>;
 }
 
 export interface Listing {
@@ -159,7 +141,9 @@ export class Checkout {
   async view(wallet: Wallet, data?: Catalog): Promise<StoreView> {
     this.offered = [];
     const out = emptyStore();
+    if (!Modules.has(Part.Official)) return out;
     out.bind = wallet.features.includes('miniProgramStore');
+    if (!Modules.has(Part.Purchases)) return out;
     const products = data?.products ?? [];
     if (this.channel === Distribution.AppGallery) {
       if (!this.billing || !products.length) return out;
@@ -172,19 +156,23 @@ export class Checkout {
     out.labels = data?.storefront ?? {};
     out.redeem = !data || data.payments.includes('redeem');
     const target = out.labels.purchase?.target ?? 'miniProgram';
-    out.miniProgram = out.bind && target === 'miniProgram';
+    out.miniProgram = Modules.has(Part.MiniPurchase) && out.bind && target === 'miniProgram';
     if (out.redeem && target === 'web') out.web = safeWebsite(out.labels.purchase?.url ?? '');
-    list(out, products, [], false);
+    if (target !== 'miniProgram' || Modules.has(Part.MiniPurchase)) list(out, products, [], false);
     return out;
   }
 
   external(view: StoreView, kind: string): void {
+    if (!Modules.has(Part.Purchases) || (kind === 'miniProgram' && !Modules.has(Part.MiniPurchase))) {
+      throw new ServiceFailure('FEATURE_DISABLED');
+    }
     if (this.channel !== Distribution.Direct ||
       !(kind === 'redeem' && view.redeem || kind === 'miniProgram' && view.miniProgram ||
         kind === 'web' && !!safeWebsite(view.web))) throw new ServiceFailure('FEATURE_DISABLED');
   }
 
   async purchase(id: string): Promise<void> {
+    if (!Modules.has(Part.Purchases)) throw new ServiceFailure('FEATURE_DISABLED');
     if (this.channel !== Distribution.AppGallery || !this.billing || !this.offered.includes(id) || this.busy) {
       throw new ServiceFailure('FEATURE_DISABLED');
     }
@@ -197,6 +185,7 @@ export class Checkout {
   }
 
   async reconcile(): Promise<void> {
+    if (!Modules.has(Part.Purchases)) return;
     if (this.channel === Distribution.AppGallery && this.billing && !this.busy) await this.billing.reconcile();
   }
 }

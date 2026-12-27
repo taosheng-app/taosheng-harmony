@@ -4,7 +4,7 @@ import { arkts } from './arkts.mjs'
 
 const { Access, AccessPolicy, Feature: F, GrantKind: K } = arkts('core/access/Access',
   ['Access', 'AccessPolicy', 'Feature', 'GrantKind'])
-const { Distribution } = arkts('core/official/Checkout', ['Distribution'])
+const { Distribution } = arkts('core/modules/StoreBilling', ['Distribution'])
 const { UnlockStore } = arkts('core/access/UnlockStore', ['UnlockStore'], { Distribution })
 const restricted = () => new AccessPolicy(Object.values(F))
 const grant = (kind, features = [], expiresAt = 0) => ({kind, features, expiresAt})

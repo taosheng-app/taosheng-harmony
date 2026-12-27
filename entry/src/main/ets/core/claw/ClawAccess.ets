@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { systemDateTime } from '@kit.BasicServicesKit';
 import { OfficialAccount } from '../official/OfficialAccount';
 import { ServiceFailure } from '../official/OfficialWire';
@@ -14,7 +15,7 @@ export function elapsed(): number {
 }
 
 export function authorized(a: OfficialAccount): boolean {
-  return !!a.wallet.supportId && a.accepted && !a.removed && !a.moved && a.wallet.features.includes('clawBot');
+  return Modules.has(Part.WeChat) && !!a.wallet.supportId && a.accepted && !a.removed && !a.moved && a.wallet.features.includes('clawBot');
 }
 
 export function eligible(a: OfficialAccount, now: number): boolean {

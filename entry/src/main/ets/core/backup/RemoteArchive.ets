@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from '../AtomicFile';
@@ -66,6 +67,7 @@ export class RemoteArchive {
   }
 
   static open(ctx: common.Context): RemoteArchive | undefined {
+    if (!Modules.has(Part.BackupCloud)) return undefined;
     try {
       const login = new CloudProfiles(ctx).login();
       return login ? new RemoteArchive(ctx, login) : undefined;

@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 import { Access, Feature } from '../core/access/Access';
 import { SettingsTabs } from '../common/SettingsTabs';
 import { SpeechLimit } from '../common/official/ServiceChoices';
@@ -928,6 +929,7 @@ export struct SettingsView {
   }
 
   private openRequestedPage(target: string): void {
+    if (!Modules.route(target)) return;
     this.panelParents = [];
     this.panelNav.source = '';
     this.page = target === 'backup' ? 'DataPage' : target;
@@ -1172,16 +1174,16 @@ export struct SettingsView {
       // 复用桌面卡「开始」同一动作：Record 2 秒内取到命令即 startRecording(用户触发)，再跳回首页。
       Widget.pushCmd(ctx, ACT_START);
       ShellNav.goHome();
-    } else if (issue.fix === 'openModel') {
+    } else if (issue.fix === 'openModel' && Modules.route('model')) {
       this.page = 'model';
     } else if (issue.fix === 'openTranscript') {
       this.page = 'transcript';
     } else if (issue.fix === 'openBackup') {
       this.openSettingsRoute('DataPage');
-    } else if (issue.fix === 'openPush') {
+    } else if (issue.fix === 'openPush' && Modules.route('push')) {
       this.psTimingDetail = '';
       this.page = 'push';
-    } else if (issue.fix === 'openLocation') {
+    } else if (issue.fix === 'openLocation' && Modules.route('location')) {
       this.page = 'location';
     }
   }
@@ -1293,13 +1295,13 @@ export struct SettingsView {
   }
 
   private onWalletChanged(): void {
-    ClawService.current()?.refresh();
+    if (Modules.has(Part.WeChat)) ClawService.current()?.refresh();
     const account = OfficialAccount.get(getContext(this));
     const known = account.accepted && !account.removed && !account.moved && account.wallet.revision >= 0;
-    this.officialEmpty = known && account.wallet.remaining <= 0;
+    this.officialEmpty = Modules.has(Part.Purchases) && known && account.wallet.remaining <= 0;
     this.officialLine = !known ? UiLanguage.text($r('app.string.ui_sm_credit_hint')) : this.officialEmpty ? UiLanguage.text($r('app.string.ui_sm_topup'))
       : UiLanguage.text($r('app.string.ui_of_left'), [amount(account.wallet.remaining)]);
-    const providers = Providers.ordered();
+    const providers = Modules.has(Part.Models) ? Providers.ordered() : [];
     const label = account.selected('digest') ? UiLanguage.text($r('app.string.ui_sm_official')) : providers.length ? providers[0].name : '';
     this.modelMissing = label === '';
     const schedule = !this.autoDigestTimer ? (this.autoDigest ? UiLanguage.text($r('app.string.ui_sm_stop')) : UiLanguage.text($r('app.string.ui_sm_manual')))
@@ -1454,7 +1456,17 @@ export struct SettingsView {
     }
   }
 
-  private serviceTab(index: number): void {
+  private speechTitles(): ResourceStr[] {
+    const labels: ResourceStr[] = [];
+    if (Modules.has(Part.Speech)) labels.push($r('app.string.ui_oc_short'));
+    labels.push($r('app.string.ui_sm_local'));
+    if (Modules.has(Part.Models)) labels.push($r('app.string.ui_redo_doubao'), $r('app.string.ui_store_custom'));
+    return labels;
+  }
+
+  private serviceTab(position: number): void {
+    const index = [ASR_OFFICIAL, ASR_LOCAL, ASR_DOUBAO, ASR_CUSTOM].indexOf(Modules.speechSources()[position]);
+    if (index < 0) return;
     if (index >= 2 && !Access.canUse(Feature.CustomModel)) return;
     const ctx = getContext(this) as common.UIAbilityContext;
     this.officialPreview = index === 0 && this.asrSource !== ASR_OFFICIAL;
@@ -3406,6 +3418,7 @@ export struct SettingsView {
 
   /** 搜索结果跳转：内部二级页切 this.page；独立页走 router。 */
   private openSearchEntry(e: SettingsEntry): void {
+    if (!Modules.route(e.route || e.page)) return;
     if (e.route !== '') {
       if (e.route.startsWith('pages/') && isSettingsPanel(e.route.substring(6))) {
         this.openSettingsRoute(e.route.substring(6));
@@ -3522,6 +3535,7 @@ export struct SettingsView {
   }
 
   private openSettingsRoute(page: string, source: string = ''): void {
+    if (!Modules.route(page)) return;
     if (isSettingsPanel(page) || ['prompts', 'rules', 'transcript', 'playback', 'advanced', 'location', 'env', 'push'].includes(page)) {
       if (page === this.page) return;
       // 存储与备份可相互跳转，回到已有祖先时一次退回，防止无限叠栈。
@@ -3586,11 +3600,13 @@ export struct SettingsView {
 
   @Builder
   homePage() {
-    Column() {
-      SettingsMenuRow({ glyph: SettingsGlyph.Bolt, tint: SettingsTints.credits, title: $r('app.string.ui_of_title'),
-        value: this.officialLine, tone: this.officialEmpty ? 'warning' : '', divider: false,
-        onOpen: () => { this.openSettingsRoute('OfficialPage'); } })
-    }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 }).margin({ bottom: 18 })
+    if (Modules.has(Part.Official)) {
+      Column() {
+        SettingsMenuRow({ glyph: SettingsGlyph.Bolt, tint: SettingsTints.credits, title: $r('app.string.ui_of_title'),
+          value: this.officialLine, tone: this.officialEmpty ? 'warning' : '', divider: false,
+          onOpen: () => { this.openSettingsRoute('OfficialPage'); } })
+      }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 }).margin({ bottom: 18 })
+    }
 
     Column() {
       this.healthCard()
@@ -3605,33 +3621,45 @@ export struct SettingsView {
         SettingsMenuRow({ glyph: SettingsGlyph.Speaker, tint: SettingsTints.playback, title: $r('app.string.ui_playback'),
           value: playbackTitle(this.playbackMode),
           onOpen: () => { this.page = 'playback'; } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Wave, tint: SettingsTints.env, title: $r('app.string.ui_env'),
-          value: this.envLine,
-          onOpen: () => { this.page = 'env'; } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Device, tint: SettingsTints.devices, title: $r('app.string.ui_devices'),
-          value: this.recorderLine,
-          onOpen: () => { this.page = 'devices'; } })
+        if (Modules.route('env')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Wave, tint: SettingsTints.env, title: $r('app.string.ui_env'),
+            value: this.envLine,
+            onOpen: () => { this.page = 'env'; } })
+        }
+        if (Modules.route('devices')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Device, tint: SettingsTints.devices, title: $r('app.string.ui_devices'),
+            value: this.recorderLine,
+            onOpen: () => { this.page = 'devices'; } })
+        }
         SettingsMenuRow({ glyph: SettingsGlyph.Lines, tint: SettingsTints.transcript, title: $r('app.string.ui_voice'),
           value: this.voiceSummary(), tone: !this.transcriptReady || this.asrUiFailed > 0 ? 'warning' : '',
           onOpen: () => { this.page = 'transcript'; } })
-        SettingsMenuRow({ glyph: SettingsGlyph.People, tint: SettingsTints.voiceprint, title: $r('app.string.ui_voiceprint'),
-          value: this.voiceprintLine, tone: this.voiceAlert ? 'warning' : '', divider: false,
-          onOpen: () => { this.openSettingsRoute('VoiceprintPage'); } })
+        if (Modules.route('VoiceprintPage')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.People, tint: SettingsTints.voiceprint, title: $r('app.string.ui_voiceprint'),
+            value: this.voiceprintLine, tone: this.voiceAlert ? 'warning' : '', divider: false,
+            onOpen: () => { this.openSettingsRoute('VoiceprintPage'); } })
+        }
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
     Column() {
       this.groupTitle($r('app.string.ui_settings_digest'))
       Column() {
-        SettingsMenuRow({ glyph: SettingsGlyph.Sparkle, tint: SettingsTints.model, title: $r('app.string.ui_model'),
-          value: this.providerLine, tone: this.modelMissing ? 'danger' : '',
-          onOpen: () => { this.page = 'model'; } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Grid, tint: SettingsTints.skills, title: $r('app.string.ui_skills'),
-          value: this.skillLine,
-          onOpen: () => { this.page = 'skills'; this.refreshSkillList(); } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Send, tint: SettingsTints.push, title: $r('app.string.ui_push'),
-          value: this.pushLine, divider: false,
-          onOpen: () => { this.psTimingDetail = ''; this.page = 'push'; } })
+        if (Modules.route('model')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Sparkle, tint: SettingsTints.model, title: $r('app.string.ui_model'),
+            value: this.providerLine, tone: this.modelMissing ? 'danger' : '',
+            onOpen: () => { this.page = 'model'; } })
+        }
+        if (Modules.route('skills')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Grid, tint: SettingsTints.skills, title: $r('app.string.ui_skills'),
+            value: this.skillLine,
+            onOpen: () => { this.page = 'skills'; this.refreshSkillList(); } })
+        }
+        if (Modules.route('push')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Send, tint: SettingsTints.push, title: $r('app.string.ui_push'),
+            value: this.pushLine, divider: false,
+            onOpen: () => { this.psTimingDetail = ''; this.page = 'push'; } })
+        }
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
@@ -3643,12 +3671,16 @@ export struct SettingsView {
             value: $r('app.string.ui_sc_hint'),
             onOpen: () => { this.openSettingsRoute('ScreenTimePage'); } })
         }
-        SettingsMenuRow({ glyph: SettingsGlyph.Pin, tint: SettingsTints.location, title: $r('app.string.ui_location'),
-          value: this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'),
-          onOpen: () => { this.page = 'location'; } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Moon, tint: SettingsTints.night, title: $r('app.string.ui_night'),
-          value: $r('app.string.ui_settings_night_hint'), divider: false,
-          onOpen: () => { this.page = 'night'; } })
+        if (Modules.route('location')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Pin, tint: SettingsTints.location, title: $r('app.string.ui_location'),
+            value: this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'),
+            onOpen: () => { this.page = 'location'; } })
+        }
+        if (Modules.route('night')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Moon, tint: SettingsTints.night, title: $r('app.string.ui_night'),
+            value: $r('app.string.ui_settings_night_hint'), divider: false,
+            onOpen: () => { this.page = 'night'; } })
+        }
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
@@ -3662,18 +3694,22 @@ export struct SettingsView {
         SettingsMenuRow({ glyph: SettingsGlyph.Box, tint: SettingsTints.storage, title: $r('app.string.ui_storage'),
           value: $r('app.string.ui_sm_storage'),
           onOpen: () => { this.openSettingsRoute('StoragePage'); } })
-        SettingsMenuRow({ glyph: SettingsGlyph.Up, tint: SettingsTints.update, title: $r('app.string.ui_update'),
-          value: this.updateReady ? $r('app.string.ui_up_ready') : BuildInfo.version(), tone: this.updateReady ? 'info' : '', divider: false,
-          onOpen: () => { this.openSettingsRoute('UpdatePage'); } })
+        if (Modules.route('UpdatePage')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Up, tint: SettingsTints.update, title: $r('app.string.ui_update'),
+            value: this.updateReady ? $r('app.string.ui_up_ready') : BuildInfo.version(), tone: this.updateReady ? 'info' : '', divider: false,
+            onOpen: () => { this.openSettingsRoute('UpdatePage'); } })
+        }
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 
     Column() {
       this.groupTitle($r('app.string.ui_settings_help'))
       Column() {
-        SettingsMenuRow({ glyph: SettingsGlyph.Chat, tint: SettingsTints.feedback, title: $r('app.string.ui_feedback'),
-          value: this.feedbackUnread ? $r('app.string.ui_fb_received') : '', tone: this.feedbackUnread ? 'info' : '',
-          onOpen: () => { this.openSettingsRoute('FeedbackPage'); } })
+        if (Modules.route('FeedbackPage')) {
+          SettingsMenuRow({ glyph: SettingsGlyph.Chat, tint: SettingsTints.feedback, title: $r('app.string.ui_feedback'),
+            value: this.feedbackUnread ? $r('app.string.ui_fb_received') : '', tone: this.feedbackUnread ? 'info' : '',
+            onOpen: () => { this.openSettingsRoute('FeedbackPage'); } })
+        }
         SettingsMenuRow({ glyph: SettingsGlyph.Tool, tint: SettingsTints.advanced, title: $r('app.string.ui_advanced'),
           value: $r('app.string.ui_diagnostics_hint'),
           onOpen: () => { this.page = 'advanced'; } })
@@ -4283,11 +4319,12 @@ export struct SettingsView {
     }
 
     SectionCard({ title: $r('app.string.ui_oc_service') }) {
-      SettingsTabs({ titles: [$r('app.string.ui_oc_short'), $r('app.string.ui_sm_local'), $r('app.string.ui_redo_doubao'), $r('app.string.ui_store_custom')],
-        selected: this.officialPreview || this.asrSource === ASR_OFFICIAL ? 0 :
-          (this.asrSource === ASR_LOCAL ? 1 : (this.asrSource === ASR_DOUBAO ? 2 : 3)),
-        onSelect: (index: number) => this.serviceTab(index) })
-      if (this.officialPreview || this.asrSource === ASR_OFFICIAL) {
+      if (Modules.speechSources().length > 1) {
+        SettingsTabs({ titles: this.speechTitles(),
+          selected: Modules.speechSources().indexOf(this.officialPreview ? ASR_OFFICIAL : this.asrSource),
+          onSelect: (index: number) => this.serviceTab(index) })
+      }
+      if (Modules.has(Part.Speech) && (this.officialPreview || this.asrSource === ASR_OFFICIAL)) {
         Text($r('app.string.ui_of_title')).fontSize(15).fontWeight(500).fontColor(AppColors.text).width('100%')
         if (this.officialPreview) {
           Text($r('app.string.ui_oc_asr_ask')).fontSize(13).lineHeight(19).fontColor(AppColors.text).width('100%')
@@ -4333,7 +4370,7 @@ export struct SettingsView {
             Text(this.localBackend !== '' ? `正在使用 ${this.localBackend}` : '可用下方样音测试本机识别').fontSize(10).fontColor(AppColors.success)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
-        if (Runtime.tier === TIER_SENSE_VOICE) {
+        if (Modules.has(Part.Npu) && Runtime.tier === TIER_SENSE_VOICE) {
           NpuCard({ language: this.localLang })
         }
         Text($r('app.string.ui_npu_cpu'))
@@ -4937,11 +4974,16 @@ export struct SettingsView {
 
   @Builder
   modelPage() {
-    ProviderCard({ onOfficial: () => this.openSettingsRoute('OfficialPage'), onChanged: (): void => {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      this.refreshModelUi(ctx);
-      this.refreshMenuSummaries(ctx);
-    } })
+    if (!Modules.has(Part.Models) && (Modules.has(Part.Digest) || Modules.has(Part.Ask))) {
+      Button($r('app.string.ui_oc_manage')).width('100%').onClick(() => this.openSettingsRoute('OfficialPage'))
+    }
+    if (Modules.has(Part.Models)) {
+      ProviderCard({ onOfficial: () => this.openSettingsRoute('OfficialPage'), onChanged: (): void => {
+        const ctx = getContext(this) as common.UIAbilityContext;
+        this.refreshModelUi(ctx);
+        this.refreshMenuSummaries(ctx);
+      } })
+    }
 
     SectionCard({ title: '什么时候整理', hint: '把转写好的原话整理成一件件事。', stacked: true }) {
       Text('多久转写一次，另外设置 ›').fontSize(11).fontColor(AppColors.primary).width('100%')

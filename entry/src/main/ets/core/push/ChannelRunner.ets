@@ -1,3 +1,4 @@
+import { Modules, Part } from '../modules/Modules';
 import { Access, Feature } from '../access/Access';
 import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
@@ -227,6 +228,7 @@ export class ChannelRunner {
 
   private static async run(ctx: common.Context, row: PushChannel, days: string[], only: string,
     backfill: boolean = false): Promise<SendReport> {
+    if (!Modules.has(Part.Push)) return { completed: 0, failures: 1, error: 'disabled' };
     if (ChannelRunner.busy(row.id)) return { completed: 0, failures: 1, error: 'busy' };
     ChannelRunner.active.add(row.id);
     AppStorage.setOrCreate<number>('channelHistoryAt', Date.now());

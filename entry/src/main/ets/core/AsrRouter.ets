@@ -1,3 +1,4 @@
+import { Modules } from './modules/Modules';
 /**
  * 转写路由：按来源把一段录音分发给云端通道或本地离线模型。
  *
@@ -30,7 +31,9 @@ export class AsrRouter {
   /** 留空表示沿用当前设置。未知来源一律拒绝，不能把本机录音误送到自建端点。 */
   static resolve(source?: string): string {
     const value: string = source === undefined || source === '' ? AppFlags.asrSource : source;
-    return value === ASR_OFFICIAL || value === ASR_LOCAL || value === ASR_DOUBAO || value === ASR_CUSTOM ? value : '';
+    if (Modules.speechSources().includes(value)) return value;
+    if ((!source || source === '') && [ASR_OFFICIAL, ASR_CUSTOM, ASR_DOUBAO].includes(value)) return ASR_LOCAL;
+    return '';
   }
 
   static current(): string {

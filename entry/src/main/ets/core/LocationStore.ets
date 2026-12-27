@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 /**
  * 位置足迹：对齐原版 TaoSheng 的「定位点 → 停留 → 地名 → 整理情境」链路。
  *
@@ -1130,6 +1131,7 @@ export class LocationTracker {
   }
 
   static async start(ctx: common.Context): Promise<boolean> {
+    if (!Modules.has(Part.Location)) return false;
     if (!AppFlags.locationOn) {
       return false;
     }

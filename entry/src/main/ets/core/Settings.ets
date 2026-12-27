@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 import { DeviceFiles } from './official/DeviceFiles';
 import { BackupPassword } from './backup/BackupPassword';
 import { BackupCatalog } from './backup/BackupCatalog';
@@ -367,7 +368,7 @@ export class Settings {
       AppFlags.autoPush = p.getSync(KEY_AUTOPUSH, false) as boolean;
       AppFlags.autoPushAt = Settings.cleanClock(p.getSync(KEY_AUTOPUSH_AT, '23:00') as string, '23:00');
       AppFlags.pushChannel = (p.getSync(KEY_PUSH_CHANNEL, 'nutstore') as string) === 'mail' ? 'mail' : 'nutstore';
-      AppFlags.autoSleep = p.getSync(KEY_AUTOSLEEP, true) as boolean;
+      AppFlags.autoSleep = Modules.has(Part.Sleep) && p.getSync(KEY_AUTOSLEEP, true) as boolean;
       AppFlags.autoDigestTimer = p.getSync(KEY_AUTODIGEST_TIMER, false) as boolean;
       const mode: string = p.getSync(KEY_AUTODIGEST_MODE, 'interval') as string;
       AppFlags.autoDigestMode = mode === 'time' ? 'time' : 'interval';
@@ -386,7 +387,7 @@ export class Settings {
       AppFlags.digestPauseMin = Settings.cleanDigestPause(p.getSync(KEY_DIGEST_PAUSE, 10) as number);
       AppFlags.digestMaxWaitMin = Settings.cleanDigestMaxWait(p.getSync(KEY_DIGEST_MAX_WAIT, 30) as number);
       AppFlags.hotwordFix = p.getSync(KEY_HOTWORD_FIX, true) as boolean;
-      AppFlags.locationOn = p.getSync(KEY_LOCATION_ON, false) as boolean;
+      AppFlags.locationOn = Modules.has(Part.Location) && p.getSync(KEY_LOCATION_ON, false) as boolean;
       AppFlags.locationLookup = p.getSync(KEY_LOCATION_LOOKUP, true) as boolean;
       AppFlags.includeSituation = p.getSync(KEY_INCLUDE_SITUATION, true) as boolean;
       const nv: number = p.getSync(KEY_NIGHT_SNORE_VETO, 0.35) as number;
@@ -406,7 +407,7 @@ export class Settings {
       AppFlags.playerSpeed = Settings.cleanSpeed(p.getSync(KEY_PLAYER_SPEED, 1) as number);
       AppFlags.playback = playbackMode(p.getSync('playbackMode', PLAYBACK_NORMAL) as string);
       const src: string = p.getSync(KEY_ASR_SOURCE, 'local') as string;
-      AppFlags.asrSource = ['official', 'custom', 'doubao'].includes(src) ? src : 'local';
+      AppFlags.asrSource = Modules.speechSources().includes(src) ? src : 'local';
       AppFlags.doubaoPlan = p.getSync(KEY_DOUBAO_PLAN, true) as boolean;
       AppFlags.asrWifiOnly = p.getSync(KEY_ASR_WIFI_ONLY, false) as boolean;
       AppFlags.customUseLocal = p.getSync('customUseLocal', true) !== false;
@@ -522,7 +523,7 @@ export class Settings {
 
   /** 转写来源：custom / doubao / local，无法识别时保持离线。 */
   static saveAsrSource(ctx: common.Context, source: string): void {
-    AppFlags.asrSource = ['official', 'custom', 'doubao'].includes(source) ? source : 'local';
+    AppFlags.asrSource = Modules.speechSources().includes(source) ? source : 'local';
     Settings.put(ctx, KEY_ASR_SOURCE, AppFlags.asrSource);
   }
 

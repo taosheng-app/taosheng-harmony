@@ -1,3 +1,4 @@
+import { Modules, Part } from '../../core/modules/Modules';
 import { AppColors, SectionCard } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { SettingsTabs } from '../SettingsTabs';
@@ -64,25 +65,35 @@ export struct ServiceChoices {
 
   build() {
     SectionCard({ title: $r('app.string.ui_oc_use') }) {
-      this.choice($r('app.string.ui_oc_asr'), 'asr', this.speech || this.confirmSpeech)
-      if (this.confirmSpeech && !this.speech) {
-        Text($r('app.string.ui_oc_asr_ask')).fontSize(14).lineHeight(21).fontColor(AppColors.text).width('100%')
-        Row({ space: 8 }) {
-          Button($r('app.string.ui_cancel')).fontSize(14).layoutWeight(1).backgroundColor(AppColors.fill)
-            .fontColor(AppColors.sub).onClick(() => { this.confirmSpeech = false; })
-          Button($r('app.string.ui_oc_select')).fontSize(14).layoutWeight(1).backgroundColor(AppColors.primary)
-            .fontColor(AppColors.onAccent).enabled(!this.busy).onClick(() => {
-              this.confirmSpeech = false;
-              this.onSelect('asr', true);
-            })
-        }.width('100%')
+      if (Modules.has(Part.Speech)) {
+        this.choice($r('app.string.ui_oc_asr'), 'asr', this.speech || this.confirmSpeech)
+        if (this.confirmSpeech && !this.speech) {
+          Text($r('app.string.ui_oc_asr_ask')).fontSize(14).lineHeight(21).fontColor(AppColors.text).width('100%')
+          Row({ space: 8 }) {
+            Button($r('app.string.ui_cancel')).fontSize(14).layoutWeight(1).backgroundColor(AppColors.fill)
+              .fontColor(AppColors.sub).onClick(() => { this.confirmSpeech = false; })
+            Button($r('app.string.ui_oc_select')).fontSize(14).layoutWeight(1).backgroundColor(AppColors.primary)
+              .fontColor(AppColors.onAccent).enabled(!this.busy).onClick(() => {
+                this.confirmSpeech = false;
+                this.onSelect('asr', true);
+              })
+          }.width('100%')
+        }
+        Text($r('app.string.ui_oc_asr_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+        SpeechLimit({ cap: this.cap, onLimit: this.onLimit })
       }
-      Text($r('app.string.ui_oc_asr_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
-      SpeechLimit({ cap: this.cap, onLimit: this.onLimit })
-      Divider().color(AppColors.line)
-      this.choice($r('app.string.ui_oc_use_llm'), 'digest', this.digest)
-      this.choice($r('app.string.ui_ask'), 'ask', this.ask)
-      Text($r('app.string.ui_oc_llm_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+      if (Modules.has(Part.Speech) && (Modules.has(Part.Digest) || Modules.has(Part.Ask))) {
+        Divider().color(AppColors.line)
+      }
+      if (Modules.has(Part.Digest)) {
+        this.choice($r('app.string.ui_oc_use_llm'), 'digest', this.digest)
+      }
+      if (Modules.has(Part.Ask)) {
+        this.choice($r('app.string.ui_ask'), 'ask', this.ask)
+      }
+      if (Modules.has(Part.Digest) || Modules.has(Part.Ask)) {
+        Text($r('app.string.ui_oc_llm_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+      }
     }
   }
 }

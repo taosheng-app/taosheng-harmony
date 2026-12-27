@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { SettingsNavigation } from '../common/SettingsBar';
 import { OfficialPanel } from './OfficialPanel';
 
@@ -12,7 +13,9 @@ struct OfficialPage {
 
   build() {
     Stack() {
-      OfficialPanel({ navigation: this.navigation })
+      if (Modules.route('OfficialPage')) {
+        OfficialPanel({ navigation: this.navigation })
+      }
     }.width('100%').height('100%')
   }
 }

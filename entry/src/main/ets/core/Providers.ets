@@ -1,3 +1,4 @@
+import { Modules, Part } from './modules/Modules';
 /** 整理模型、主备顺序及连通性。设备凭据与备份兼容交给 ProviderStorage。 */
 import { common } from '@kit.AbilityKit';
 import { applyModelOptions, ModelRequest } from './ModelProtocol';
@@ -417,6 +418,7 @@ export class Providers {
    * 能不能通、多久通、报什么错，才是排障真正要看的东西。
    */
   static async test(rec: ProviderRec): Promise<TestResult> {
+    if (!Modules.has(Part.Models)) return { ok: false, ms: 0, msg: 'feature_unavailable' };
     const req: http.HttpRequest = http.createHttp();
     const t0: number = Date.now();
     try {

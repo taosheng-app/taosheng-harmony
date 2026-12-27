@@ -1,3 +1,4 @@
+import { Modules, Part } from '../core/modules/Modules';
 /**
  * 单页主壳（#194 方案 B，对齐原版 AppShell.kt）。
  *
@@ -350,8 +351,8 @@ struct MainShell {
   private checkForegroundServices(): void {
     if (this.guideStep < 0 && AppFlags.onboarded && !Runtime.selftest && !Runtime.autoStartForce) {
       const ctx = getContext(this) as common.UIAbilityContext;
-      AppUpdates.check(ctx, false);
-      FeedbackInbox.foreground(ctx);
+      if (Modules.has(Part.Update)) AppUpdates.check(ctx, false);
+      if (Modules.has(Part.Feedback)) FeedbackInbox.foreground(ctx);
     }
   }
 

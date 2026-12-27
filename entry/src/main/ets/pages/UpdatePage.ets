@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { SettingsNavigation } from '../common/SettingsBar';
 import { UpdatePanel } from './UpdatePanel';
 
@@ -12,7 +13,9 @@ struct UpdatePage {
 
   build() {
     Stack() {
-      UpdatePanel({ navigation: this.navigation })
+      if (Modules.route('UpdatePage')) {
+        UpdatePanel({ navigation: this.navigation })
+      }
     }.width('100%').height('100%')
   }
 }
