@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hans"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'">
+<title>涛声 · 原生界面对照</title>
+<style>
+*{box-sizing:border-box}body{font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:#203534;background:#eef2f2;margin:0}
+header,nav,section,main,article,footer{display:flex;align-items:center;gap:14px}
+header{background:#102c2d;color:#f7ffff;justify-content:space-between;flex-wrap:wrap;padding:14px 24px}
+strong{font-size:17px}header span{color:#bcdddb;font-size:12px}nav{flex-wrap:wrap;gap:6px}
+button,select{font:inherit;color:inherit;background:#fff;border:1px solid #c6d6d6;border-radius:9px;padding:7px 11px;cursor:pointer}
+button[aria-pressed=true]{color:#fff;background:#10695e;border-color:#10695e}
+input{accent-color:#10695e}select{max-width:48vw}section{justify-content:space-between;background:white;padding:12px 24px;flex-wrap:wrap}
+main{justify-content:center;align-items:start;padding:12px 12px 0;overflow:auto;min-height:300px}
+article{flex-direction:column;gap:6px;flex-shrink:0}article span{font-weight:600;font-size:13px}
+img,canvas{display:block;max-height:max(52vh,calc(100dvh - 247px));max-width:46vw;width:auto;height:auto;background:white;box-shadow:0 0 0 1px #cfdad7}
+[hidden]{display:none!important}body.native main{justify-content:start}body.native img,body.native canvas{max-width:none;max-height:none}
+footer{max-width:1080px;align-items:start;justify-content:space-between;margin:16px auto 6px;padding:0 24px;flex-wrap:wrap}
+#notes{flex:1 1 360px}#focus{font-weight:600;color:#075950}#note{font-size:13px;color:#45615c;margin-top:4px}#metrics{font-variant-numeric:tabular-nums;color:#395c59;white-space:pre-line}
+small{display:block;color:#52726d;margin:10px 24px;text-align:center}label{white-space:nowrap}
+</style>
+<header><strong>涛声　/　原生界面对照</strong><span id="source"></span></header>
+<section>
+<nav><button id="prev" aria-label="上一页">←</button><select aria-label="页面" id="list"></select><button id="next" aria-label="下一页">→</button></nav>
+<nav id="modes"><button>并排</button><button>叠加</button><button>像素差异</button><label id="mix" hidden>鸿蒙占比 <input type="range" min="0" max="100" value="50" aria-label="鸿蒙占比" id="ratio"></label></nav>
+<nav><label id="versions" hidden style="color:#0a7359;font-weight:600"><input type="checkbox" id="before"> 左侧看鸿蒙改前</label><label><input type="checkbox" id="pixel"> 原始大小</label></nav>
+</section>
+<main><article id="a"><span id="reference">Android · 真机</span><img id="left" alt="安卓原始页面"></article>
+<article id="b"><span id="targetLabel">HarmonyOS · 模拟器</span><img id="right" alt="鸿蒙原始页面"></article>
+<article id="c" hidden><span id="explain"></span><canvas id="diff"></canvas></article></main>
+<footer><div id="notes" aria-live="polite"><div id="focus"></div><div id="note"></div></div><div id="metrics" hidden></div></footer>
+<small>以功能、分组和操作顺序为准。系统选择器、字体与动效按平台呈现。截图含本机数据，请勿转发。</small>
+<script>
+'use strict'
+const report=/*__REPORT__*/null
+const $=id=>document.getElementById(id), {pages,images}=report
+const modes=Array.from($('modes').querySelectorAll('button')), list=$('list')
+$('source').textContent=String(report.source)+'　·　'+pages.length+' 页'
+pages.forEach((p,i)=>list.add(new Option(String(i+1).padStart(2,'0')+'　'+p.name+(p.previous?'　· 有改前图':''),i)))
+let mode=0, page=0, ready=false
+const pct=(n,d)=>(100*n/d).toFixed(2)+'%'
+function draw(){
+  modes.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===mode)))
+  $('mix').hidden=mode!==1
+  $('metrics').hidden=mode!==2 && !pages[page].error
+  $('a').hidden=$('b').hidden=mode!==0 || !ready
+  $('c').hidden=mode===0 || !ready
+  if(!ready || mode===0)return
+  const img=$('left'), right=$('right'), canvas=$('diff'), ctx=canvas.getContext('2d',{willReadFrequently:true})
+  const w=canvas.width=img.naturalWidth,h=canvas.height=img.naturalHeight
+  ctx.drawImage(img,0,0)
+  if(mode===1){
+    $('explain').textContent='同位置叠加 · 鸿蒙 '+$('ratio').value+'%'
+    ctx.globalAlpha=Number($('ratio').value)/100
+    ctx.drawImage(right,0,0)
+    return
+  }
+  $('explain').textContent='绝对差值 · 黑色为相同，青色为排除区域'
+  const a=ctx.getImageData(0,0,w,h)
+  ctx.drawImage(right,0,0)
+  const b=ctx.getImageData(0,0,w,h)
+  for(let i=0;i<a.data.length;i+=4){
+    const d=Math.max(Math.abs(a.data[i]-b.data[i]),Math.abs(a.data[i+1]-b.data[i+1]),Math.abs(a.data[i+2]-b.data[i+2]))
+    a.data[i]=Math.min(255,d*4)
+    a.data[i+1]=d
+    a.data[i+2]=Math.floor(d/2)
+  }
+  ctx.putImageData(a,0,0)
+  ctx.fillStyle='#006e74'
+  for(const r of pages[page].exclude)ctx.fillRect(...r.rect)
+}
+let seq=0
+async function select(i){
+  const ticket=++seq
+  page=(i+pages.length)%pages.length
+  list.selectedIndex=page
+  const current=pages[page], earlier=!!current.previous && $('before').checked
+  $('versions').hidden=!current.previous
+  $('targetLabel').textContent=earlier?'HarmonyOS · 改后':'HarmonyOS · 模拟器'
+  $('reference').textContent=earlier?'HarmonyOS · 改前':'Android · 真机'
+  const p=earlier?current.previous:current
+  ready=false
+  draw()
+  $('focus').textContent=current.focus?'对照重点　'+current.focus:''
+  $('note').textContent=current.note||''
+  $('metrics').textContent=p.error||''
+  if(p.error)return
+  $('metrics').textContent=p.android.w+' × '+p.android.h+'　颜色不同 '+pct(p.different,p.pixels)+'　通道差 > 64　'+pct(p.over64,p.pixels)
+    +'\n排除 '+p.excluded.toLocaleString()+' 像素　'+p.exclude.map(r=>r.reason).join('、')
+  $('left').src='data:image/png;base64,'+(earlier?images[page].previous:images[page].android)
+  $('right').src='data:image/png;base64,'+images[page].harmony
+  try{await Promise.all([$('left').decode(),$('right').decode()])}
+  catch(e){if(seq===ticket)$('metrics').textContent='原图解码失败';return}
+  if(seq===ticket){ready=true;draw()}
+}
+$('prev').onclick=()=>select(page-1)
+$('next').onclick=()=>select(page+1)
+list.onchange=()=>{select(list.selectedIndex);list.blur()}
+list.title="可按左右方向键翻页"
+modes.forEach((button,i)=>button.onclick=()=>{mode=i;draw()})
+$('ratio').oninput=draw
+$('before').onchange=()=>select(page)
+$('pixel').onchange=()=>document.body.classList.toggle('native',$('pixel').checked)
+document.onkeydown=e=>{
+  if(/^(INPUT|SELECT)$/.test(e.target.tagName))return
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();select(page+(e.key==='ArrowLeft'?-1:1))}
+}
+select(0)
+</script>
+</html>
