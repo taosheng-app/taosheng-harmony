@@ -1,6 +1,7 @@
 {
   "allowToBackupRestore": true,
   "excludes": [
-    "/data/storage/el2/base/files/device-private/"
+    "/data/storage/el2/base/files/device-private/",
+    "/data/storage/el2/base/files/sched.json"
   ]
 }

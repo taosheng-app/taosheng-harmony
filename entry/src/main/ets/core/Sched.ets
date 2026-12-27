@@ -21,7 +21,8 @@ import { FolderWatch } from './imports/FolderWatch';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { DigestResult } from './Digest';
+import { DeviceFiles } from './official/DeviceFiles';
+import { ReviewDelivery } from './ReviewDelivery';
 import { NightPoint, NightTrend } from './NightTrend';
 import { NightWeek, NightWeekReport } from './NightWeek';
 import { MailPush } from './MailPush';
@@ -30,7 +31,7 @@ import { Retention } from './Retention';
 import { StarWatch } from './StarWatch';
 import { FootprintPushResult, PushDaily, PushRecord, PushResult, PushSub, PushTiming, PUSH_ALL_KINDS } from './PushDaily';
 import { Backup, BackupResult } from './Backup';
-import { Diary, ReviewDoc } from './Diary';
+import { futureTime, localSlot } from './WallClock';
 import { DayDiary, DiarySyncOut } from './DayDiary';
 import { MemoryStore } from './MemoryStore';
 import { SkillEngine } from './SkillEngine';
@@ -75,17 +76,18 @@ export class Sched {
   private static lastBeat: number = 0;
   private static busy: boolean = false;
 
-  private static path(ctx: common.Context): string {
-    return `${ctx.filesDir}/sched.json`;
-  }
-
-  static load(ctx: common.Context): SchedState {
+  static load(ctx: common.Context, strict: boolean = false): SchedState {
     try {
-      if (fileIo.accessSync(Sched.path(ctx))) {
-        const s: SchedState = JSON.parse(fileIo.readTextSync(Sched.path(ctx))) as SchedState;
-        if (s.mail === undefined) {
-          s.mail = [];
-        }
+      const files = new DeviceFiles(ctx);
+      const prev = ctx.filesDir + '/sched.json';
+      let raw = files.read('delivery-schedule');
+      if (!raw && fileIo.accessSync(prev)) {
+        raw = fileIo.readTextSync(prev);
+        if (!raw) throw new Error('schedule_read');
+      }
+      if (raw) {
+        const s = JSON.parse(raw) as SchedState;
+        if (!s || !Array.isArray(s.mail)) throw new Error('schedule_read');
         if (s.weekNotify === undefined) {
           s.weekNotify = [];
         }
@@ -101,17 +103,15 @@ export class Sched {
         return s;
       }
     } catch (e) {
-      log('sched_load_error', `${e}`);
+      log('sched_load_error', 1);
+      if (strict) throw new Error('schedule_read');
     }
     return { mail: [], weekNotify: [], fp: [], lastMs: 0, lastNote: '' };
   }
 
   private static save(ctx: common.Context, s: SchedState): void {
     try {
-      const f: fileIo.File = fileIo.openSync(Sched.path(ctx),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, JSON.stringify(s));
-      fileIo.closeSync(f);
+      new DeviceFiles(ctx).write('delivery-schedule', JSON.stringify(s));
     } catch (e) {
       log('sched_save_error', `${e}`);
     }
@@ -129,7 +129,8 @@ export class Sched {
    */
   static beat(ctx: common.Context, force: boolean = false): void {
     const now: number = Date.now();
-    if (!force && now - Sched.lastBeat < BEAT_MIN_MS) {
+    const crossedReview = AppFlags.autoDiary && Sched.lastBeat < ReviewDelivery.due(now);
+    if (!force && !crossedReview && now >= Sched.lastBeat && now - Sched.lastBeat < BEAT_MIN_MS) {
       return;
     }
     if (Sched.busy) {
@@ -154,7 +155,13 @@ export class Sched {
   }
 
   private static async run(ctx: common.Context): Promise<string> {
-    const st: SchedState = Sched.load(ctx);
+    let st: SchedState;
+    try {
+      st = Sched.load(ctx, true);
+    } catch (_) {
+      // 不能用空白去重记录触发重复推送，但仍应检查独立的备份和回顾。
+      return Sched.daily(ctx, Date.now(), false);
+    }
     const now: number = Date.now();
     // 原声保留：每天一次，内部自己判断“是否关闭 / 今天是否已跑过”。
     const retain: string = Retention.sweep(ctx, now);
@@ -208,7 +215,7 @@ export class Sched {
     }
     // 什么都没做也留个痕迹：每天第一条检查记下“算到哪了”，
     // 否则从日志和界面上都看不出定时到底有没有在跑。
-    if (now - st.lastMs >= WATCH_MIN_MS) {
+    if (futureTime(st.lastMs, now) || now - st.lastMs >= WATCH_MIN_MS) {
       const note: string = Sched.watch(pass.points, now);
       st.lastMs = now;
       st.lastNote = note;
@@ -234,16 +241,17 @@ export class Sched {
       // 到点后：今天没备过就做；还没到今天到点（凌晨/上午）时，若昨天那个点也错过了（上次成功早于昨天到点），
       // 立刻补做昨天那次——否则一次错过要等到今晚 23:00 才再有备份（2026-12-18 夜失败后整天没补的根因之二）。
       // lastBackupAt=0（从没备份过）不触发跨天补做，仍等今天到点或手动备。
-      const missedYesterday: boolean = AppFlags.lastBackupAt > 0 && AppFlags.lastBackupAt < due - 86400000;
-      const go: boolean = force ? AppFlags.lastBackupAt < head
-        : (now >= due ? AppFlags.lastBackupAt < due : missedYesterday);
+      const last = futureTime(AppFlags.lastBackupAt, now) ? 0 : AppFlags.lastBackupAt;
+      const missedYesterday = last > 0 && last < Sched.todayAt(AppFlags.autoBackupAt, now, -1);
+      const go: boolean = force ? last < head : (now >= due ? last < due : missedYesterday);
       if (go) {
+        const epoch = Settings.diaryEpoch;
         const b: BackupResult = await Backup.run(ctx);
         if (b.ok) {
           Settings.saveLastBackupAt(ctx, now);
-          // 对齐原版：每晚自动备份成功后才顺带同步日记（昨天+今天，不含原话）；失败不影响备份结果。
+          // 对齐原版：每晚自动备份成功后才补传日记（不含原话）；失败不影响备份结果。
           try {
-            const ds: DiarySyncOut = await DayDiary.syncCloud(ctx, now);
+            const ds: DiarySyncOut = await DayDiary.syncCloud(ctx, Date.now(), epoch);
             if (!ds.skipped) {
               notes.push(`dsync=${ds.ok}:${ds.failed}`);
               log('sched_diary_sync', `${ds.ok}:${ds.failed}`);
@@ -256,39 +264,11 @@ export class Sched {
         log('sched_backup', `${b.ok ? 1 : 0}:${b.unchanged ? 1 : 0}:${b.code}`);
       }
     }
-    if (AppFlags.autoDiary) {
-      const due: number = Sched.todayAt(AppFlags.autoDiaryAt, now);
-      const old: ReviewDoc | undefined = Diary.load(ctx, day);
-      const done: boolean = old !== undefined && old.ok;
-      const gate: boolean = force || now >= due;
-      if (gate && !done && MemoryStore.transcripts(ctx, day).length > 0) {
-        let events: number = MemoryStore.loadDay(ctx, day).events.length;
-        if (events === 0) {
-          try {
-            if (force) {
-              // 手动补做仍整理当天全部原话（force 语义）。
-              const dg: DigestResult = await MemoryStore.runDigest(ctx, day);
-              events = dg.events.length;
-            } else {
-              // #246 自动回顾前的补整理也遵守 gap/maxWait；未说稳就不强行出半截回顾。
-              const readyIds: string[] = MemoryStore.autoReadyIds(ctx, day, now);
-              if (readyIds.length === 0) {
-                log('sched_diary_digest_wait', `${day}:not_settled`);
-              } else {
-                const dg: DigestResult = await MemoryStore.runDigest(ctx, day, readyIds);
-                events = dg.events.length;
-              }
-            }
-          } catch (e) {
-            log('sched_diary_digest_error', `${e}`);
-          }
-        }
-        if (events > 0) {
-          const d: ReviewDoc = await Diary.generate(ctx, day);
-          notes.push(`diary=${d.ok ? 1 : 0}`);
-          log('sched_diary', `${day}:${d.ok ? 1 : 0}:${d.sections.length}`);
-        }
-      }
+    try {
+      const review = await ReviewDelivery.run(ctx, Date.now(), force);
+      if (review) notes.push(review);
+    } catch (_) {
+      log('sched_diary_error', 1);
     }
     if (AppFlags.autoPush || force) {
       const pn: string = await Sched.pushDue(ctx, day, now, force);
@@ -374,7 +354,7 @@ export class Sched {
       if (lastSlot < 0) {
         return false;
       }
-      const slotMs: number = Sched.midnightOf(now) + lastSlot * 60000;
+      const slotMs: number = localSlot(now, lastSlot);
       return last === undefined || last.at < slotMs;
     }
     return false;
@@ -387,7 +367,7 @@ export class Sched {
       return false;
     }
     const at: number = t.at >= 0 && t.at < 1440 ? t.at : 8 * 60;
-    const slotMs: number = Sched.midnightOf(now) + at * 60000;
+    const slotMs: number = localSlot(now, at);
     if (now < slotMs) {
       return false;
     }
@@ -401,7 +381,7 @@ export class Sched {
    */
   private static async pushDue(ctx: common.Context, day: string, now: number, force: boolean): Promise<string> {
     const sub: PushSub = PushDaily.loadSub(ctx);
-    const yday: string = Sched.dateOf(now - 86400000);
+    const yday: string = Sched.dateOf(localSlot(now, 0, -1));
     const rows = MemoryStore.transcripts(ctx, day);
     const yrows = MemoryStore.transcripts(ctx, yday);
     const events: number = MemoryStore.loadDay(ctx, day).events.length;
@@ -479,7 +459,7 @@ export class Sched {
             todayKinds.push('sleep');
           }
         } else if (hasNight) {
-          const slotMs: number = Sched.midnightOf(now) + sub.sleepAt * 60000;
+          const slotMs: number = localSlot(now, sub.sleepAt);
           if (now >= slotMs && (last === undefined || last.at < slotMs)) {
             todayKinds.push('sleep');
           }
@@ -518,12 +498,10 @@ export class Sched {
   }
 
   /** 今天这个时间点（毫秒）。时间串非法时按 23:00。 */
-  private static todayAt(at: string, now: number): number {
+  private static todayAt(at: string, now: number, offset: number = 0): number {
     const min: number = Settings.clockMin(at);
     const m: number = min < 0 ? 23 * 60 : min;
-    const d: Date = new Date(now);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime() + m * 60000;
+    return localSlot(now, m, offset);
   }
 
   /** 今天这个时间点之后，是不是已经成功推过一次（失败的不算，下一轮还能补）。 */
@@ -549,7 +527,7 @@ export class Sched {
       return '';
     }
     const day: string = Sched.dateOf(now);
-    const dueToday: number = Sched.midnightOf(now) + sub.footprintAt * 60000;
+    const dueToday: number = localSlot(now, sub.footprintAt);
     // 没到点就等；过了点（哪怕已经跨到第二天凌晨被节拍追上）仍然补当天的，别让人白等一天
     if (now < dueToday) {
       return '';
@@ -585,12 +563,6 @@ export class Sched {
     return `${d.getFullYear()}-${Sched.p2(d.getMonth() + 1)}-${Sched.p2(d.getDate())}`;
   }
 
-  private static midnightOf(ms: number): number {
-    const d: Date = new Date(ms);
-    d.setHours(0, 0, 0, 0);
-    return d.getTime();
-  }
-
   private static p2(n: number): string {
     return n < 10 ? `0${n}` : `${n}`;
   }
@@ -599,8 +571,8 @@ export class Sched {
   private static watch(points: NightPoint[], now: number): string {
     const m0: number = NightWeek.monday(now);
     const cur: string = NightWeek.nightsIn(points, m0);
-    const prev: string = NightWeek.nightsIn(points, m0 - 7 * 86400000);
-    return `watch=${NightWeek.labelOf(m0)}:${cur},${NightWeek.labelOf(m0 - 7 * 86400000)}:${prev}`;
+    const prev: string = NightWeek.nightsIn(points, localSlot(m0, 0, -7));
+    return `watch=${NightWeek.labelOf(m0)}:${cur},${NightWeek.labelOf(localSlot(m0, 0, -7))}:${prev}`;
   }
 
   /**

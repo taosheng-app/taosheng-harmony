@@ -348,7 +348,9 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
 
   const review: Record<string, Object> = group(settings, 'review');
   const revAt = sNum(review, 'dailyAtMinutes');
-  if (revAt !== undefined && revAt >= 0 && revAt <= 1439) out['autoPushAt'] = clockOf(revAt);
+  if (revAt !== undefined && revAt >= 0 && revAt <= 1439) out['autoDiaryAt'] = clockOf(revAt);
+  const notify = sBool(review, 'pushEnabled');
+  if (notify !== undefined) out['reviewNotify'] = notify;
   return out;
 }
 

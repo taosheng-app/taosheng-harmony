@@ -317,13 +317,15 @@ export class Nutstore {
   }
 
   /** 上传一天日记 Markdown（每晚自动备份成功后，diaryCloudSync 开关打开才调用）。 */
-  static async putDiary(day: string, markdown: string): Promise<PutResult> {
+  static async putDiary(day: string, markdown: string, active: () => boolean): Promise<PutResult> {
     if (TEST_ONLY && Nutstore.diaryRoot !== TEST_DIARY_ROOT) {
       const blocked: PutResult = { ok: false, code: 0, err: 'test guard: diaryRoot not test root' };
       log('nutstore_test_guard_block', blocked.err);
       return blocked;
     }
+    if (!active() || !markdown.trim()) throw new Error('diary_inactive');
     await Nutstore.ensureDir('', Nutstore.diaryRoot);
+    if (!active()) throw new Error('diary_inactive');
     return Nutstore.put(Nutstore.diaryRoot, `${day}.md`, markdown);
   }
 

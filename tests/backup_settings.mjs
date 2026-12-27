@@ -61,7 +61,8 @@ test('legacy preferences cannot silently opt a device into new tasks, sharing or
   const {h,values}=storage()
   const dir=work(t)
   const blocked=['autoStart','autoBackupV2','autoDiary','autoDigest','autoDigestTimer','locationOn','locationLookup',
-    'autoPush','asrRealtime','asrSendHotwords','nightAuto','asrSource','onboarded','backupPassRef','backupPassphrase']
+    'autoPush','asrRealtime','asrSendHotwords','nightAuto','asrSource','onboarded','backupPassRef','backupPassphrase',
+    'diaryCloudSync','diarySyncFrom','diarySyncSince','reviewSince']
   write(dir,'settings.json',{prefs:{theme:'dark',...Object.fromEntries(blocked.map(k=>[k,true]))}})
   await h.RestoreSettings.apply({},dir+'/settings.json',0,dir)
   assert.equal(values.get('theme'),'dark')

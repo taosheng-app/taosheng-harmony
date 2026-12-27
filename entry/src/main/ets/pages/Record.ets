@@ -31,6 +31,7 @@ import { AsrResult, AsrSegment } from '../core/CloudAsr';
 import { AsrRouter } from '../core/AsrRouter';
 import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
+import { signalTime, futureTime } from '../core/WallClock';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT, ASR_GATE_WIFI } from '../core/AsrSchedule';
 import { AsrUsage } from '../core/AsrUsage';
 import { AsrQueue } from '../core/AsrQueue';
@@ -906,6 +907,7 @@ export struct RecordView {
       this.pumpUploads();
     }, 15000);
     // #247 设置页/首页通过同一条真实队列触发：现在转写 / 重试失败 / 忽略 / 导入后重载。
+    Runtime.reviewDrain = (): Promise<void> => this.drainTranscribeForDigest();
     Runtime.asrHook = (action: string): boolean => {
       return this.handleAsrHook(action);
     };
@@ -1445,6 +1447,10 @@ export struct RecordView {
       return;
     }
     Runtime.widgetPage = '';
+    if (/^review:\d{4}-\d\d-\d\d$/.test(page)) {
+      ShellNav.requestMemory({ day: page.substring(7), goTab: 3, goReview: 'true' });
+      return;
+    }
     if (page === 'feedback') {
       if (router.getState()?.name !== 'FeedbackPage') {
         router.pushUrl({ url: 'pages/FeedbackPage' }).catch(() => {});
@@ -3926,7 +3932,7 @@ export struct RecordView {
     if (this.lateBusy || this.topicBusy) {
       return;
     }
-    if (now - this.lastLateCheck < 5 * 60000) {
+    if (!futureTime(this.lastLateCheck, now) && now - this.lastLateCheck < 5 * 60000) {
       return;
     }
     this.lastLateCheck = now;
@@ -4651,6 +4657,7 @@ export struct RecordView {
       return;
     }
     // #244 P1「什么时候转」：只在 WiFi 下转写 / 非实时按间隔成批转写。暂停时录音段留在 pending 队列。
+    Settings.recoverAsrClock(ctx, Date.now());
     const gate: string = AsrSchedule.gate(Date.now(), ignoreIntervalWait || !!job.importId, source, !!job.importId);
     const useLocal = gate === ASR_GATE_WIFI && automaticJob(job) && localPolicy(source);
     if (gate !== ASR_GATE_OK && !useLocal) {
@@ -6413,6 +6420,19 @@ export struct RecordView {
     this.autoTickBusy = true;
     try {
       const now: number = Date.now();
+      if (!this.sleeping) {
+        this.lastVoiceAt = signalTime(this.lastVoiceAt, now);
+        this.autoScreenOffSince = signalTime(this.autoScreenOffSince, now);
+        this.autoScreenOnSince = signalTime(this.autoScreenOnSince, now);
+        this.autoLastScreenOn = signalTime(this.autoLastScreenOn, now);
+        this.autoLastUserAt = signalTime(this.autoLastUserAt, now);
+        this.autoAppStartAt = signalTime(this.autoAppStartAt, now);
+        this.autoMotionTriedAt = signalTime(this.autoMotionTriedAt, now);
+        this.autoMotionStartedAt = signalTime(this.autoMotionStartedAt, now);
+        this.autoMotionSeenAt = signalTime(this.autoMotionSeenAt, now);
+        this.autoStillSince = signalTime(this.autoStillSince, now);
+        this.autoArmAt = signalTime(this.autoArmAt, now);
+      }
       // #190：跨午夜后按新的一天重算自动窗口；同一天只读内存缓存，不读盘。
       NightAuto.refreshIfNeeded(getContext() as common.UIAbilityContext, now);
       const curWinLabel: string = NightAuto.currentLabel();
@@ -7255,6 +7275,7 @@ export struct RecordView {
     if (!this.recording) {
       return;
     }
+    this.lastPcmAt = signalTime(this.lastPcmAt, Date.now());
     const idleMs: number = Date.now() - this.lastPcmAt;
     if (Runtime.bgTaskLost) {
       Runtime.bgTaskLost = false;

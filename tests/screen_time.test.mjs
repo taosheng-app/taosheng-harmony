@@ -59,3 +59,12 @@ test('日历按本地午夜切分，跨日查看时只计算重叠时长',async(
   assert.equal(report.until,usageDate(next,1))
   assert.equal((await screen.appsInHour(next,0))[0].minutes,2)
 })
+
+test('无包名的熄屏、锁屏、重启仍切断前台时长，无归属的应用事件不能取代前台',()=>{
+  for(const type of [16,17,26,27]) {
+    const events=[event(1,1,1),event(2,5,1,'  '),event(3,8,23,''),event(4,10,type,''),event(5,16,15,'')]
+    const out=usageSessions(events,[],0,15000,15000)
+    same(ranges(out),[['app.test',1,10]])
+    assert.equal(usageMillis(out,0,15000),9000)
+  }
+})

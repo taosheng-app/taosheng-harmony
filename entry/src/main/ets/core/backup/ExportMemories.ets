@@ -120,7 +120,8 @@ function exportDiary(doc: ReviewDoc, writer: VolumeWriter): void {
     const ids: number[] = [];
     for (const line of section.lines) {
       lines.push(line.text);
-      ids.push(writer.lookup('memory_events', doc.day + ':' + line.eventId));
+      const eventDay = line.eventDay || doc.day;
+      ids.push(writer.lookup('memory_events', eventDay + ':' + line.eventId));
     }
     const saved: Record<string, Object> = { 'title': section.title, 'lines': lines, 'eventIds': ids };
     sections.push(saved);

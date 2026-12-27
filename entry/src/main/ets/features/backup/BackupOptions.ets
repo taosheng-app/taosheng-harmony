@@ -211,7 +211,10 @@ export struct BackupCloud {
       if (!LocalSecrets.saveNutstore(ctx, url, account, pass,
         old.memoryRoot || '/dav/Resound-Memory/', old.backupRoot || '/dav/Resound-Backup/')) return;
       if (!Nutstore.reload(ctx)) return;
-      if (changed) Settings.saveLastBackupAt(ctx, 0);
+      if (changed) {
+        Settings.saveLastBackupAt(ctx, 0);
+        if ((old.url || old.account) && AppFlags.diaryCloudSync) Settings.saveDiaryCloudSync(ctx, false);
+      }
       this.toggle();
       this.hint = UiLanguage.text($r('app.string.ui_bk_webdav_done'));
       this.onSaved();

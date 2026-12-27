@@ -19,6 +19,7 @@ import { AsrPolicy } from '../common/AsrPolicy';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
+import { ReviewSettings } from '../features/settings/ReviewSettings';
 import { InputSection } from '../features/settings/InputSection';
 import { OfficialAudio } from '../core/official/OfficialAudio';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../core/AsrRouter';
@@ -241,7 +242,7 @@ export struct SettingsView {
   @State digestPause: number = 10;
   @State digestMaxWait: number = 30;
   @State autoDiary: boolean = true;
-  @State autoDiaryAt: string = '23:00';
+  @State autoDiaryAt: string = '22:00';
   @State legacyPush: boolean = false;
   @State autoPush: boolean = false;
   @State autoPushAt: string = '23:00';
@@ -6029,32 +6030,7 @@ export struct SettingsView {
 
   @Builder
   reviewPage() {
-    SectionCard({ title: '每日回顾', hint: '每天到点写一篇回顾，推送时一起带上' }) {
-      Row({ space: 10 }) {
-        this.settingLabel('每天自动生成', `到 ${this.autoDiaryAt} 若当天还没有回顾就生成一篇；当天没整理过会先整理`)
-        Toggle({ type: ToggleType.Switch, isOn: this.autoDiary })
-          .selectedColor(AppColors.primary)
-          .width(50).height(30)
-          .onChange((on: boolean) => {
-            this.autoDiary = on;
-            const ctx = getContext() as common.UIAbilityContext;
-            Settings.saveAutoDiary(ctx, on);
-            this.msg = on ? `已开启：每天 ${this.autoDiaryAt} 自动出回顾` : '已关闭自动回顾';
-          })
-      }.width('100%')
-      Row({ space: 8 }) {
-        Text('生成时间').fontSize(12).fontColor(AppColors.sub).width(104)
-        TextInput({ placeholder: '23:00', text: this.autoDiaryAt })
-          .height(36).layoutWeight(1).fontSize(13)
-          .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-          .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-          .onChange((v: string) => {
-            const ctx = getContext() as common.UIAbilityContext;
-            Settings.saveAutoDiaryAt(ctx, v);
-            this.autoDiaryAt = AppFlags.autoDiaryAt;
-          })
-      }.width('100%').opacity(this.autoDiary ? 1 : 0.45)
-    }
+    ReviewSettings({ on: $autoDiary, time: $autoDiaryAt })
   }
 
   @Builder

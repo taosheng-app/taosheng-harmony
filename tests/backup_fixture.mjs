@@ -13,7 +13,7 @@ export function fixture(h,dir) {
     autoDigestMode:'time',autoDigestTimes:'07:40,21:30',nightNap:true,nightAuto:false,nightFullNight:false,
     nightStartMin:1290,nightSharedRoom:true,nightNapStartMin:730,nightEndMin:500,nightWeeklyReport:false,
     nightCustomWindows:JSON.stringify([{id:'extra',name:'班后',startMinute:600,endMinute:670,enabled:true}]),
-    autoPush:true,autoPushAt:'23:08',locationOn:true,autoBackupV2:true,backupPassphrase:'private-only'}})
+    autoPush:true,autoPushAt:'23:08',autoDiaryAt:'21:35',reviewNotify:false,locationOn:true,autoBackupV2:true,backupPassphrase:'private-only'}})
   write(dir,'hotwords.json',{words:['涛声','ArkTS']})
   write(dir,'digest_rules.txt','保留英文缩写')
   write(dir,'env-sound.json',{enabled:true,media:'NoDigest',tags:true,specialSounds:false,enabledAt:time})
@@ -116,7 +116,9 @@ export function verifyCollections(dir,row,includeProvider=false,encrypted=includ
   const prefs=read(dir,'settings.json').prefs
   assert.equal(prefs.theme,'Dark')
   assert.equal(prefs.autoDigestTimes,'07:40,21:30')
-  assert.equal(prefs.autoPushAt,'23:08')
+  assert.equal(prefs.autoDiaryAt,'21:35')
+  assert.equal(prefs.reviewNotify,false)
+  assert.equal(prefs.autoPushAt,undefined)
   assert.equal(prefs.localLang,'en')
   assert.equal(prefs.playbackMode,'Transcribe')
   assert.equal(prefs.digestDeepThinking,false)

@@ -93,6 +93,12 @@ export class MotionStill {
 
   private listener = (data: sensor.AccelerometerResponse): void => {
     const at: number = Date.now();
+    if (at < this.windowStart) {
+      this.samples = [];
+      this.previousGravity = undefined;
+      this.windowStart = at;
+      this.stillSince = 0;
+    }
     this.samples.push([data.x, data.y, data.z]);
     if (this.windowStart === 0) {
       this.windowStart = at;

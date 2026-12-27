@@ -98,11 +98,14 @@ test('A clock adjustment can retry a signed call once with a fresh nonce', async
 
 test('Manual, automated and OS backups exclude identity, unsent feedback and pairing records', () => {
   const { BackupScope } = arkts('core/BackupScope', ['BackupScope'])
-  for (const name of ['device-private/feedback.json','device-private/identity.json.bak','device-private/link.json']) {
+  for (const name of ['device-private/feedback.json','device-private/identity.json.bak','device-private/link.json',
+    'device-private/review-schedule.json', 'device-private/diary-sync.json', 'device-private/review-since.json',
+    'device-private/delivery-schedule.json', 'sched.json']) {
     assert.ok(BackupScope.deviceQueue(name))
     assert.equal(BackupScope.shouldCollect(name, true), false)
     assert.equal(BackupScope.shouldCollect(name, false), false)
   }
   const os = JSON.parse(readFileSync(new URL('../entry/src/main/resources/base/profile/backup_config.json', import.meta.url)))
   assert.ok(os.excludes.includes('/data/storage/el2/base/files/device-private/'))
+  assert.ok(os.excludes.includes('/data/storage/el2/base/files/sched.json'))
 })

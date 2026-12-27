@@ -429,7 +429,11 @@ export async function restoreMemories(outDir: string, out: RestoredCounts, store
               const ln: Record<string, Object> = {};
               ln['text'] = linesIn[q];
               const ref = dayOfEvent.get(txt(ids[q]));
-              ln['eventId'] = ref && ref['day'] === day ? ref['idx'] : 0;
+              ln['eventId'] = ref ? ref['idx'] : 0;
+              if (ref) {
+                ln['eventDay'] = ref['day'];
+                ln['eventFrom'] = ref['from'];
+              }
               linesOut.push(ln);
             }
             sec['lines'] = linesOut;

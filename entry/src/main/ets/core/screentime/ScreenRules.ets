@@ -92,6 +92,8 @@ export function usageSessions(events: ScreenEvent[], gaps: CoverageGap[], from: 
 
   for (const event of events.slice().sort((a: ScreenEvent, b: ScreenEvent) => a.at - b.at || a.id - b.id)) {
     if (event.at >= until) break;
+    // 只有应用事件要求包名。无包名的熄屏、锁屏和开关机仍会截断当前应用。
+    if ((event.type === 1 || event.type === 2 || event.type === 23) && !event.pkg?.trim()) continue;
     switch (event.type) {
       case 1: // resumed
         locked = false;

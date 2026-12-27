@@ -45,7 +45,7 @@ interface SettingsUndo {
 // installation. Also honor this for old native backups with raw preferences.
 const LOCAL_KEYS = new Set<string>([
   'backupPassphrase', 'backupPassRef', 'backupEnabledAt', 'lastBackupAt', 'autoBackupV2', 'autoPush', 'pushChannel',
-  'autoStart', 'autoSleep', 'nightAuto', 'autoDiary', 'diaryCloudSync', 'autoDigest', 'autoDigestTimer',
+  'autoStart', 'autoSleep', 'nightAuto', 'autoDiary', 'diaryCloudSync', 'diarySyncFrom', 'diarySyncSince', 'reviewSince', 'autoDigest', 'autoDigestTimer',
   'locationOn', 'locationLookup', 'playbackMode', 'asrSource', 'asrRealtime', 'asrSendHotwords', 'asrNextFlushAt',
   'asrApi', 'asrUrlMode', 'doubaoFallback', 'onboarded', 'onboardStep', 'startChecklistDismissed',
   'classModeUntil', 'nightPersonalReady', '__proto__', 'prototype', 'constructor'

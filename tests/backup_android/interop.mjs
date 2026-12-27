@@ -8,6 +8,13 @@ import { verifyCollections, fixture, day, fileId, secret } from '../backup_fixtu
 for (const pass of ['',secret]) test('Harmony → Kotlin/SQLite → Harmony ('+(pass?'GCM':'plain')+')',async t=>{
   const h=harness(),root=work(t),src=work(t),out=work(t),outer=work(t)
   fixture(h,src)
+  const next = '2026-04-12'
+  const doc = read(src,'diary/'+day+'.json')
+  const line = doc.sections[0].lines[0]
+  line.eventDay=day
+  doc.day=next
+  doc.at+=86400000
+  fs.writeFileSync(src+'/diary/'+next+'.json',JSON.stringify(doc))
   fs.writeFileSync(root+'/synthetic-password',pass,{mode:0o600})
   await h.PortableBackup.write(src,root+'/work',root+'/harmony.zip',pass)
   execFileSync('python3',['-B','tests/backup_android/prepare.py',process.env.ANDROID_SOURCE, root,'db'])
@@ -30,6 +37,9 @@ assert one('select count(*) from events_fts')>=1
   const converted=await h.OrigRestore.convert({},outer,pass,work(t),out,Boolean(pass))
   assert.equal(converted.ok,true,converted.err)
   assert.equal(converted.events,1)
+  const linked = read(out,'diary/'+next+'.json').sections[0].lines[0]
+  assert.equal(linked.eventId,1)
+  assert.equal(linked.eventDay,day)
   assert.equal(converted.items,5)
   assert.equal(read(out,'diary/'+day+'.json').sections[0].lines[0].eventId,1)
   const row=lines(out,'transcripts/'+day+'.jsonl')[1]

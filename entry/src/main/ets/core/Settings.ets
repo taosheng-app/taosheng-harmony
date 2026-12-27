@@ -1,3 +1,4 @@
+import { DeviceFiles } from './official/DeviceFiles';
 import { BackupPassword } from './backup/BackupPassword';
 import { BackupCatalog } from './backup/BackupCatalog';
 import { playbackMode, PLAYBACK_NORMAL } from './playback/PlaybackRules';
@@ -42,7 +43,9 @@ export class AppFlags {
   static backupLocked: boolean = true;
   /** 每日回顾（日记）每天自动出一次。 */
   static autoDiary: boolean = true;
-  static autoDiaryAt: string = '23:00';
+  static reviewSince: number = 0;
+  static autoDiaryAt: string = '22:00';
+  static reviewNotify: boolean = true;
   /** 每晚自动备份成功后把日记（不含原话）同步到坚果云，对齐原版「每晚同步到坚果云」，默认关。 */
   static diaryCloudSync: boolean = false;
   /** 新安装默认不推送，已有用户选择保持不变。 */
@@ -190,6 +193,12 @@ const KEY_BACKUP_PASS: string = 'backupPassphrase';
 const KEY_AUTODIARY: string = 'autoDiary';
 const KEY_AUTODIARY_AT: string = 'autoDiaryAt';
 const KEY_DIARY_CLOUD: string = 'diaryCloudSync';
+interface DiaryProgress {
+  enabled: boolean;
+  since: number;
+  from: string;
+}
+
 const KEY_AUTOPUSH: string = 'autoPush';
 const KEY_AUTOPUSH_AT: string = 'autoPushAt';
 const KEY_PUSH_CHANNEL: string = 'pushChannel';
@@ -320,8 +329,14 @@ export class Settings {
         BackupPassword.replace(p, AppFlags.backupPassphrase);
       }
       AppFlags.autoDiary = p.getSync(KEY_AUTODIARY, true) as boolean;
-      AppFlags.autoDiaryAt = Settings.cleanClock(p.getSync(KEY_AUTODIARY_AT, '23:00') as string, '23:00');
-      AppFlags.diaryCloudSync = p.getSync(KEY_DIARY_CLOUD, false) as boolean;
+      Settings.loadDelivery(ctx, p);
+      const priorTime = p.getSync(KEY_ONBOARDED, false) ? '23:00' : '22:00';
+      AppFlags.autoDiaryAt = Settings.cleanClock(p.getSync(KEY_AUTODIARY_AT, priorTime) as string, priorTime);
+      if (!p.hasSync(KEY_AUTODIARY_AT)) {
+        p.putSync(KEY_AUTODIARY_AT, AppFlags.autoDiaryAt);
+        p.flush();
+      }
+      AppFlags.reviewNotify = p.getSync('reviewNotify', true) !== false;
       if (!p.hasSync(KEY_AUTOPUSH)) {
         // 旧安装沿用原默认值。新安装第一次读就记住选择，完成引导不会改变它。
         p.putSync(KEY_AUTOPUSH, p.getSync(KEY_ONBOARDED, false) === true);
@@ -377,7 +392,8 @@ export class Settings {
       AppFlags.asrRealtime = p.getSync(KEY_ASR_REALTIME, true) as boolean;
       AppFlags.asrIntervalMin = Settings.cleanAsrInterval(p.getSync(KEY_ASR_INTERVAL, 15) as number);
       const nf: number = p.getSync(KEY_ASR_NEXT_FLUSH, 0) as number;
-      AppFlags.asrNextFlushAt = Number.isNaN(nf) ? 0 : nf;
+      AppFlags.asrNextFlushAt = Number.isFinite(nf) ? nf : 0;
+      Settings.recoverAsrClock(ctx, Date.now());
       AppFlags.asrApi = (p.getSync(KEY_ASR_API, 'openai') as string) === 'qwen' ? 'qwen' : 'openai';
       AppFlags.asrUrlMode = (p.getSync(KEY_ASR_URL_MODE, 'auto') as string) === 'full' ? 'full' : 'auto';
       AppFlags.asrSpeakerMode = (p.getSync(KEY_ASR_SPEAKER_MODE, 'auto') as string) === 'diarized' ? 'diarized' : 'auto';
@@ -592,6 +608,14 @@ export class Settings {
     }
   }
 
+  static recoverAsrClock(ctx: common.Context, now: number): void {
+    const interval = AppFlags.asrIntervalMin * 60000;
+    if (!AppFlags.asrRealtime && (AppFlags.asrNextFlushAt <= 0 ||
+      AppFlags.asrNextFlushAt > now + interval + 60000)) {
+      Settings.saveAsrNextFlush(ctx, now + interval);
+    }
+  }
+
   static saveAsrNextFlush(ctx: common.Context, at: number): void {
     AppFlags.asrNextFlushAt = at;
     Settings.put(ctx, KEY_ASR_NEXT_FLUSH, at);
@@ -737,7 +761,7 @@ export class Settings {
   }
 
   /** 读取某模式的尝试历史；旧版只有 autoDigestLastAt 时迁移为间隔模式的 lastAttempt。 */
-  static loadDigestHistory(ctx: common.Context, mode: string): DigestHistory {
+  static loadDigestHistory(ctx: common.Context, mode: string, now: number = Date.now()): DigestHistory {
     const m: string = mode === 'time' ? 'time' : 'interval';
     let lastAttempt: number = 0;
     let lastSuccess: number = 0;
@@ -768,6 +792,8 @@ export class Settings {
     if (lastAttempt <= 0 && m === 'interval' && AppFlags.autoDigestLastAt > 0) {
       lastAttempt = AppFlags.autoDigestLastAt;
     }
+    if (lastAttempt > now + 60000) return { lastAttempt: 0, lastSuccess: 0, failure: 'none', failures: 0 };
+    if (lastSuccess > now) lastSuccess = 0;
     return { lastAttempt: lastAttempt, lastSuccess: lastSuccess, failure: failure, failures: failures };
   }
 
@@ -816,7 +842,7 @@ export class Settings {
       const p: preferences.Preferences = open(ctx);
       let gen: string = `${p.getSync(KEY_DS_TIMED_GEN, '')}`;
       let since: number = Number(p.getSync(KEY_DS_TIMED_SINCE, 0));
-      if (gen === '') {
+      if (gen === '' || !Number.isFinite(since) || since <= 0 || since > now + 60000) {
         gen = `g${now}-${Math.floor(Math.random() * 1000000000).toString(36)}`;
         since = now;
         p.putSync(KEY_DS_TIMED_GEN, gen);
@@ -824,11 +850,13 @@ export class Settings {
         p.flush();
         log('digest_timed_gen_init', `${gen}:${since}`);
       }
-      if (Number.isNaN(since) || since <= 0) {
-        since = now;
-      }
+      since = Math.min(since, now);
       let completed: number = Number(p.getSync(KEY_DS_TIMED_DONE_PREFIX + gen, 0));
-      if (Number.isNaN(completed) || completed < 0) {
+      if (!Number.isFinite(completed) || completed < 0 || completed > now) {
+        if (completed > now + 60000) {
+          p.deleteSync(KEY_DS_TIMED_DONE_PREFIX + gen);
+          p.flush();
+        }
         completed = 0;
       }
       return { generation: gen, since: since, completed: completed };
@@ -1188,18 +1216,106 @@ export class Settings {
     }
   }
 
+  private static loadDelivery(ctx: common.Context, p: preferences.Preferences): void {
+    AppFlags.diaryCloudSync = false;
+    const now = Date.now();
+    AppFlags.reviewSince = now;
+    try {
+      const files = new DeviceFiles(ctx);
+      const rawSince = files.read('review-since');
+      const since = Number(rawSince);
+      if (!since || !Number.isSafeInteger(since) || since < 0 || since > now + 60000) {
+        if (!rawSince && p.getSync(KEY_ONBOARDED, false) === true) {
+          // 旧版持续运行的用户升级后仍保留最近一轮补做机会。
+          AppFlags.reviewSince = now - 26 * 3600000;
+        }
+        files.write('review-since', String(AppFlags.reviewSince));
+      } else AppFlags.reviewSince = since;
+      if (p.hasSync(KEY_DIARY_CLOUD)) {
+        if (!files.read('diary-sync') && p.getSync(KEY_DIARY_CLOUD, false) === true) {
+          const initial: DiaryProgress = { enabled: true, since: 0, from: '' };
+          files.write('diary-sync', JSON.stringify(initial));
+        }
+        p.deleteSync(KEY_DIARY_CLOUD);
+        p.flushSync();
+      }
+      AppFlags.diaryCloudSync = Settings.progress(ctx).enabled;
+    } catch (_) {
+      log('delivery_load_error', 1);
+    }
+  }
+
+  static startReviewClock(ctx: common.Context): void {
+    AppFlags.reviewSince = Date.now();
+    try {
+      new DeviceFiles(ctx).write('review-since', String(AppFlags.reviewSince));
+    } catch (_) {
+      log('review_clock_error', 1);
+    }
+  }
+
   static saveAutoDiary(ctx: common.Context, on: boolean): void {
+    if (on && !AppFlags.autoDiary) Settings.startReviewClock(ctx);
     AppFlags.autoDiary = on;
     Settings.put(ctx, KEY_AUTODIARY, on);
   }
 
-  static saveDiaryCloudSync(ctx: common.Context, on: boolean): void {
-    AppFlags.diaryCloudSync = on;
-    Settings.put(ctx, KEY_DIARY_CLOUD, on);
+  /** 授权变化后，之前挂起的导出和上传都不能再推进本机的同步日期。 */
+  static diaryEpoch: number = 0;
+
+  private static progress(ctx: common.Context): DiaryProgress {
+    const text = new DeviceFiles(ctx).read('diary-sync');
+    if (!text) return { enabled: false, since: 0, from: '' };
+    const state = JSON.parse(text) as DiaryProgress;
+    if (!state || typeof state.enabled !== 'boolean' || typeof state.from !== 'string' ||
+      !Number.isSafeInteger(state.since) || state.since < -1) throw new Error('diary_progress');
+    return state;
+  }
+
+  static saveDiaryCloudSync(ctx: common.Context, on: boolean): boolean {
+    Settings.diaryEpoch++;
+    if (!on) AppFlags.diaryCloudSync = false;
+    try {
+      const state = Settings.progress(ctx);
+      if (on !== state.enabled || !on) {
+        state.from = '';
+        state.enabled = on;
+        // 首次开启沿用昨天和今天。重新授权时不补关停期间的日期。
+        state.since = !on ? -1 : state.since === 0 ? 0 : Date.now();
+      }
+      new DeviceFiles(ctx).write('diary-sync', JSON.stringify(state));
+      AppFlags.diaryCloudSync = on;
+      return true;
+    } catch (_) {
+      log('diary_toggle_error', 1);
+      return false;
+    }
+  }
+
+  static diaryFrom(ctx: common.Context): string {
+    return Settings.progress(ctx).from;
+  }
+
+  static diarySince(ctx: common.Context): number {
+    return Settings.progress(ctx).since;
+  }
+
+  static markDiaryFrom(ctx: common.Context, day: string): void {
+    const state = Settings.progress(ctx);
+    if (!state.enabled || !AppFlags.diaryCloudSync) throw new Error('diary_inactive');
+    state.from = day;
+    new DeviceFiles(ctx).write('diary-sync', JSON.stringify(state));
+  }
+
+  static saveReviewNotify(ctx: common.Context, on: boolean): void {
+    AppFlags.reviewNotify = on;
+    Settings.put(ctx, 'reviewNotify', on);
   }
 
   static saveAutoDiaryAt(ctx: common.Context, at: string): void {
-    AppFlags.autoDiaryAt = Settings.cleanClock(at, '23:00');
+    const next = Settings.cleanClock(at, '23:00');
+    if (AppFlags.autoDiaryAt !== next) Settings.startReviewClock(ctx);
+    AppFlags.autoDiaryAt = next;
     Settings.put(ctx, KEY_AUTODIARY_AT, AppFlags.autoDiaryAt);
   }
 

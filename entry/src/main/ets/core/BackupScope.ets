@@ -95,6 +95,7 @@ const SENSITIVE_FILES: Set<string> = new Set<string>([
 const SETTINGS_DROP_KEYS: Set<string> = new Set<string>([
   'backupPassphrase',
   'backupPassRef',
+  'diaryCloudSync', 'diarySyncFrom', 'diarySyncSince', 'reviewSince',
   'backupEnabledAt',
   'lastBackupAt',
 ]);
@@ -149,7 +150,7 @@ export class BackupScope {
   static deviceQueue(rel: string): boolean {
     const name = BackupScope.normalize(rel);
     return /^(?:device-private|import-inbox|import-pending|imports|redo-pending)(?:\/|$)/.test(name) ||
-      /^(?:asr_pending\.json|asr_failed\.jsonl|import-folders\.json|redo_snapshot\.json)(?:\..*)?$/.test(name) ||
+      /^(?:sched\.json|asr_pending\.json|asr_failed\.jsonl|import-folders\.json|redo_snapshot\.json)(?:\..*)?$/.test(name) ||
       /^import-library\.json\./.test(name) ||
       (name.startsWith('import-notes/') && !/^import-notes\/\d{13,15}\.json$/.test(name));
   }

@@ -38,6 +38,7 @@ import { Rhythm, DayRhythm, RhythmBaseline } from '../core/Rhythm';
 import { RedoForm } from '../features/redo/RedoForm';
 import { redoDuration, redoResult } from '../features/redo/RedoChoices';
 import { Situation, SituationLine } from '../core/Situation';
+import { ReviewDelivery } from '../core/ReviewDelivery';
 import { Diary, ReviewDoc, ReviewSection, ReviewLine } from '../core/Diary';
 import { DayDiary, DayDiaryGroups, DIARY_NOTE_CATS } from '../core/DayDiary';
 import { Settings, AppFlags } from '../core/Settings';
@@ -562,7 +563,9 @@ export struct MemoryView {
   @State rhythmBase: RhythmBaseline | undefined = undefined;
   @State review: ReviewDoc | undefined = undefined;
   @State reviewMsg: string = '';
+  @State reviewStatusDay: string = '';
   @State reviewBusy: boolean = false;
+  @State reviewError: boolean = false;
   private rhythmCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private rhythmW: number = 0;
   // #232 性能：文档页重活（7 天基线 + 文档拼装）与按类列表改到下一帧做，点按/抽屉收起先出画面。
@@ -5970,14 +5973,13 @@ export struct MemoryView {
   reviewCard() {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        Text('每日回顾').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
+        Text($r('app.string.ui_review')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
         if (this.review !== undefined && this.review.ok) {
-          Text(`${clock(this.review.at)} 生成 · 提示词 ${this.review.promptStamp}` +
-            (this.review.model !== undefined && this.review.model !== '' ? ` · ${this.review.model}` : ''))
+          Text(UiLanguage.text($r('app.string.ui_rev_when'), [clock(this.review.at)]))
             .fontSize(9).fontColor(AppColors.faint)
         }
         Blank()
-        Button(this.reviewBusy ? '生成中…' : (this.review !== undefined && this.review.ok ? '重新生成' : '生成回顾'))
+        Button(this.reviewBusy ? UiLanguage.text($r('app.string.ui_rev_busy_do')) : (this.review !== undefined && this.review.ok ? UiLanguage.text($r('app.string.ui_of_rotate')) : UiLanguage.text($r('app.string.ui_rev_now'))))
           .height(28).fontSize(11)
           .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(14)
           .enabled(!this.reviewBusy)
@@ -5985,16 +5987,16 @@ export struct MemoryView {
             this.genReview();
           })
       }.width('100%')
-      if (this.reviewMsg !== '') {
+      if (this.reviewStatusDay === this.day && this.reviewMsg !== '') {
         Text(this.reviewMsg).fontSize(10)
-          .fontColor(this.reviewMsg.includes('失败') || this.reviewMsg.includes('没有') ? AppColors.danger : AppColors.success)
+          .fontColor(this.reviewError ? AppColors.danger : AppColors.success)
           .width('100%')
       }
       if (this.review === undefined) {
-        Text('还没生成。回顾只用已整理的事件和提取项，不给模型看原话，也不替你做判断。')
+        Text($r('app.string.ui_rev_no_history'))
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
       } else if (!this.review.ok) {
-        Text(this.review.err !== '' ? this.review.err : '上一次没生成成功').fontSize(10)
+        Text(this.review.err !== '' ? this.review.err : UiLanguage.text($r('app.string.ui_rev_failed'))).fontSize(10)
           .fontColor(AppColors.danger).width('100%')
       } else {
         if (this.review.brief !== '') {
@@ -6004,13 +6006,15 @@ export struct MemoryView {
         }
         ForEach(this.review.sections, (sec: ReviewSection) => {
           Column({ space: 3 }) {
-            Text(sec.title).fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
+            Text(Diary.sectionName(sec.title)).fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
             ForEach(sec.lines, (ln: ReviewLine, i: number) => {
               Row({ space: 4 }) {
                 Text('·').fontSize(12).fontColor(AppColors.faint)
                 Text(ln.text).fontSize(12).fontColor(AppColors.text).layoutWeight(1).lineHeight(19)
                 if (ln.eventId > 0) {
-                  Text(`E${ln.eventId}`).fontSize(9).fontColor(AppColors.primary)
+                  Text(this.reviewReference(ln)).fontSize(10).fontColor(AppColors.primary)
+                    .accessibilityText(UiLanguage.text($r('app.string.ui_rev_source')) + ' ' + this.reviewReference(ln))
+                    .onClick(() => { this.followReview(ln); })
                     .padding({ left: 5, right: 5, top: 1, bottom: 1 })
                     .backgroundColor(AppColors.primarySoft).borderRadius(6)
                 }
@@ -6028,23 +6032,56 @@ export struct MemoryView {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private reviewReference(line: ReviewLine): string {
+    if (line.eventDay && line.eventDay !== this.day) return `${line.eventDay.slice(5)} · E${line.eventId}`;
+    return 'E' + line.eventId;
+  }
+
+  private followReview(line: ReviewLine): void {
+    const day = line.eventDay || this.day;
+    try {
+      if (!/^\d{4}-\d\d-\d\d$/.test(day)) throw new Error('day');
+      const event = MemoryStore.loadDay(getContext() as common.UIAbilityContext, day, true).events[line.eventId - 1];
+      if (!event || event.from <= 0 || (line.eventFrom && line.eventFrom !== event.from) ||
+        (line.eventStart && line.eventStart !== event.startMs)) throw new Error('changed');
+      this.reviewSheetOpen = false;
+      ShellNav.requestMemory({ day: day, goTab: 0, goEvent: event.from });
+    } catch (_) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_rev_from_gone')) });
+    }
+  }
+
   private async genReview(): Promise<void> {
     if (this.reviewBusy) {
       return;
     }
     const ctx = getContext() as common.UIAbilityContext;
     this.reviewBusy = true;
-    this.reviewMsg = `正在生成 ${this.day} 的回顾…`;
+    this.reviewError = false;
+    const day = this.day;
+    this.reviewStatusDay = day;
+    this.reviewMsg = UiLanguage.text($r('app.string.ui_rev_preparing'));
     try {
-      const d: ReviewDoc = await Diary.generate(ctx, this.day);
-      this.review = d;
-      this.reviewMsg = d.ok ? `回顾已生成：${d.sections.length} 栏` : `生成失败：${d.err}`;
-      this.loadDay();
-      this.review = d;
-    } catch (e) {
-      this.reviewMsg = `生成失败：${(e as Error).message}`;
+      const task = await ReviewDelivery.manual(ctx, day, () => {
+        if (day === this.day) this.reviewMsg = UiLanguage.text($r('app.string.ui_rev_writing'));
+      });
+      if (day !== this.day) return;
+      if (task.doc?.ok) {
+        this.loadDay();
+        this.review = task.doc;
+        this.reviewMsg = task.partial ? UiLanguage.text($r('app.string.ui_rev_partial')) : UiLanguage.text($r('app.string.ui_rev_ready'), [day]);
+      } else {
+        this.reviewError = true;
+        this.reviewMsg = task.busy ? UiLanguage.text($r('app.string.ui_rev_busy')) : task.doc?.err || UiLanguage.text($r('app.string.ui_rev_failed'));
+      }
+    } catch (_) {
+      if (day === this.day) {
+        this.reviewError = true;
+        this.reviewMsg = UiLanguage.text($r('app.string.ui_rev_failed'));
+      }
+    } finally {
+      this.reviewBusy = false;
     }
-    this.reviewBusy = false;
   }
 
   @Builder
@@ -6467,11 +6504,10 @@ export struct MemoryView {
 
   private onDiarySyncToggle(on: boolean): void {
     const ctx = getContext() as common.UIAbilityContext;
-    this.diaryCloudSync = on;
-    Settings.saveDiaryCloudSync(ctx, on);
-    this.diarySyncMsg = on
-      ? '已开启：每晚自动备份成功后上传昨天和今天的日记到坚果云 Resound-Diary（一天一个文件，不含原话）'
-      : '已关闭：日记只在本机，需要时手动导出';
+    const saved = Settings.saveDiaryCloudSync(ctx, on);
+    this.diaryCloudSync = AppFlags.diaryCloudSync;
+    this.diarySyncMsg = !saved ? UiLanguage.text($r('app.string.ui_di_sync_error'))
+      : on ? UiLanguage.text($r('app.string.ui_di_sync_on')) : UiLanguage.text($r('app.string.ui_di_sync_off'));
     log('diary_sync_toggle', on ? 1 : 0);
   }
 
@@ -6602,7 +6638,7 @@ export struct MemoryView {
       if (sec.title === '一句话') {
         blocks.push(texts.join('\n'));
       } else {
-        blocks.push(`${sec.title}\n${texts.map((t: string): string => `· ${t}`).join('\n')}`);
+        blocks.push(`${Diary.sectionName(sec.title)}\n${texts.map((t: string): string => `· ${t}`).join('\n')}`);
       }
     }
     return blocks.length > 0 ? blocks.join('\n\n') : rv.brief.trim();
@@ -7245,8 +7281,8 @@ export struct MemoryView {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
           Column({ space: 1 }) {
-            Text('每晚同步到坚果云').fontSize(14).fontColor(AppColors.text)
-            Text('自动备份成功后上传日记到 Resound-Diary，一天一个文件，不含原话（默认关）')
+            Text($r('app.string.ui_di_sync')).fontSize(14).fontColor(AppColors.text)
+            Text($r('app.string.ui_di_sync_help'))
               .fontSize(10).fontColor(AppColors.faint).lineHeight(14)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
           Toggle({ type: ToggleType.Switch, isOn: this.diaryCloudSync })
@@ -7271,9 +7307,9 @@ export struct MemoryView {
   reviewLeadCard() {
     Column({ space: 0 }) {
       Row({ space: 4 }) {
-        Text('当天回顾').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
+        Text($r('app.string.ui_review')).fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
         if (this.review !== undefined && this.review.ok) {
-          Text(`· ${clock(this.review.at)} 生成`).fontSize(12).fontColor(AppColors.faint)
+          Text(UiLanguage.text($r('app.string.ui_rev_when'), [clock(this.review.at)])).fontSize(12).fontColor(AppColors.faint)
         }
         Blank()
       }.width('100%').alignItems(VerticalAlign.Center)
@@ -7283,12 +7319,12 @@ export struct MemoryView {
         .width('100%').lineHeight(22)
       Row().height(10)
       Row({ space: 0 }) {
-        Text('查看完整回顾 ›').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
+        Text(UiLanguage.text($r('app.string.ui_rev_open')) + ' ›').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
           .layoutWeight(1)
           .onClick(() => {
             this.reviewSheetOpen = true;
           })
-        Text(this.reviewBusy ? '正在生成…' : (this.reviewConfirm ? '再点确认重生成' : '重新生成'))
+        Text(this.reviewBusy ? UiLanguage.text($r('app.string.ui_rev_busy_do')) : (this.reviewConfirm ? UiLanguage.text($r('app.string.ui_rev_confirm')) : UiLanguage.text($r('app.string.ui_of_rotate'))))
           .fontSize(12).fontWeight(FontWeight.Medium)
           .fontColor(this.reviewConfirm ? AppColors.danger : AppColors.primary)
           .backgroundColor(AppColors.card)
@@ -7297,10 +7333,10 @@ export struct MemoryView {
             this.tapReviewRegen();
           })
       }.width('100%').alignItems(VerticalAlign.Center)
-      if (this.reviewMsg !== '') {
+      if (this.reviewStatusDay === this.day && this.reviewMsg !== '') {
         Row().height(8)
         Text(this.reviewMsg).fontSize(12)
-          .fontColor(this.reviewMsg.includes('失败') || this.reviewMsg.includes('没有') ? AppColors.danger : AppColors.sub)
+          .fontColor(this.reviewError ? AppColors.danger : AppColors.sub)
           .width('100%').lineHeight(16)
       }
     }
@@ -7314,12 +7350,12 @@ export struct MemoryView {
   makeReviewCard() {
     Row({ space: 10 }) {
       Column({ space: 3 }) {
-        Text('这天还没有回顾').fontSize(15).fontWeight(600).fontColor(AppColors.text)
-        Text(this.reviewMsg !== '' ? this.reviewMsg
-          : (this.isTodayDay(this.day) ? '每晚会自动生成，也可以现在先生成一版' : '可以现在补生成'))
+        Text($r('app.string.ui_rev_missing')).fontSize(15).fontWeight(600).fontColor(AppColors.text)
+        Text(this.reviewStatusDay === this.day && this.reviewMsg !== '' ? this.reviewMsg
+          : UiLanguage.text($r('app.string.ui_rev_no_history')))
           .fontSize(12).fontColor(AppColors.sub).lineHeight(16)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-      Text(this.reviewBusy ? '正在生成…' : '生成回顾')
+      Text(this.reviewBusy ? UiLanguage.text($r('app.string.ui_rev_busy_do')) : UiLanguage.text($r('app.string.ui_rev_now')))
         .fontSize(13).fontWeight(FontWeight.Medium)
         .fontColor(this.reviewBusy ? AppColors.primary : AppColors.onAccent)
         .backgroundColor(this.reviewBusy ? AppColors.card : AppColors.primary)
@@ -7687,7 +7723,7 @@ export struct MemoryView {
           Row().width(36).height(5).borderRadius(3).backgroundColor(AppColors.line)
         }.width('100%').justifyContent(FlexAlign.Center).padding({ top: 10, bottom: 8 })
         Row({ space: 8 }) {
-          Text(`${this.reviewDayTitle()} · 当天回顾`).fontSize(12).fontWeight(FontWeight.Medium)
+          Text(this.reviewDayTitle() + ' · ' + UiLanguage.text($r('app.string.ui_review'))).fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor(AppColors.primary).layoutWeight(1)
           Text('收起').fontSize(13).fontColor(AppColors.sub)
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
@@ -7707,7 +7743,7 @@ export struct MemoryView {
               ForEach(this.review.sections, (sec: ReviewSection) => {
                 if (sec.lines.length > 0 && sec.title !== '一句话') {
                   Column() {
-                    Text(sec.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
+                    Text(Diary.sectionName(sec.title)).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
                       .width('100%').padding({ left: 4, bottom: 8 })
                     Column({ space: 10 }) {
                       ForEach(sec.lines, (ln: ReviewLine, i: number) => {
@@ -7716,6 +7752,11 @@ export struct MemoryView {
                             .backgroundColor(sec.title === '要紧的' ? AppColors.primary : AppColors.faint)
                             .margin({ top: 8 })
                           Text(ln.text).fontSize(15).fontColor(AppColors.text).layoutWeight(1).lineHeight(21)
+                          if (ln.eventId > 0) {
+                            Text(this.reviewReference(ln)).fontSize(11).fontColor(AppColors.primary).padding(5)
+                              .accessibilityText(UiLanguage.text($r('app.string.ui_rev_source')) + ' ' + this.reviewReference(ln))
+                              .onClick(() => { this.followReview(ln); })
+                          }
                         }.width('100%').alignItems(VerticalAlign.Top)
                       }, (ln: ReviewLine, i: number) => `rs_${sec.title}_${i}_${ln.text}`)
                     }
@@ -7724,12 +7765,12 @@ export struct MemoryView {
                   }.width('100%').padding({ top: 22 }).alignItems(HorizontalAlign.Start)
                 }
               }, (sec: ReviewSection) => `rsec_${sec.title}_${sec.lines.length}`)
-              Text(`生成于 ${clock(this.review.at)}`).fontSize(12).fontColor(AppColors.faint)
+              Text(UiLanguage.text($r('app.string.ui_rev_when'), [clock(this.review.at)])).fontSize(12).fontColor(AppColors.faint)
                 .width('100%').padding({ top: 18, bottom: 10 })
             } else {
-              Text(this.reviewMsg !== '' ? this.reviewMsg : '这一天还没有可查看的回顾。')
+              Text(this.reviewStatusDay === this.day && this.reviewMsg !== '' ? this.reviewMsg : UiLanguage.text($r('app.string.ui_rev_missing')))
                 .fontSize(14).fontColor(AppColors.faint).width('100%').padding({ top: 30, bottom: 30 })
-              Text(this.reviewBusy ? '正在生成…' : '生成回顾')
+              Text(this.reviewBusy ? UiLanguage.text($r('app.string.ui_rev_busy_do')) : UiLanguage.text($r('app.string.ui_rev_now')))
                 .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
                 .backgroundColor(AppColors.primarySoft)
                 .padding({ left: 14, right: 14, top: 8, bottom: 8 }).borderRadius(18)

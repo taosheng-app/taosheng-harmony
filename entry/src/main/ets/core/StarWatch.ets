@@ -103,7 +103,7 @@ export class StarWatch {
    * 算出现在该提醒的重点（纯查询，不发通知，便于自测）。
    * 条件：已过 3 天；这件事下面确有「待办/约定」；标重点后一条都没完成；没提醒过。
    */
-  static due(ctx: common.Context, now: number = Date.now()): StarAlert[] {
+  static due(ctx: common.Context, now: number = Date.now(), includeNotified: boolean = false): StarAlert[] {
     const out: StarAlert[] = [];
     const recs: StarRec[] = Stars.load(ctx);
     if (recs.length === 0) {
@@ -125,7 +125,7 @@ export class StarWatch {
         continue;
       }
       const key: string = StarWatch.keyOf(rec);
-      if (sent.sent.includes(key)) {
+      if (!includeNotified && sent.sent.includes(key)) {
         continue;
       }
       let rowNos: number[] | undefined = dayCache.get(rec.day);

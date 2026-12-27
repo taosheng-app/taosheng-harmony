@@ -15,6 +15,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppFlags } from './Settings';
 import { LocalSecrets, AmapLocal } from './LocalSecrets';
+import { futureTime } from './WallClock';
 import { AtomicFile } from './AtomicFile';
 
 const DOMAIN: number = 0x0001;
@@ -290,7 +291,7 @@ export class LocationStore {
 
   static hasPermission(force: boolean = false): boolean {
     const now: number = Date.now();
-    if (!force && LocationStore.permAt > 0 && now - LocationStore.permAt < 30000) {
+    if (!force && LocationStore.permAt > 0 && now >= LocationStore.permAt && now - LocationStore.permAt < 30000) {
       return LocationStore.permOk;
     }
     try {
@@ -400,22 +401,24 @@ export class LocationStore {
     return `${LocationStore.dir}/points-${day}.json`;
   }
 
-  private static loadDayCache(day: string): LocDay {
+  private static loadDayCache(day: string, strict: boolean = false): LocDay {
     if (LocationStore.cacheDay === day && LocationStore.dayCache) {
       return LocationStore.dayCache as LocDay;
     }
     let pts: LocPoint[] = [];
     try {
       const p: string = LocationStore.pathOf(day);
-      if (LocationStore.dir !== '' && fileIo.accessSync(p)) {
-        const raw: string = readText(p);
-        if (raw.trim() !== '') {
-          pts = JSON.parse(raw) as LocPoint[];
-        }
+      if (LocationStore.dir !== '' && (fileIo.accessSync(p) || fileIo.accessSync(p + '.bak'))) {
+        const saved = JSON.parse(readText(p)) as LocPoint[];
+        if (!Array.isArray(saved) || saved.some((pt: LocPoint): boolean => !pt || !Number.isFinite(pt.t) ||
+          !Number.isFinite(pt.lat) || !Number.isFinite(pt.lng))) throw new Error('location_points');
+        pts = saved;
       }
     } catch (e) {
       const err = e as BusinessError;
       log('location_read_error', `${day}:${err.code}`);
+      if (strict) throw new Error('location_read');
+      return LocationStore.buildDay(day, []);
     }
     const d: LocDay = LocationStore.buildDay(day, pts);
     LocationStore.dayCache = d;
@@ -428,11 +431,20 @@ export class LocationStore {
     if (!AppFlags.locationOn || lat === 0 || lng === 0 || acc > MAX_ACCURACY_M) {
       return false;
     }
-    const day: string = dayKey(at);
-    const d: LocDay = LocationStore.loadDayCache(day);
-    const pts: LocPoint[] = d.points;
-    if (pts.length > 0) {
-      const last: LocPoint = pts[pts.length - 1];
+    const now = Date.now();
+    if (!Number.isFinite(at) || at <= 0 || futureTime(at, now)) return false;
+    const day = dayKey(at);
+    let pts: LocPoint[];
+    try {
+      pts = LocationStore.loadDayCache(day, true).points.slice();
+    } catch (_) {
+      return false;
+    }
+    // 保留校时前的历史记录，过滤和去重只与最近一个可信时间点比较。
+    let index = pts.length - 1;
+    while (index >= 0 && futureTime(pts[index].t, now)) index--;
+    if (index >= 0) {
+      const last: LocPoint = pts[index];
       const gap: number = at - last.t;
       const moved: number = distM(last.lat, last.lng, lat, lng);
       // 同一分钟、没走出上一次精度范围、精度也没变好：重复点。
@@ -1156,7 +1168,8 @@ export class LocationTracker {
     LocationTracker.once();
     LocationTracker.timer = setInterval(() => {
       // 回调长时间没来（系统省电策略）时主动补一个点，保证每 5 分钟附近有记录。
-      if (Date.now() - LocationTracker.lastAt > INTERVAL_MS + 90000) {
+      const now = Date.now();
+      if (futureTime(LocationTracker.lastAt, now) || now - LocationTracker.lastAt > INTERVAL_MS + 90000) {
         LocationTracker.once();
       }
     }, 60000);
@@ -1205,6 +1218,7 @@ export class LocationTracker {
       return;
     }
     const t: number = loc.timeStamp > 0 ? loc.timeStamp : Date.now();
+    if (futureTime(t, Date.now())) return;
     LocationTracker.lastAt = Date.now();
     const ok: boolean = LocationStore.addPoint(LocationTracker.ctx, loc.latitude, loc.longitude,
       loc.accuracy, t);
@@ -1217,7 +1231,8 @@ export class LocationTracker {
     const now: number = Date.now();
     const moved: number = LocationTracker.lastGeoLat === 0 ? 999999 :
       distM(LocationTracker.lastGeoLat, LocationTracker.lastGeoLng, loc.latitude, loc.longitude);
-    if (LocationTracker.lastGeoAt === 0 || now - LocationTracker.lastGeoAt > 30 * 60 * 1000 || moved > 300) {
+    if (LocationTracker.lastGeoAt === 0 || futureTime(LocationTracker.lastGeoAt, now) ||
+      now - LocationTracker.lastGeoAt > 30 * 60 * 1000 || moved > 300) {
       LocationTracker.lastGeoAt = now;
       LocationTracker.lastGeoLat = loc.latitude;
       LocationTracker.lastGeoLng = loc.longitude;

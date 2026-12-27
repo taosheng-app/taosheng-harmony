@@ -2,7 +2,7 @@
  * P5 按天日记：对齐原版 DiaryContentStore / LocalDiaryRepository / ExportSheet。
  * - 按天组装 Markdown：# 日期 / 回顾 / 时间线（媒体未标重点不导出）/ 待办（当天提到·到期·完成）/ 灵感等笔记 / 原话（可选）
  * - 导出文件走系统分享，失败退回剪贴板
- * - 每晚自动备份成功后，若开启 diaryCloudSync，把昨天+今天的日记（不含原话）上传到坚果云日记目录
+ * - 每晚自动备份成功后，若开启 diaryCloudSync，按本机进度补传最近最多 30 天及今天的日记（不含原话）上传到坚果云日记目录
  */
 import { common, Want } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
@@ -15,7 +15,7 @@ import { TranscriptRow } from './SegmentStore';
 import { Stars, StarRec } from './Stars';
 import { Diary, ReviewDoc, ReviewSection, ReviewLine } from './Diary';
 import { Nutstore, PutResult } from './Nutstore';
-import { AppFlags } from './Settings';
+import { AppFlags, Settings } from './Settings';
 
 const TAG: string = 'TAOSHENG';
 const WEEK_CN: string[] = ['日', '一', '二', '三', '四', '五', '六'];
@@ -98,6 +98,29 @@ function dueDayOf(due: string): string {
 
 function isTaskCat(category: string): boolean {
   return category === '待办' || category === '约定' || category === '备忘';
+}
+
+function localDate(at: number): string {
+  const d = new Date(at);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+export function diaryDays(now: number, pending: string, since: number): string[] {
+  const today = localDate(now);
+  const oldest = addDay(today, -30);
+  const yesterday = addDay(today, -1);
+  if (pending && (!/^\d{4}-\d{2}-\d{2}$/.test(pending) || addDay(pending, 0) !== pending)) {
+    throw new Error('diary_progress');
+  }
+  let day = pending && pending < yesterday ? pending : yesterday;
+  if (day < oldest) day = oldest;
+  if (since > 0 && day < localDate(since)) day = localDate(Math.min(now, since));
+  const dates: string[] = [];
+  while (day <= today && dates.length <= 30) {
+    dates.push(day);
+    day = addDay(day, 1);
+  }
+  return dates;
 }
 
 export class DayDiary {
@@ -247,7 +270,7 @@ export class DayDiary {
         for (let k = 0; k < texts.length; k++) {
           lines.push(`- ${texts[k]}`);
         }
-        blocks.push(`**${sec.title}**\n${lines.join('\n')}`);
+        blocks.push(`**${Diary.sectionName(sec.title)}**\n${lines.join('\n')}`);
       }
     }
     let content: string = blocks.join('\n');
@@ -459,40 +482,49 @@ export class DayDiary {
     return `已导出 ${r.name}`;
   }
 
-  /**
-   * 每晚自动备份成功后调用：若 diaryCloudSync 开着，把昨天和今天的日记（不含原话）
-   * 写到坚果云 Diary 根下「YYYY-MM-DD.md」。失败只记日志，绝不改备份成功状态。
-   */
-  static async syncCloud(ctx: common.Context, now: number = Date.now()): Promise<DiarySyncOut> {
+  private static syncing: boolean = false;
+
+  /** 只有备份成功才进入。先记下首日，全部日期成功后才前移，留住仍可能变化的今天。 */
+  static async syncCloud(ctx: common.Context, now: number = Date.now(),
+    epoch: number = Settings.diaryEpoch): Promise<DiarySyncOut> {
     const out: DiarySyncOut = { tried: 0, ok: 0, failed: 0, skipped: true };
-    if (!AppFlags.diaryCloudSync) {
-      return out;
-    }
+    if (!AppFlags.diaryCloudSync || epoch !== Settings.diaryEpoch || DayDiary.syncing) return out;
+    DayDiary.syncing = true;
     out.skipped = false;
-    if (!Nutstore.load(ctx)) {
-      out.failed = 2;
-      log('diary_sync_no_nutstore', 1);
-      return out;
-    }
-    const d: Date = new Date(now);
-    const today: string = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-    const days: string[] = [addDay(today, -1), today];
-    for (let i = 0; i < days.length; i++) {
-      const day: string = days[i];
-      out.tried++;
-      try {
-        const md: string = DayDiary.buildMarkdown(ctx, day, day, false);
-        const r: PutResult = await Nutstore.putDiary(day, md);
-        if (r.ok) {
-          out.ok++;
-        } else {
+    try {
+      const days = diaryDays(now, Settings.diaryFrom(ctx), Settings.diarySince(ctx));
+      Settings.markDiaryFrom(ctx, days[0]);
+      if (!Nutstore.load(ctx)) {
+        out.failed = days.length;
+        return out;
+      }
+      const base = Nutstore.base;
+      const account = Nutstore.account;
+      const active = (): boolean => AppFlags.diaryCloudSync && Settings.diaryEpoch === epoch &&
+        Nutstore.loaded && Nutstore.base === base && Nutstore.account === account;
+      for (const day of days) {
+        if (!active()) return out;
+        try {
+          const md = DayDiary.buildMarkdown(ctx, day, day, false);
+          if (!active()) return out;
+          // 本机无内容或读取为空时不覆盖云端已有的日记。
+          if (!md.trim()) continue;
+          out.tried++;
+          const result = await Nutstore.putDiary(day, md, active);
+          if (!active()) return out;
+          if (result.ok) out.ok++;
+          else out.failed++;
+        } catch (_) {
+          if (!active()) return out;
           out.failed++;
         }
-        log('diary_sync', `${day}:${r.code}:${r.ok ? 1 : 0}:${md.length}`);
-      } catch (e) {
-        out.failed++;
-        log('diary_sync_error', `${day}:${e}`);
       }
+      if (out.failed === 0 && active()) Settings.markDiaryFrom(ctx, days[days.length - 1]);
+    } catch (_) {
+      out.failed++;
+      log('diary_sync_error', 1);
+    } finally {
+      DayDiary.syncing = false;
     }
     return out;
   }

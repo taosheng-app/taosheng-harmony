@@ -123,10 +123,11 @@ function exportFlags(settings: Values, src: Values): void {
     setValue(settings, 'transcribe', 'playbackDefault085', 'boolean', true);
   }
   setValue(settings, 'transcribe', 'interval', 'int', src['asrIntervalMin']);
-  if (typeof src['autoPushAt'] === 'string') {
-    const at = timePoints(src['autoPushAt'] as string);
+  if (typeof src['autoDiaryAt'] === 'string') {
+    const at = timePoints(src['autoDiaryAt'] as string);
     if (at) setValue(settings, 'review', 'dailyAtMinutes', 'int', Number(at));
   }
+  setValue(settings, 'review', 'pushEnabled', 'boolean', src['reviewNotify']);
   nightPreferences(settings, src);
 }
 

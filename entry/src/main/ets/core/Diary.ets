@@ -5,7 +5,9 @@
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { util } from '@kit.ArkTS';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { ReviewSource, ReviewWindow, reviewWindow, reviewMaterial } from './ReviewScope';
+import { AtomicFile } from './AtomicFile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DigestEvent, DigestItem, Digest, AskReply } from './Digest';
 import { MemoryStore, TodoItem } from './MemoryStore';
@@ -25,23 +27,10 @@ function clock(ms: number): string {
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-}
-
-function writeText(path: string, text: string): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, text);
-  fileIo.closeSync(f);
-}
-
 export interface ReviewLine {
+  eventDay?: string;
+  eventStart?: number;
+  eventFrom?: number;
   text: string;
   eventId: number;
 }
@@ -94,16 +83,33 @@ export class Diary {
     return `${Diary.dir(ctx)}/${day}.json`;
   }
 
-  static load(ctx: common.Context, day: string): ReviewDoc | undefined {
+  static load(ctx: common.Context, day: string, strict: boolean = false): ReviewDoc | undefined {
     const p: string = Diary.path(ctx, day);
-    if (!fileIo.accessSync(p)) {
+    if (!fileIo.accessSync(p) && !fileIo.accessSync(p + '.bak')) {
       return undefined;
     }
     try {
-      return JSON.parse(readText(p)) as ReviewDoc;
+      const doc = JSON.parse(AtomicFile.readText(p)) as ReviewDoc;
+      if (!doc || doc.day !== day || typeof doc.ok !== 'boolean') throw new Error('review_read');
+      return doc;
     } catch (e) {
+      if (strict) throw new Error('review_read');
       log('diary_load_error', `${day}:${e}`);
       return undefined;
+    }
+  }
+
+  static sectionName(id: string): string {
+    switch (id) {
+      case '一句话': return UiLanguage.text($r('app.string.ui_rev_one'));
+      case '发生了什么': return UiLanguage.text($r('app.string.ui_rev_events'));
+      case '待办': return UiLanguage.text($r('app.string.ui_todo'));
+      case '值得留意': return UiLanguage.text($r('app.string.ui_rev_matters'));
+      case '灵感': return UiLanguage.text($r('app.string.ui_ch_ideas'));
+      case '心力': return UiLanguage.text($r('app.string.ui_rev_energy'));
+      case '要紧的': return UiLanguage.text($r('app.string.ui_rev_important'));
+      case '待跟进的重点': return UiLanguage.text($r('app.string.ui_rev_follow'));
+      default: return id;
     }
   }
 
@@ -111,17 +117,19 @@ export class Diary {
     if (!doc.ok || doc.sections.length === 0) {
       return '';
     }
-    let s: string = `## 每日回顾\n`;
+    let s: string = '## ' + UiLanguage.text($r('app.string.ui_review')) + '\n';
     if (doc.brief !== '') {
       s += `> ${doc.brief}\n\n`;
     }
     for (let i = 0; i < doc.sections.length; i++) {
       const sec: ReviewSection = doc.sections[i];
-      s += `### ${sec.title}\n`;
+      s += `### ${Diary.sectionName(sec.title)}\n`;
       for (let j = 0; j < sec.lines.length; j++) {
         const ln: ReviewLine = sec.lines[j];
         s += `- ${ln.text}`;
-        if (ln.eventId > 0) {
+        if (ln.eventId > 0 && ln.eventDay && ln.eventDay !== doc.day) {
+          s += ` (${ln.eventDay} · E${ln.eventId})`;
+        } else if (ln.eventId > 0) {
           s += ` <a href="#E${ln.eventId}">E${ln.eventId}</a>`;
         }
         s += '\n';
@@ -130,31 +138,40 @@ export class Diary {
     return s;
   }
 
-  private static input(day: string, rows: number, events: DigestEvent[], items: DigestItem[],
-    todos: TodoItem[]): string {
-    const evs: string[] = [];
+  private static input(scope: ReviewWindow, rows: number, events: DigestEvent[], items: DigestItem[],
+    todos: TodoItem[], follow: string[]): string {
+    const evs: Record<string, Object>[] = [];
     for (let i = 0; i < events.length; i++) {
-      const e: DigestEvent = events[i];
-      const ppl: string = e.people.length > 0 ? e.people.join('、') : '未知';
-      const place: string = e.place && e.place !== '' ? e.place : '';
-      evs.push(`{id:${i + 1},scene:"${e.scene}",people:[${ppl === '未知' ? '' : `"${ppl}"`}],` +
-        `place:"${place}",title:"${e.title}",summary:"${e.summary}"}`);
+      const e = events[i];
+      evs.push({ 'id': i + 1, 'scene': e.scene, 'people': e.people, 'place': e.place ?? '',
+        'title': e.title, 'summary': e.summary });
     }
-    const its: string[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const it: DigestItem = items[i];
-      let state: string = 'open';
-      const hit: TodoItem | undefined = todos.find((t: TodoItem) => t.content === it.content);
-      if (hit && hit.done) {
-        state = 'done';
-      }
-      its.push(`{category:"${it.category}",content:"${it.content}",due:"${it.due}",state:"${state}"}`);
+    const its: Record<string, Object>[] = [];
+    for (const item of items) {
+      const hit = todos.find((t: TodoItem) => t.content === item.content);
+      its.push({ 'category': item.category, 'content': item.content, 'due': item.due,
+        'state': hit?.done ? 'done' : 'open' });
     }
-    return `{"date":"${day}","timeWindow":"${day} 00:00-24:00","rows":${rows},` +
-      `"events":[${evs.join(',')}],"items":[${its.join(',')}]}`;
+    const data: Record<string, Object> = { 'date': scope.day, 'timeWindow': scope.label, 'rows': rows,
+      'events': evs, 'items': its, 'starredStale': follow };
+    return JSON.stringify(data);
   }
 
+  private static active = new Map<string, Promise<ReviewDoc>>();
+
   static async generate(ctx: common.Context, day: string): Promise<ReviewDoc> {
+    const current = Diary.active.get(day);
+    if (current) return current;
+    const work = Diary.createReview(ctx, day);
+    Diary.active.set(day, work);
+    try {
+      return await work;
+    } finally {
+      Diary.active.delete(day);
+    }
+  }
+
+  private static async createReview(ctx: common.Context, day: string): Promise<ReviewDoc> {
     const now: number = Date.now();
     const packLanguage: PromptPack = new PromptPack(ctx);
     const tpl: string = PromptPack.fill(Prompts.text(ctx, 'review', packLanguage),
@@ -167,42 +184,42 @@ export class Diary {
       log('diary_fail', `${day}:${err}`);
       return d;
     };
-    if (!Digest.load(ctx)) {
-      return fail('整理模型未配置');
+    const scope = reviewWindow(day);
+    const data = reviewMaterial(ctx, scope);
+    if (!data.events.length && !data.items.length) {
+      if (!data.follow.length) return fail(UiLanguage.text($r('app.string.ui_rev_empty')));
+      const section: ReviewSection = { title: '待跟进的重点',
+        lines: data.follow.map((title: string): ReviewLine => ({ text: title, eventId: 0 })) };
+      const local: ReviewDoc = { day: day, at: now, ok: true, brief: '', sections: [section],
+        promptStamp: stamp, model: 'local-starred-followup', err: '' };
+      AtomicFile.writeText(Diary.path(ctx, day), JSON.stringify(local));
+      return local;
     }
-    const rows: number = MemoryStore.transcripts(ctx, day).length;
-    if (rows === 0) {
-      return fail('这一天还没有转写内容');
-    }
-    const pack = MemoryStore.loadDay(ctx, day);
-    const items: DigestItem[] = MemoryStore.itemsOfDay(ctx, day);
-    if (pack.events.length === 0) {
-      return fail('这一天还没有整理出事件，先整理再生成回顾');
-    }
-    const todos: TodoItem[] = MemoryStore.listTodos(ctx, true);
-    const user: string = Diary.input(day, rows, pack.events, items, todos);
+    if (!Digest.load(ctx)) return fail(UiLanguage.text($r('app.string.ui_rev_no_model')));
+    const todos = MemoryStore.listTodos(ctx, true);
+    const user = Diary.input(scope, data.count, data.events, data.items, todos, data.follow);
     let reply: AskReply;
     try {
       reply = await Digest.ask(ctx, tpl, user, '回顾');
-    } catch (e) {
-      const msg: string = (e as Error).message ? (e as Error).message : `${e}`;
-      return fail(msg);
+    } catch (_) {
+      return fail(UiLanguage.text($r('app.string.ui_rev_failed')));
     }
-    const doc: ReviewDoc = Diary.parse(day, reply.content, stamp);
+    const doc: ReviewDoc = Diary.parse(day, reply.content, stamp, data.sources);
     doc.model = reply.provider;
     if (!doc.ok) {
       return doc;
     }
     try {
-      writeText(Diary.path(ctx, day), JSON.stringify(doc));
+      AtomicFile.writeText(Diary.path(ctx, day), JSON.stringify(doc));
     } catch (e) {
-      log('diary_save_error', `${day}:${e}`);
+      log('diary_save_error', day);
+      return fail(UiLanguage.text($r('app.string.ui_rev_failed')));
     }
     log('diary_done', `${day}:${doc.sections.length}栏/${doc.brief.length}字/${reply.provider}`);
     return doc;
   }
 
-  static parse(day: string, content: string, stamp: string): ReviewDoc {
+  static parse(day: string, content: string, stamp: string, sources?: ReviewSource[]): ReviewDoc {
     const at: number = Date.now();
     let body: string = content.trim();
     if (body.startsWith('```')) {
@@ -220,10 +237,11 @@ export class Diary {
     let raw: RawReview;
     try {
       raw = JSON.parse(body) as RawReview;
+      if (!raw || !Array.isArray(raw.sections)) throw new Error('review_sections');
     } catch (e) {
       return {
         day: day, at: at, ok: false, brief: '', sections: [], promptStamp: stamp,
-        err: '返回格式不是 JSON，已保留上一次回顾',
+        err: UiLanguage.text($r('app.string.ui_rev_error_parse')),
       };
     }
     const secs: ReviewSection[] = [];
@@ -232,29 +250,36 @@ export class Diary {
       const name: string = ORDER[i];
       for (let j = 0; j < rawSecs.length; j++) {
         const rs: RawSection = rawSecs[j];
-        if (!rs.title || rs.title.trim() !== name) {
+        if (!rs || typeof rs.title !== 'string' || rs.title.trim() !== name) {
           continue;
         }
         const lines: ReviewLine[] = [];
-        const rl: RawLine[] = rs.lines ? rs.lines : [];
+        const rl: RawLine[] = Array.isArray(rs.lines) ? rs.lines : [];
         for (let k = 0; k < rl.length; k++) {
-          const t: string = rl[k].text ? rl[k].text as string : '';
+          const t: string = typeof rl[k]?.text === 'string' ? rl[k].text as string : '';
           if (t.trim() === '') {
             continue;
           }
           const id: number = Number(rl[k].eventId);
-          lines.push({ text: t.trim(), eventId: Number.isNaN(id) ? 0 : id });
+          const valid = Number.isSafeInteger(id) && id > 0;
+          const link = valid && sources ? sources[id - 1] : undefined;
+          if (link) {
+            lines.push({ text: t.trim(), eventId: link.number, eventDay: link.day,
+              eventFrom: link.from, eventStart: link.start });
+          } else {
+            lines.push({ text: t.trim(), eventId: valid && !sources ? id : 0 });
+          }
         }
         if (lines.length > 0) {
           secs.push({ title: name, lines: lines });
         }
       }
     }
-    const brief: string = raw.brief ? raw.brief.trim() : '';
+    const brief: string = typeof raw.brief === 'string' ? raw.brief.trim() : '';
     if (secs.length === 0) {
       return {
         day: day, at: at, ok: false, brief: brief, sections: [], promptStamp: stamp,
-        err: '回顾没有可用栏目，已保留上一次回顾',
+        err: UiLanguage.text($r('app.string.ui_rev_error_parse')),
       };
     }
     return { day: day, at: at, ok: true, brief: brief, sections: secs, promptStamp: stamp, err: '' };
