@@ -1165,7 +1165,7 @@ export struct RecordView {
     const ctx = getContext() as common.UIAbilityContext;
     const msg: string = await Diagnostics.export(ctx);
     this.crashBusy = false;
-    this.crashBanner = '';
+    if (CrashLog.unread(ctx) === null) this.crashBanner = '';
     promptAction.showToast({ message: msg });
     log('crash_diag_export', msg);
   }

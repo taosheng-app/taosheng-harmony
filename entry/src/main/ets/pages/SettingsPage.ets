@@ -42,6 +42,7 @@ import { AppMotion } from '../common/AppMotion';
 import { SpeechLanguagePicker } from '../i18n/SpeechLanguagePicker';
 import { LanguageRow } from '../i18n/LanguageRow';
 import { UiLanguage } from '../i18n/UiLanguage';
+import { BuildInfo } from '../core/BuildInfo';
 import { GlyphIcon, SettingsGlyph, SettingsIcon, SettingsTints } from '../common/SettingsIcons';
 import { TabNav } from '../common/BottomDock';
 import { ShellNav } from '../common/ShellNav';
@@ -199,6 +200,7 @@ export struct SettingsView {
   @StorageProp('shellReselectSeq') @Watch('onReselect') reselectSeq: number = 0;
   @StorageProp('shellReselectTab') reselectTab: number = 0;
   /** 当前外观偏好：System/Light/Dark，与首页主题胶囊共用 ThemeManager。 */
+  @StorageProp('appUpdateReady') updateReady: boolean = false;
   @StorageProp('appThemeMode') themeMode: string = 'System';
   /** 当前解析后的深浅色：给原版矢量图标/搜索图标等 Canvas 色值用。 */
   @StorageProp('appThemeDark') isDark: boolean = false;
@@ -3409,8 +3411,9 @@ export struct SettingsView {
         Text(title).fontSize(15).fontColor(AppColors.text).maxLines(1).margin({ left: 12 })
         // 注意：@Builder 按值参数不会响应状态变化；录音管理行必须在 Builder 内直接读 this.listeningNow/autoStart，
         // 否则进页或录音启停后右侧仍停在旧的「启动即录」，直到整块列表重建。
-        Text(dynamicListen ? (this.listeningNow ? $r('app.string.ui_listening') : (this.autoStart ? $r('app.string.ui_auto_start') : $r('app.string.ui_disabled'))) : value)
-          .fontSize(13).fontColor(AppColors.faint).maxLines(1)
+        Text(dynamicListen ? (this.listeningNow ? $r('app.string.ui_listening') : (this.autoStart ? $r('app.string.ui_auto_start') : $r('app.string.ui_disabled'))) :
+          (glyph === SettingsGlyph.Up && this.updateReady ? $r('app.string.ui_up_ready') : value))
+          .fontSize(13).fontColor(glyph === SettingsGlyph.Up && this.updateReady ? AppColors.primary : AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
         Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
@@ -3665,9 +3668,11 @@ export struct SettingsView {
           router.pushUrl({ url: 'pages/DataPage' });
         })
         this.menuRow(SettingsGlyph.Drive, SettingsTints.advanced, $r('app.string.ui_storage'),
-          $r('app.string.ui_store_caption'), false, () => {
+          $r('app.string.ui_store_caption'), true, () => {
           router.pushUrl({ url: 'pages/StoragePage' });
         })
+        this.menuRow(SettingsGlyph.Up, SettingsTints.update, $r('app.string.ui_update'),
+          BuildInfo.version(), false, () => { router.pushUrl({ url: 'pages/UpdatePage' }); })
       }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
     }.width('100%').margin({ bottom: 18 })
 

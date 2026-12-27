@@ -1,9 +1,10 @@
 /**
- * 文件交付统一出口：分享面板 → 数据发送 → 另存为 → 路径进剪贴板。
+ * 文件交付统一出口：分享面板 → 数据发送 → 另存为。
  *
  * 夜间鼾声切片、事件整段导出、诊断包的交付都走这里，避免每个功能各自拼一套
  * “分享失败怎么办”。文案由调用方给，这里只负责把文件递出去。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { common, Want } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
@@ -22,8 +23,11 @@ export interface ShareFileOptions {
   /** 隐式 Want 依次尝试的 MIME。 */
   mimes: string[];
   saveName: string;
-  /** 返回文案前缀，例如「已导出」。 */
-  verb: string;
+}
+
+export interface DeliveryResult {
+  opened: boolean;
+  message: string;
 }
 
 export class Deliver {
@@ -46,7 +50,7 @@ export class Deliver {
    * 隐式 Want（sendData）在没装接收方的机器上必然报 “No matching ability”，
    * 所以先拉系统分享面板（微信/邮件/保存都在里面），再退到另存为。
    */
-  static async shareFile(ctx: common.UIAbilityContext, path: string, opt: ShareFileOptions): Promise<string> {
+  static async shareFile(ctx: common.UIAbilityContext, path: string, opt: ShareFileOptions): Promise<DeliveryResult> {
     let uri: string = '';
     try {
       uri = fileUri.getUriFromPath(path);
@@ -66,7 +70,7 @@ export class Deliver {
           previewMode: systemShare.SharePreviewMode.DETAIL,
         };
         await controller.show(ctx, options);
-        return `${opt.verb}「${opt.title}」，已打开分享`;
+        return { opened: true, message: UiLanguage.text($r('app.string.ui_ab_sharing'), [opt.title]) };
       } catch (e) {
         log('deliver_sheet_error', `${e}`);
       }
@@ -75,7 +79,7 @@ export class Deliver {
       for (let i = 0; i < opt.mimes.length; i++) {
         const ok: boolean = await Deliver.send(ctx, uri, opt.mimes[i]);
         if (ok) {
-          return `${opt.verb}「${opt.title}」，已调起分享`;
+          return { opened: true, message: UiLanguage.text($r('app.string.ui_ab_sharing'), [opt.title]) };
         }
       }
     }
@@ -84,23 +88,13 @@ export class Deliver {
       saveOpt.newFileNames = [opt.saveName];
       const p: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
       const uris: string[] = await p.save(saveOpt);
-      if (uris.length > 0) {
-        try {
-          fileIo.copyFileSync(path, uris[0]);
-          return `${opt.verb}「${opt.saveName}」到所选位置`;
-        } catch (ce) {
-          log('deliver_save_error', `${ce}`);
-        }
+      if (uris.length === 0) {
+        return { opened: false, message: UiLanguage.text($r('app.string.ui_ab_cancel')) };
       }
-    } catch (e) {
-      log('deliver_picker_error', `${e}`);
-    }
-    try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, path);
-      await pasteboard.getSystemPasteboard().setData(data);
-      return `${opt.verb}「${opt.title}」，分享不可用，路径已复制`;
-    } catch (e) {
-      return `${opt.verb}「${opt.title}」，路径：${path}`;
+      await fileIo.copyFile(path, uris[0]);
+      return { opened: true, message: UiLanguage.text($r('app.string.ui_ab_saved'), [opt.saveName]) };
+    } catch (_) {
+      return { opened: false, message: UiLanguage.text($r('app.string.ui_ab_share_failed')) };
     }
   }
 

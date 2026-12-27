@@ -114,6 +114,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   inPage('看出谁占了麦克风', '高级诊断', 'advanced', '麦克风 占用 可选设置'),
   inPage('重建待办归档', '高级诊断', 'advanced', '归档 重建 待办汇总 重新汇总'),
   inPage('删除最近录音（这段别记）', '高级诊断', 'advanced', '删除 销毁 隐私 这段别记 最近几分钟 原话'),
+  toRoute('版本更新', '通用', 'pages/UpdatePage', '检查更新 应用市场 升级 版本号 update AppGallery'),
   toRoute('关于涛声', '帮助与关于', 'pages/AboutPage', '关于 版本 更新 变更日志 帮助'),
 ];
 

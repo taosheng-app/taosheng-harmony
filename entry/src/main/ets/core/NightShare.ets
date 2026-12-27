@@ -344,20 +344,19 @@ export class NightShare {
   }
 
   /**
-   * 交付一个文件：分享面板 → 数据发送 → 另存为 → 路径进剪贴板。
+   * 交付一个文件：分享面板 → 数据发送 → 另存为。
    * 具体实现统一在 core/Deliver，诊断包走同一套，不再各写一份分享代码。
    */
   static async deliver(ctx: common.UIAbilityContext, path: string, title: string): Promise<string> {
     const name: string = path.substring(path.lastIndexOf('/') + 1);
-    const msg: string = await Deliver.shareFile(ctx, path, {
+    const delivery = await Deliver.shareFile(ctx, path, {
       title: `${title}.wav`,
       utd: 'general.file',
       mimes: ['audio/wav', 'audio/*'],
       saveName: name === '' ? `${title}.wav` : name,
-      verb: '已导出',
     });
-    log('night_share_deliver', msg);
-    return msg;
+    log('night_share_deliver', String(delivery.opened));
+    return delivery.message;
   }
 
   /**

@@ -15,7 +15,7 @@ export interface ChangeItem {
   points: string[];
 }
 
-/** 项目主页与更新入口；不自建下载器，检查更新只跳链接。 */
+/** 项目主页和源码发行记录。应用更新由 AppUpdates 查询。 */
 export const HOMEPAGE_URL: string = 'https://github.com/taosheng-app/taosheng-harmony';
 export const RELEASES_URL: string = HOMEPAGE_URL + '/releases';
 

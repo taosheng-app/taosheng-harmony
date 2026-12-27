@@ -2,12 +2,14 @@
  * 关于涛声（P6）：版本、能做什么、隐私、更新日志、检查更新、问题反馈。
  *
  * 对齐原版 AboutPage 的信息结构，但按鸿蒙版的真实能力写；
- * 检查更新只跳链接（不自建下载器），问题反馈走本地诊断包，不依赖官方账号体系。
+ * 检查更新交给应用市场，问题反馈走本地诊断包，不依赖官方账号体系。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
+import { Nav } from '../common/Nav';
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { AppColors, AppHeader, AppMetrics, SectionCard } from '../common/AppUi';
-import { BuildInfo, ChangeItem, HOMEPAGE_URL, RELEASES_URL } from '../core/BuildInfo';
+import { BuildInfo, ChangeItem, HOMEPAGE_URL } from '../core/BuildInfo';
 import { CrashLog } from '../core/CrashLog';
 import { Deliver } from '../core/Deliver';
 import { Diagnostics } from '../core/Diagnostics';
@@ -15,18 +17,18 @@ import { Settings } from '../core/Settings';
 
 interface AbilityLine {
   icon: string;
-  text: string;
+  text: Resource;
 }
 
 const ABILITIES: AbilityLine[] = [
-  { icon: '🎙', text: '全天在听，只录人声，安静时不录' },
-  { icon: '📴', text: '本地转写，声音不出手机；也可以换成云端转写' },
-  { icon: '🧑‍🤝‍🧑', text: '声纹认人，分得清我、老婆和“说不清是谁”' },
-  { icon: '✅', text: '原话里答应的事变成待办，你在首页确认后才算数' },
-  { icon: '🌙', text: '夜间监测：鼾声、咳嗽、夜间人声，早上出一页报告' },
-  { icon: '💬', text: '在“问问”里提问，答案附原话出处' },
-  { icon: '☁️', text: '每天自动整理、备份到坚果云和本机' },
-  { icon: '📍', text: '位置足迹（可选）：标家、查地名、看当天时间轴' },
+  { icon: '🎙', text: $r('app.string.ui_ab_cap1') },
+  { icon: '📴', text: $r('app.string.ui_ab_cap2') },
+  { icon: '🧑‍🤝‍🧑', text: $r('app.string.ui_ab_cap3') },
+  { icon: '✅', text: $r('app.string.ui_ab_cap4') },
+  { icon: '🌙', text: $r('app.string.ui_ab_cap5') },
+  { icon: '💬', text: $r('app.string.ui_ab_cap6') },
+  { icon: '☁️', text: $r('app.string.ui_ab_cap7') },
+  { icon: '📍', text: $r('app.string.ui_ab_cap8') },
 ];
 
 @Entry
@@ -51,7 +53,7 @@ struct AboutPage {
       await ctx.openLink(url);
     } catch (e) {
       const ok: boolean = await Deliver.copyText(url);
-      this.msg = ok ? '没打开浏览器，链接已复制' : `没打开浏览器：${url}`;
+      this.msg = ok ? UiLanguage.text($r('app.string.ui_ab_link')) : UiLanguage.text($r('app.string.ui_ab_no_link'), [url]);
     }
   }
 
@@ -60,22 +62,33 @@ struct AboutPage {
       return;
     }
     this.busy = true;
-    this.msg = '正在生成诊断包…';
+    this.msg = UiLanguage.text($r('app.string.ui_ab_exporting'));
     const ctx = getContext() as common.UIAbilityContext;
-    const r: string = await Diagnostics.export(ctx);
-    this.msg = r;
-    this.unreadCrash = false;
-    this.busy = false;
+    try {
+      this.msg = await Diagnostics.export(ctx);
+      this.unreadCrash = CrashLog.unread(ctx) !== null;
+    } catch (_) {
+      this.msg = UiLanguage.text($r('app.string.ui_ab_failed'));
+    } finally {
+      this.busy = false;
+    }
   }
 
   private async copyEnv(): Promise<void> {
     const ctx = getContext() as common.UIAbilityContext;
     const ok: boolean = await Deliver.copyText(Diagnostics.summaryLine(ctx));
-    this.msg = ok ? '环境信息已复制，贴给开发就行' : '复制失败';
+    this.msg = UiLanguage.text(ok ? $r('app.string.ui_ab_copied') : $r('app.string.ui_copy_failed'));
   }
 
   private changes(): ChangeItem[] {
-    return this.changelogAll ? BuildInfo.changes() : BuildInfo.changes().slice(0, 3);
+    const current: ChangeItem = {
+      date: BuildInfo.changes()[0].date,
+      build: BuildInfo.version(),
+      title: UiLanguage.text($r('app.string.ui_ab_hmos')),
+      points: [UiLanguage.text($r('app.string.ui_up_note1')), UiLanguage.text($r('app.string.ui_up_note2')),
+        UiLanguage.text($r('app.string.ui_up_note3'))]
+    };
+    return this.changelogAll ? [current].concat(BuildInfo.changes().slice(1)) : [current];
   }
 
   @Builder
@@ -100,59 +113,55 @@ struct AboutPage {
   build() {
     Column({ space: 10 }) {
       AppHeader({
-        title: '关于',
-        subtitle: '涛声 · 鸿蒙版',
+        title: UiLanguage.text($r('app.string.ui_about')),
+        subtitle: UiLanguage.text($r('app.string.ui_ab_hmos')),
         onBack: () => {
-          router.back();
+          Nav.backOrHome();
         }
-      })
+      }).padding({ left: AppMetrics.pagePadding, right: AppMetrics.pagePadding })
       Scroll() {
         Column({ space: AppMetrics.gap }) {
           Column({ space: 6 }) {
-            Text('涛')
-              .fontSize(34).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
-              .width(72).height(72).textAlign(TextAlign.Center)
-              .backgroundColor(AppColors.primary).borderRadius(20)
-            Text('涛声').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+            Image($r('app.media.app_icon')).width(72).height(72).borderRadius(18).objectFit(ImageFit.Contain)
+            Text($r('app.string.ui_app_title')).fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
               .margin({ top: 6 })
-            Text('替你听，替你记，替你想。').fontSize(12).fontColor(AppColors.sub)
-            Text(BuildInfo.label()).fontSize(10).fontColor(AppColors.faint)
+            Text($r('app.string.ui_ab_slogan')).fontSize(12).fontColor(AppColors.sub)
+            Text(UiLanguage.text($r('app.string.ui_up_version'), [BuildInfo.version(), String(BuildInfo.versionCode())])).fontSize(10).fontColor(AppColors.faint)
               .margin({ top: 2 })
-            Text(`当前构建 ${BuildInfo.latestBuild()}`).fontSize(10).fontColor(AppColors.faint)
           }
           .width('100%').padding({ top: 14, bottom: 6 })
           .alignItems(HorizontalAlign.Center)
 
-          SectionCard({ title: '这个版本能做什么' }) {
+          SectionCard({ title: $r('app.string.ui_ab_cap') }) {
             Column({ space: 8 }) {
               ForEach(ABILITIES, (a: AbilityLine) => {
                 Row({ space: 8 }) {
                   Text(a.icon).fontSize(14).width(22)
                   Text(a.text).fontSize(12).fontColor(AppColors.text).layoutWeight(1).lineHeight(18)
                 }.width('100%').alignItems(VerticalAlign.Top)
-              }, (a: AbilityLine) => a.text)
+              }, (a: AbilityLine) => a.icon)
               Row({ space: 6 }) {
                 Blank()
-                Text('再走一遍首次引导 ›').fontSize(11).fontColor(AppColors.primary)
+                Text($r('app.string.ui_settings_guide')).fontSize(11).fontColor(AppColors.primary)
                   .onClick(() => {
                     AppStorage.setOrCreate<boolean>('showOnboarding', true);
-                    router.back();
+                    Nav.backOrHome();
                   })
               }.width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
-          SectionCard({ title: '隐私' }) {
+          SectionCard({ title: $r('app.string.ui_ab_privacy') }) {
             Column({ space: 6 }) {
-              Text('默认本机转写。使用云端转写或整理时，所需的录音或文字会发给你配置的服务商。').fontSize(12).fontColor(AppColors.text)
-              Text('整理模型密钥保存在系统安全区，设置备份口令后可随加密备份迁移。录音保留时间可在存储设置里改。')
+              Text($r('app.string.ui_ab_local')).fontSize(12).fontColor(AppColors.text)
+              Text($r('app.string.ui_ab_key'))
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)
-              Text('诊断包只带版本、机型、开关状态和崩溃栈，不含录音、转写原文和密钥。')
+              Text($r('app.string.ui_ab_logs'))
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
-          SectionCard({ title: '更新日志', hint: this.changelogAll ? '全部' : '最近 3 个版本' }) {
+          SectionCard({ title: $r('app.string.ui_ab_notes') }) {
             Column({ space: 12 }) {
               ForEach(this.changes(), (c: ChangeItem, i: number) => {
                 if (i > 0) {
@@ -161,7 +170,7 @@ struct AboutPage {
                 this.changeBlock(c)
               }, (c: ChangeItem) => c.build)
               Row({ space: 6 }) {
-                Text(this.changelogAll ? '收起' : `看更早的 ${BuildInfo.changes().length - 3} 个版本`)
+                Text(this.changelogAll ? $r('app.string.ui_bk_fold') : $r('app.string.ui_ab_past'))
                   .fontSize(11).fontColor(AppColors.primary)
                   .onClick(() => {
                     this.changelogAll = !this.changelogAll;
@@ -171,60 +180,47 @@ struct AboutPage {
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
-          SectionCard({ title: '检查更新', hint: '只看，不自动装' }) {
-            Column({ space: 8 }) {
-              Button('打开更新页')
-                .height(34).fontSize(12).width('100%')
-                .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)
-                .onClick(() => {
-                  this.openUrl(RELEASES_URL);
-                })
-              Row({ space: 8 }) {
-                Button('复制链接').height(32).fontSize(11)
-                  .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(16)
-                  .onClick(async () => {
-                    const ok: boolean = await Deliver.copyText(RELEASES_URL);
-                    this.msg = ok ? '更新页链接已复制' : '复制失败';
-                  })
-                Text('新版本装好会用同一份设置，不用重新配')
-                  .fontSize(10).fontColor(AppColors.faint).layoutWeight(1)
-              }.width('100%')
-            }.width('100%').alignItems(HorizontalAlign.Start)
+          SectionCard({ title: $r('app.string.ui_update'), hint: $r('app.string.ui_up_gal') }) {
+            Button($r('app.string.ui_up_check'))
+              .height(44).fontSize(15).width('100%')
+              .backgroundColor(AppColors.action).fontColor(AppColors.onAction)
+              .onClick(() => { router.pushUrl({ url: 'pages/UpdatePage' }); })
           }
 
-          SectionCard({ title: '问题反馈', hint: this.crashCount > 0 ? `本机留了 ${this.crashCount} 条崩溃记录` : '没有崩溃记录' }) {
+          SectionCard({ title: $r('app.string.ui_feedback'), hint: this.crashCount > 0 ?
+            UiLanguage.text($r('app.string.ui_ab_crashes'), [String(this.crashCount)]) : $r('app.string.ui_ab_none') }) {
             Column({ space: 8 }) {
               if (this.unreadCrash) {
-                Text('上次意外退出过，导出诊断包发给开发，方便查原因。')
+                Text($r('app.string.ui_ab_recent'))
                   .fontSize(11).fontColor(AppColors.danger).width('100%')
               }
-              Button(this.busy ? '正在生成…' : '导出诊断包')
+              Button(this.busy ? $r('app.string.ui_ab_exporting') : $r('app.string.ui_ab_export'))
                 .height(34).fontSize(12).width('100%')
                 .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)
                 .onClick(() => {
                   this.exportDiag();
                 })
-              Button('复制环境信息').height(32).fontSize(11)
+              Button($r('app.string.ui_ab_env')).height(32).fontSize(11)
                 .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(16)
                 .onClick(() => {
                   this.copyEnv();
                 })
-              Text('一般问题直接说就行；闪退、卡顿、听不清再导诊断包。')
+              Text($r('app.string.ui_ab_intro'))
                 .fontSize(10).fontColor(AppColors.faint).width('100%')
             }.width('100%').alignItems(HorizontalAlign.Start)
           }
 
-          SectionCard({ title: '项目主页' }) {
+          SectionCard({ title: $r('app.string.ui_ab_project') }) {
             Column({ space: 6 }) {
-              Text('涛声源码公开（FSL-1.1-MIT），代码、更新记录和问题都在项目主页。')
+              Text($r('app.string.ui_ab_github'))
                 .fontSize(11).fontColor(AppColors.sub).lineHeight(17)
               Row({ space: 8 }) {
-                Text(HOMEPAGE_URL.replace('https://', '')).fontSize(11).fontColor(AppColors.primary)
-                  .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                Text(HOMEPAGE_URL.replace('https://', '')).fontSize(12).fontColor(AppColors.primary)
+                  .layoutWeight(1).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .onClick(() => {
                     this.openUrl(HOMEPAGE_URL);
                   })
-                Text('打开 ›').fontSize(11).fontColor(AppColors.primary)
+                Text($r('app.string.ui_ab_visit')).fontSize(11).fontColor(AppColors.primary)
                   .onClick(() => {
                     this.openUrl(HOMEPAGE_URL);
                   })
@@ -236,7 +232,7 @@ struct AboutPage {
             Text(this.msg).fontSize(10).fontColor(AppColors.primary).width('100%')
               .padding({ left: 4, right: 4 })
           }
-          Text('涛声 · 鸿蒙版 · 录音、转写、整理、夜间监测').fontSize(10).fontColor(AppColors.faint)
+          Text($r('app.string.ui_ab_hmos')).fontSize(10).fontColor(AppColors.faint)
             .width('100%').textAlign(TextAlign.Center).padding({ top: 6, bottom: 20 })
         }
         .width('100%')
@@ -248,7 +244,7 @@ struct AboutPage {
       .scrollBar(BarState.Auto)
     }
     .width('100%').height('100%')
-    .padding({ top: AppMetrics.pagePadding, left: AppMetrics.pagePadding, right: AppMetrics.pagePadding })
+    .padding({ top: AppMetrics.pagePadding })
     .backgroundColor(AppColors.bg)
     .alignItems(HorizontalAlign.Start)
   }

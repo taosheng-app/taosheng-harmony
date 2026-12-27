@@ -11,6 +11,7 @@
  *
  * 只包含运行状态、计数、错误类别，不写原话、待办内容、人名、地点和密钥。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -870,25 +871,27 @@ export class ProblemReport {
       const path: string = `${dir}/${name}`;
       const f: fileIo.File = fileIo.openSync(path,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, text);
-      fileIo.closeSync(f);
+      try {
+        fileIo.writeSync(f.fd, text);
+      } finally {
+        fileIo.closeSync(f);
+      }
       log('problem_report_written', `${name}:${text.length}`);
-      const res: string = await Deliver.shareFile(ctx, path, {
-        title: '涛声问题记录',
+      const res = await Deliver.shareFile(ctx, path, {
+        title: UiLanguage.text($r('app.string.ui_ab_report')),
         utd: 'general.plain-text',
         mimes: ['text/plain', 'text/*'],
         saveName: name,
-        verb: '已导出',
       });
       try {
-        CrashLog.markSeen(ctx);
+        if (res.opened) CrashLog.markSeen(ctx);
       } catch (e) {
         // 标记已读失败不影响导出
       }
-      return res;
+      return res.message;
     } catch (e) {
       log('problem_report_export_error', `${e}`);
-      return '问题记录生成失败，请稍后再试';
+      return UiLanguage.text($r('app.string.ui_ab_failed'));
     }
   }
 }

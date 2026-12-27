@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_up_check", "value": "Check for updates"},
+    {"name": "ui_up_checking", "value": "Checking…"},
+    {"name": "ui_up_ready", "value": "Update available"},
+    {"name": "ui_up_current", "value": "No updates are available in AppGallery"},
+    {"name": "ui_up_manual", "value": "Tap below to check for updates."},
+    {"name": "ui_up_auto", "value": "Check automatically"},
+    {"name": "ui_up_auto_on", "value": "Checks when you open or return to TaoSheng, usually every 6 hours. Look for updates in Settings."},
+    {"name": "ui_up_auto_off", "value": "Only checks AppGallery when you tap Check for updates."},
+    {"name": "ui_up_open", "value": "Update now"},
+    {"name": "ui_up_opening", "value": "Opening AppGallery…"},
+    {"name": "ui_up_opened", "value": "Follow the instructions in the system update window."},
+    {"name": "ui_up_failed", "value": "Couldn’t check AppGallery. Try again later."},
+    {"name": "ui_up_network", "value": "Couldn’t reach AppGallery. Check your connection and try again."},
+    {"name": "ui_up_busy", "value": "Too many checks. Try again later."},
+    {"name": "ui_up_privacy", "value": "Open AppGallery to review and accept its privacy agreement."},
+    {"name": "ui_up_foreground", "value": "Try again while TaoSheng is in the foreground."},
+    {"name": "ui_up_missing", "value": "In-app updates are unavailable on this device. Check AppGallery for a newer version."},
+    {"name": "ui_up_dialog_error", "value": "Couldn’t open the system update window. Check again or visit AppGallery."},
+    {"name": "ui_up_user", "value": "AppGallery shows release details. Installation requires your approval and may interrupt recording."},
+    {"name": "ui_up_gal", "value": "Huawei AppGallery"},
+    {"name": "ui_up_version", "value": "Installed version {0} ({1})"},
+    {"name": "ui_up_notes", "value": "What’s new"},
+    {"name": "ui_up_note1", "value": "Move memories, transcripts and tasks between Android and HarmonyOS."},
+    {"name": "ui_up_note2", "value": "Import recordings from files or the share sheet, then transcribe or organize them in batches."},
+    {"name": "ui_up_note3", "value": "Sleep tracking, environmental sounds and on-device transcription are included."},
+    {"name": "ui_up_save_error", "value": "Couldn’t save your update preferences. Try again later."}
+  ]
+}

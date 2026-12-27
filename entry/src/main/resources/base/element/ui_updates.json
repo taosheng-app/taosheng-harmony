@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_up_check", "value": "检查更新"},
+    {"name": "ui_up_checking", "value": "正在检查…"},
+    {"name": "ui_up_ready", "value": "有新版本"},
+    {"name": "ui_up_current", "value": "应用市场暂无可用更新"},
+    {"name": "ui_up_manual", "value": "点击下方按钮检查更新"},
+    {"name": "ui_up_auto", "value": "自动检查更新"},
+    {"name": "ui_up_auto_on", "value": "打开或返回涛声时检查，通常每 6 小时一次。有新版会在设置页提示。"},
+    {"name": "ui_up_auto_off", "value": "仅在你点击检查更新时查询应用市场。"},
+    {"name": "ui_up_open", "value": "立即更新"},
+    {"name": "ui_up_opening", "value": "正在打开应用市场…"},
+    {"name": "ui_up_opened", "value": "已打开系统更新窗口，请按系统提示操作。"},
+    {"name": "ui_up_failed", "value": "暂时无法从应用市场获取版本信息，请稍后再试。"},
+    {"name": "ui_up_network", "value": "无法连接应用市场，请检查网络后再试。"},
+    {"name": "ui_up_busy", "value": "检查过于频繁，请稍后再试。"},
+    {"name": "ui_up_privacy", "value": "请先打开华为应用市场，阅读并确认隐私协议。"},
+    {"name": "ui_up_foreground", "value": "请在涛声处于前台时重试。"},
+    {"name": "ui_up_missing", "value": "此设备不支持应用内更新。请通过应用市场检查新版本。"},
+    {"name": "ui_up_dialog_error", "value": "未能打开系统更新窗口，请重新检查或前往应用市场。"},
+    {"name": "ui_up_user", "value": "版本详情由应用市场展示。只有你确认后才会安装，更新可能中断录音。"},
+    {"name": "ui_up_gal", "value": "华为应用市场"},
+    {"name": "ui_up_version", "value": "当前版本 {0}（{1}）"},
+    {"name": "ui_up_notes", "value": "本版更新"},
+    {"name": "ui_up_note1", "value": "可与安卓版互相迁移记忆、原话和待办。"},
+    {"name": "ui_up_note2", "value": "支持从文件和系统分享导入录音，批量转写或整理。"},
+    {"name": "ui_up_note3", "value": "保留鸿蒙版的睡眠监测、环境声音和本机转写。"},
+    {"name": "ui_up_save_error", "value": "更新设置未能保存，请稍后重试。"}
+  ]
+}

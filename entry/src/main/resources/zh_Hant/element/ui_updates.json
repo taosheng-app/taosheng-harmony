@@ -1,0 +1,30 @@
+{
+  "string": [
+    {"name": "ui_up_check", "value": "檢查更新"},
+    {"name": "ui_up_checking", "value": "正在檢查…"},
+    {"name": "ui_up_ready", "value": "有新版本"},
+    {"name": "ui_up_current", "value": "應用市場暫無可用更新"},
+    {"name": "ui_up_manual", "value": "點按下方按鈕檢查更新"},
+    {"name": "ui_up_auto", "value": "自動檢查更新"},
+    {"name": "ui_up_auto_on", "value": "打開或返回濤聲時檢查，通常每 6 小時一次。有新版會在設定頁提示。"},
+    {"name": "ui_up_auto_off", "value": "僅在你點按檢查更新時查詢應用市場。"},
+    {"name": "ui_up_open", "value": "立即更新"},
+    {"name": "ui_up_opening", "value": "正在打開應用市場…"},
+    {"name": "ui_up_opened", "value": "已打開系統更新窗口，請按系統提示操作。"},
+    {"name": "ui_up_failed", "value": "暫時無法從應用市場獲取版本資訊，請稍後再試。"},
+    {"name": "ui_up_network", "value": "無法連接應用市場，請檢查網路後再試。"},
+    {"name": "ui_up_busy", "value": "檢查過於頻繁，請稍後再試。"},
+    {"name": "ui_up_privacy", "value": "請先打開華為應用市場，閱讀並確認隱私協議。"},
+    {"name": "ui_up_foreground", "value": "請在濤聲處於前台時重試。"},
+    {"name": "ui_up_missing", "value": "此設備不支持應用內更新。請通過應用市場檢查新版本。"},
+    {"name": "ui_up_dialog_error", "value": "未能打開系統更新窗口，請重新檢查或前往應用市場。"},
+    {"name": "ui_up_user", "value": "版本詳情由應用市場展示。只有你確認後才會安裝，更新可能中斷錄音。"},
+    {"name": "ui_up_gal", "value": "華為應用市場"},
+    {"name": "ui_up_version", "value": "目前版本 {0}（{1}）"},
+    {"name": "ui_up_notes", "value": "本版更新"},
+    {"name": "ui_up_note1", "value": "可與安卓版互相遷移記憶、原話和待辦。"},
+    {"name": "ui_up_note2", "value": "支持從檔案和系統分享匯入錄音，批量轉寫或整理。"},
+    {"name": "ui_up_note3", "value": "保留鴻蒙版的睡眠監測、環境聲音和本機轉寫。"},
+    {"name": "ui_up_save_error", "value": "更新設定未能儲存，請稍後重試。"}
+  ]
+}
