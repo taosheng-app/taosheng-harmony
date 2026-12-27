@@ -65,3 +65,23 @@ for i, name in enumerate(('../outside', '/absolute', 'd/../outside', 'd//name', 
   await assert.rejects(zip.readZip(path.join(p, 'symlink.zip'), extracted, 4096))
   assert.deepEqual(fs.readdirSync(outside), [])
 })
+
+test('weekly documents are deterministic in-memory UTF-8 archives and never need a plaintext staging directory',async t=>{
+  const names=['days/2026-09-04.md','stats.json','manifest.json']
+  const contents=['繁體字 · 日记 🏕️\n'.repeat(8000),'','{"v":1}']
+  const first=Buffer.from(await zip.documentZip(names,contents))
+  const again=Buffer.from(await zip.documentZip(names,contents))
+  assert.deepEqual(first,again)
+  assert(first.length<Buffer.byteLength(contents[0]))
+  const checks=JSON.parse(execFileSync('python3',['-c',
+    'import json,zipfile,io,sys; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));print(json.dumps({p:z.read(p).decode() for p in z.namelist()}))'],
+    {input:first,encoding:'utf8',maxBuffer:2097152}))
+  assert.deepEqual(Object.keys(checks),names)
+  assert.deepEqual(Object.values(checks),contents)
+  for(const name of ['../outside','/secret','x//b','.hidden','x/.hidden','x/../../../a']) {
+    await assert.rejects(zip.documentZip([name],['data']))
+  }
+  await assert.rejects(zip.documentZip(['a','a'],['first','second']))
+  assert.throws(()=>zip.documentZip(['a'],[]))
+  assert.throws(()=>zip.documentZip(new Array(65).fill('x'),new Array(65).fill('')))
+})

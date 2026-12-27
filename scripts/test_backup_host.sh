@@ -46,7 +46,14 @@ if [[ -z "$std" || ! -f "$sqlite" || ! -f "$org_json" ]]; then
 fi
 cp_jars="$std:$sqlite:$org_json"
 python3 -B tests/backup_android/prepare.py "$ANDROID_SOURCE" "$work"
+extra=()
+link=()
+if [[ -f "$ANDROID_SOURCE/app/src/test/java/app/resound/link/AgentLink348Test.kt" ]]; then
+  python3 -B tests/backup_android/link.py "$ANDROID_SOURCE" "$work"
+  extra+=("$work/LinkReader.kt")
+  link+=(tests/backup_android/link.mjs)
+fi
 "$JAVA_HOME/bin/java" -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
-  -no-stdlib -no-reflect -classpath "$cp_jars" -d "$work/bridge.jar" "$work/Bridge.kt" "$work/Base64.kt"
+  -no-stdlib -no-reflect -classpath "$cp_jars" -d "$work/bridge.jar" "$work/Bridge.kt" "$work/Base64.kt" ${extra[@]+"${extra[@]}"}
 export INTEROP_CLASSPATH="$work/bridge.jar:$cp_jars"
-node --no-warnings --test tests/backup_android/interop.mjs
+node --no-warnings --test tests/backup_android/interop.mjs ${link[@]+"${link[@]}"}

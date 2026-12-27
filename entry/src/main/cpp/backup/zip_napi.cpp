@@ -5,6 +5,7 @@
 #include <napi/native_api.h>
 #endif
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -13,6 +14,9 @@ struct Job {
     napi_deferred deferred = nullptr;
     std::string source, target;
     std::vector<std::string> files;
+    std::vector<std::string> contents;
+    std::string archive;
+    bool documents = false;
     uint64_t limit = 0, bytes = 0;
     bool write = false, ok = false;
 };
@@ -51,10 +55,41 @@ bool Parse(napi_env env, napi_callback_info info, Job &job)
     return true;
 }
 
+bool Documents(napi_env env, napi_callback_info info, Job &job)
+{
+    size_t n = 2;
+    napi_value args[2];
+    uint32_t count = 0, total = 0;
+    if (napi_get_cb_info(env, info, &n, args, nullptr, nullptr) != napi_ok || n != 2 ||
+        napi_get_array_length(env, args[0], &count) != napi_ok || !count || count > 64 ||
+        napi_get_array_length(env, args[1], &total) != napi_ok || count != total) return false;
+    uint64_t left = taobackup::MAX_DOCUMENTS;
+    job.files.resize(count);
+    job.contents.resize(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        napi_value name, body;
+        size_t size = 0, copied = 0;
+        if (napi_get_element(env, args[0], i, &name) != napi_ok || !String(env, name, job.files[i]) ||
+            napi_get_element(env, args[1], i, &body) != napi_ok ||
+            napi_get_value_string_utf8(env, body, nullptr, 0, &size) != napi_ok || size > left) return false;
+        left -= size;
+        job.contents[i].resize(size);
+        if (size && (napi_get_value_string_utf8(env, body, job.contents[i].data(), size + 1, &copied) != napi_ok ||
+                     copied != size)) return false;
+    }
+    return true;
+}
+
 void Execute(napi_env, void *data)
 {
     auto &job = *static_cast<Job *>(data);
     try {
+        if (job.documents) {
+            job.archive = taobackup::DocumentZip(job.files, job.contents);
+            job.contents.clear();
+            job.ok = true;
+            return;
+        }
         job.bytes = job.write ? taobackup::WriteZip(job.source, job.files, job.target)
                               : taobackup::ReadZip(job.source, job.target, job.limit);
         job.ok = true;
@@ -67,7 +102,15 @@ void Complete(napi_env env, napi_status status, void *data)
 {
     std::unique_ptr<Job> job(static_cast<Job *>(data));
     napi_value result = nullptr;
-    if (status == napi_ok && job->ok && napi_create_double(env, job->bytes, &result) == napi_ok) {
+    bool ok = status == napi_ok && job->ok;
+    if (ok && job->documents) {
+        void *output = nullptr;
+        ok = napi_create_arraybuffer(env, job->archive.size(), &output, &result) == napi_ok && output;
+        if (ok) std::memcpy(output, job->archive.data(), job->archive.size());
+    } else if (ok) {
+        ok = napi_create_double(env, job->bytes, &result) == napi_ok;
+    }
+    if (ok) {
         napi_resolve_deferred(env, job->deferred, result);
     } else {
         napi_value error = nullptr;
@@ -78,12 +121,13 @@ void Complete(napi_env env, napi_status status, void *data)
     napi_delete_async_work(env, job->work);
 }
 
-template<bool Write>
+template<bool Write, bool Memory = false>
 napi_value Queue(napi_env env, napi_callback_info info)
 {
     auto job = std::make_unique<Job>();
     job->write = Write;
-    if (!Parse(env, info, *job)) {
+    job->documents = Memory;
+    if (!(Memory ? Documents(env, info, *job) : Parse(env, info, *job))) {
         napi_throw_type_error(env, nullptr, "Invalid ZIP arguments");
         return nullptr;
     }
@@ -103,10 +147,11 @@ napi_value Queue(napi_env env, napi_callback_info info)
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor desc[] = {
+        {"documentZip", nullptr, Queue<true, true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"writeZip", nullptr, Queue<true>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readZip", nullptr, Queue<false>, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    napi_define_properties(env, exports, 2, desc);
+    napi_define_properties(env, exports, sizeof(desc) / sizeof(desc[0]), desc);
     return exports;
 }
 }  // namespace

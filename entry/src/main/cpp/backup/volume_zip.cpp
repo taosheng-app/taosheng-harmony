@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <cerrno>
 #include <memory>
 #include <set>
@@ -161,15 +162,16 @@ struct Codec {
     ~Codec() { if (encoding) deflateEnd(&stream); else inflateEnd(&stream); }
 };
 
-void Encode(FILE *src, FILE *dest, Entry &e, uint64_t remaining)
+void Encode(FILE *src, FILE *dest, Entry &e, uint64_t remaining, const std::string *body)
 {
     const uint32_t start = Position(dest);
     auto in = std::make_unique<Bytes>(), out = std::make_unique<Bytes>();
     Codec codec(true);
     auto &z = codec.stream;
     while (true) {
-        const size_t n = fread(in->data(), 1, in->size(), src);
-        Check(!ferror(src) && n <= remaining);
+        const size_t n = body ? body->copy(reinterpret_cast<char *>(in->data()), in->size(), e.size)
+                              : fread(in->data(), 1, in->size(), src);
+        Check((body || !ferror(src)) && n <= remaining);
         remaining -= n;
         e.size += n;
         e.crc = crc32(e.crc, in->data(), n);
@@ -315,23 +317,32 @@ uint64_t ReadZip(const std::string &source, const std::string &root, uint64_t li
     return total;
 }
 
-uint64_t WriteZip(const std::string &root, const std::vector<std::string> &names, const std::string &target)
+static uint32_t WriteEntries(FILE *f, const std::string &root, const std::vector<std::string> &names,
+                             const std::vector<std::string> *documents)
 {
     Check(!names.empty() && names.size() <= MAX_FILES);
-    File output = Open(open(target.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600), "wb");
-    FILE *f = output.get();
+    Check(!documents || (documents->size() == names.size() && names.size() <= 64));
     uint64_t total = 0;
     std::vector<Entry> entries;
     std::set<std::string> seen;
     for (const auto &name : names) {
         Check(seen.insert(name).second);
-        File input = Relative(root, name, false);
+        File input(nullptr, fclose);
+        if (documents) {
+            Check(!name.empty() && name.size() <= 128 && name.front() != '/' && name.back() != '/' &&
+                  name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789./_-") == std::string::npos &&
+                  name.find("..") == std::string::npos && name.find("//") == std::string::npos &&
+                  name.find("/.") == std::string::npos && name.front() != '.');
+        } else {
+            input = Relative(root, name, false);
+        }
         Entry e{name};
         if ((name.size() >= 4 && name.compare(name.size() - 4, 4, ".zip") == 0) ||
             (name.size() >= 4 && name.compare(name.size() - 4, 4, ".enc") == 0)) e.method = 0;
         e.offset = Position(f);
         Header(f, e, false);
-        Encode(input.get(), f, e, MAX_BYTES - total);
+        const std::string *body = documents ? &(*documents)[entries.size()] : nullptr;
+        Encode(input.get(), f, e, (documents ? MAX_DOCUMENTS : MAX_BYTES) - total, body);
         total += e.size;
         const uint32_t end = Position(f);
         Seek(f, e.offset);
@@ -345,8 +356,31 @@ uint64_t WriteZip(const std::string &root, const std::vector<std::string> &names
     U32(f, END); U32(f, 0);
     U16(f, entries.size()); U16(f, entries.size());
     U32(f, end - start); U32(f, start); U16(f, 0);
-    const uint32_t bytes = Position(f);
+    return Position(f);
+}
+
+uint64_t WriteZip(const std::string &root, const std::vector<std::string> &names, const std::string &target)
+{
+    Check(!names.empty() && names.size() <= MAX_FILES);
+    File output = Open(open(target.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600), "wb");
+    const auto bytes = WriteEntries(output.get(), root, names, nullptr);
     Finish(output);
     return bytes;
+}
+
+std::string DocumentZip(const std::vector<std::string> &names, const std::vector<std::string> &contents)
+{
+    // Weekly documents may contain private transcripts. Never stage a plaintext ZIP on disk.
+    struct Memory {
+        char *data = nullptr;
+        size_t size = 0;
+        ~Memory() { std::free(data); }
+    } bytes;
+    File output(open_memstream(&bytes.data, &bytes.size), fclose);
+    Check(output != nullptr);
+    const auto written = WriteEntries(output.get(), "", names, &contents);
+    Finish(output);
+    Check(bytes.size == written && bytes.data != nullptr);
+    return std::string(bytes.data, bytes.size);
 }
 }  // namespace taobackup
