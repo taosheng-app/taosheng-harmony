@@ -133,6 +133,11 @@ const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
 /** 原版 WakeRules.deepNight 边界：18:00–次日 05:00 是深夜，醒着多久都不算“早上醒来”、不结束整夜。
  *  12-27 23:35 就是缺了上界，亮屏 2 分钟被误判“早上醒来”，又被 6 小时 suppress 卡到 05:35，漏记约 6 小时。 */
 const AUTO_WAKE_END_MIN: number = 18 * 60;
+/** 对齐原版 WakeRules.RESLEEP=15 分钟：深夜醒来后没再亮屏/动手机/说话满 15 分钟，视为又睡着，清掉待定起床。 */
+const AUTO_RESLEEP_MS: number = 15 * 60 * 1000;
+/** 对齐原版 WakeRules.EARLY_HOLD=45 分钟：凌晨醒来的，5 点后连续醒着满 45 分钟才收尾，
+ *  避免 4:55 看一眼又睡回去被 5 点硬切；起床时间倒推回那一串动作第一下。 */
+const AUTO_EARLY_HOLD_MS: number = 45 * 60 * 1000;
 
 /** 早上收尾判定只允许在 05:00–17:59 生效；18:00 之后到午夜一律按深夜处理。 */
 function isMorningWakeMinute(minute: number): boolean {
@@ -996,6 +1001,11 @@ export struct RecordView {
    * ② 收尾时把它当作真实起床时刻写进 meta，报告里的“起床 09:20”才对得上。
    */
   private morningWakeAt: number = 0;
+  /** 深夜（18:00–次日 05:00）待定起床：这一串醒来动作第一下的时刻（亮屏/拿起/拔电/本人说话）。
+   *  深夜只记 pending、不收尾；5 点后连续醒着满 45 分钟才按它倒推真实起床时间。 */
+  private earlyWakeAt: number = 0;
+  /** 待定起床这串动作最近一次证据时刻；熄屏且 15 分钟没新证据视为又睡着，清掉 pending。 */
+  private earlyWakeActiveAt: number = 0;
   private batteryWarnAt: number = 0;
   /** 上一次被哪道门挡住：只在原因变化时落一条，避免 10 秒一次刷屏淹掉真事件。 */
   private autoGateLast: string = '';
@@ -1100,11 +1110,35 @@ export struct RecordView {
       }
       this.selfTalkWindowAt = now;
       this.selfTalkMs += d;
+      if (this.sleeping && this.sleepAuto && this.autoConfirmed) {
+        const stDate: Date = new Date(now);
+        if (isMorningWakeMinute(stDate.getHours() * 60 + stDate.getMinutes())) {
+          if (this.earlyWakeAt > 0) {
+            this.earlyWakeActiveAt = now;
+          }
+        } else {
+          if (this.earlyWakeAt === 0) {
+            this.earlyWakeAt = Math.max(0, now - Math.min(this.selfTalkMs, AUTO_SELF_TALK_AWAKE_MS));
+          }
+          this.earlyWakeActiveAt = now;
+        }
+      }
       log('sleep_self_talk', `${this.selfTalkMs}:${d}`);
     };
     this.sleepTracker.onSnore = (at: number): void => {
       // 重新打鼾 = 又睡着了：把“醒来”状态撤掉，这一夜继续。
       this.lastSnoreAt = at;
+      if (this.earlyWakeAt > 0 && at > this.earlyWakeAt) {
+        log('sleep_wake_resleep', `${this.earlyWakeAt}:${at}:snore`);
+        if (this.morningWakeAt === this.earlyWakeAt) {
+          this.morningWakeAt = 0;
+          this.morningScreenMs = 0;
+          this.morningScreenFrom = 0;
+          this.morningScreenEnd = 0;
+        }
+        this.earlyWakeAt = 0;
+        this.earlyWakeActiveAt = 0;
+      }
       if (this.selfAwakeAt > 0 && at > this.selfAwakeAt) {
         this.selfAwakeAt = 0;
         this.selfTalkMs = 0;
@@ -6593,6 +6627,23 @@ export struct RecordView {
       this.autoMotionSeenAt = r.at;
       if (r.kind === 'pickup') {
         this.autoPickupAt = r.at;
+        if (this.sleeping && this.sleepAuto && this.autoConfirmed) {
+          const pkDate: Date = new Date(r.at);
+          if (isMorningWakeMinute(pkDate.getHours() * 60 + pkDate.getMinutes())) {
+            if (this.earlyWakeAt > 0) {
+              this.earlyWakeActiveAt = r.at;
+            } else if (this.morningWakeAt === 0) {
+              this.morningWakeAt = r.at;
+              log('sleep_morning_evidence', `${r.at}:pickup`);
+            }
+          } else {
+            if (this.earlyWakeAt === 0) {
+              this.earlyWakeAt = r.at;
+              log('sleep_wake_pending', `${r.at}:pickup`);
+            }
+            this.earlyWakeActiveAt = r.at;
+          }
+        }
         // 拿起手机是原版定“起床时间”的第一类证据，必须落盘；
         // 传感器连续帧报 pickup 由 markSignal 自己去重（5 秒内只记一次）。
         if (this.sleeping && this.sleepAuto) {
@@ -7101,6 +7152,22 @@ export struct RecordView {
         if (this.autoScreenOnSince === 0) {
           this.autoScreenOnSince = now;
         }
+        if (this.sleeping && this.sleepAuto && this.autoConfirmed) {
+          if (isMorningWakeMinute(minute)) {
+            if (this.earlyWakeAt > 0) {
+              this.earlyWakeActiveAt = now;
+            } else if (this.morningWakeAt === 0) {
+              this.morningWakeAt = now;
+              log('sleep_morning_evidence', `${now}:screen`);
+            }
+          } else {
+            if (this.earlyWakeAt === 0) {
+              this.earlyWakeAt = now;
+              log('sleep_wake_pending', `${now}:screen`);
+            }
+            this.earlyWakeActiveAt = now;
+          }
+        }
         if (this.sleeping && isMorningWakeMinute(minute)) {
           // 早晨亮屏按“簇”累计，对齐原版 WakeRules 的 CLUSTER=10 分钟：
           // 两段亮屏隔太久算另一次起床事件，重新计数。
@@ -7122,11 +7189,46 @@ export struct RecordView {
           this.morningScreenFrom = 0;
           this.morningScreenEnd = now;
         }
+        // 原版 WakeRules.RESLEEP：醒来后熄屏且 15 分钟没有新的唤醒证据，视为又睡着，
+        // 清掉待定起床（23:35 看 6 分钟手机又睡回去，不会把 5 点后的收尾误算到 23:35）。
+        if (this.sleeping && this.sleepAuto && this.autoConfirmed && this.earlyWakeAt > 0 &&
+          now - Math.max(this.earlyWakeAt, this.earlyWakeActiveAt) >= AUTO_RESLEEP_MS) {
+          log('sleep_wake_resleep', `${this.earlyWakeAt}:${now}:quiet`);
+          if (this.morningWakeAt === this.earlyWakeAt) {
+            this.morningWakeAt = 0;
+            this.morningScreenMs = 0;
+            this.morningScreenFrom = 0;
+            this.morningScreenEnd = 0;
+          }
+          this.earlyWakeAt = 0;
+          this.earlyWakeActiveAt = 0;
+          if (this.selfAwakeAt > 0 &&
+            now - Math.max(this.selfAwakeAt, this.selfTalkWindowAt) >= AUTO_RESLEEP_MS) {
+            this.selfAwakeAt = 0;
+            this.selfTalkMs = 0;
+          }
+        }
       }
       // 正常作息：夜里充电，早上拔电。充电 true→false 才是醒来信号；
       // 不把“刚插上电”当醒来，也不要求用户早上先插电。
       if (this.autoLastCharging && !charging && this.sleeping) {
         this.autoUnplugAt = now;
+        if (this.sleepAuto && this.autoConfirmed) {
+          if (isMorningWakeMinute(minute)) {
+            if (this.earlyWakeAt > 0) {
+              this.earlyWakeActiveAt = now;
+            } else if (this.morningWakeAt === 0) {
+              this.morningWakeAt = now;
+              log('sleep_morning_evidence', `${now}:unplug`);
+            }
+          } else {
+            if (this.earlyWakeAt === 0) {
+              this.earlyWakeAt = now;
+              log('sleep_wake_pending', `${now}:unplug`);
+            }
+            this.earlyWakeActiveAt = now;
+          }
+        }
         log('sleep_auto_unplug', `${now}:${this.sleepTracker.current()?.id ?? ''}`);
         if (this.sleepAuto) {
           try {
@@ -7323,7 +7425,33 @@ export struct RecordView {
         // 之后 30 分钟内重新打鼾就继续这一夜，一直醒着才算起床收尾。
         if (this.selfAwakeAt === 0 && this.selfTalkMs >= AUTO_SELF_TALK_AWAKE_MS) {
           this.selfAwakeAt = now;
+          const talkWake: number = Math.max(0, now - Math.min(this.selfTalkMs, AUTO_SELF_TALK_AWAKE_MS));
+          if (isMorningWakeMinute(minute)) {
+            if (this.morningWakeAt === 0 && this.earlyWakeAt === 0) {
+              this.morningWakeAt = talkWake;
+            }
+          } else if (this.earlyWakeAt === 0) {
+            this.earlyWakeAt = talkWake;
+            this.earlyWakeActiveAt = now;
+          }
           log('sleep_self_awake', `${this.selfTalkMs}:${now}`);
+        }
+        // 凌晨真起来（比如 3:30 起来加班没再睡）：深夜只记 pending 不收尾；
+        // 05:00 后仍连续醒着满 45 分钟（原版 WakeRules.EARLY_HOLD）才收尾，
+        // 并把起床时间倒推到那一串动作的第一下（3:30），而不是记成 5 点或中午。
+        if (isMorningWakeMinute(minute) && this.earlyWakeAt > 0) {
+          if (this.morningWakeAt === 0) {
+            this.morningWakeAt = this.earlyWakeAt;
+            log('sleep_morning_lookback', `${this.earlyWakeAt}:${now}`);
+          }
+          const morningStart: number = now - (minute - AUTO_WAKE_MIN) * 60 * 1000;
+          const holdUntil: number = morningStart + AUTO_EARLY_HOLD_MS;
+          if (now >= holdUntil) {
+            await this.stopSleep(false, '早上醒来');
+            return;
+          }
+          this.autoState = `检测到你已起床，正在确认并收尾（${fmtHm(this.morningWakeAt)}）`;
+          return;
         }
         if (isMorningWakeMinute(minute) && this.selfAwakeAt > 0 &&
           now - this.selfAwakeAt >= AUTO_AWAKE_FINISH_MS &&
@@ -7333,7 +7461,7 @@ export struct RecordView {
         }
         // 原版有“拿起手机”取消；加速度计识别到 pickup 后，早上亮屏满 30 秒即停止。
         // 不管走哪条判据结束，只要早上出现“人醒了”的证据就先把真实起床时刻记下来。
-        if (screenOn && isMorningWakeMinute(minute) && this.morningWakeAt === 0) {
+        if (screenOn && isMorningWakeMinute(minute) && this.morningWakeAt === 0 && this.earlyWakeAt === 0) {
           this.morningWakeAt = now;
           log('sleep_morning_evidence', `${now}`);
         }
@@ -7577,6 +7705,8 @@ export struct RecordView {
     this.selfAwakeAt = 0;
     this.lastSnoreAt = 0;
     this.morningWakeAt = 0;
+    this.earlyWakeAt = 0;
+    this.earlyWakeActiveAt = 0;
     this.autoState = auto ? '自动睡眠暂定：20 分钟内别亮屏 / 拿起手机' : '';
     this.sleepStatus = auto ? '自动睡眠暂定：识别鼾声 / 咳嗽 / 梦话，20 分钟后确认' :
       '夜间监测中：识别鼾声 / 咳嗽 / 梦话，锁屏继续';
@@ -7686,6 +7816,8 @@ export struct RecordView {
     this.autoArmAt = 0;
     this.autoUnplugAt = 0;
     this.morningWakeAt = 0;
+    this.earlyWakeAt = 0;
+    this.earlyWakeActiveAt = 0;
     this.autoStarting = false;
     this.autoState = this.recording ? '普通录音中：睡眠监测已停' : '';
     // #190：新结束的一夜立即成为作息学习样本（原版 Flow 在 Ready 后重算自动窗口）。
