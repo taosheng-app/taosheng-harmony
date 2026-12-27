@@ -2604,7 +2604,10 @@ export struct RecordView {
       }
       let outside: number = rowsToday.length;
       try {
-        outside = Topic.outside(ctx, rowsToday).length;
+        // 待整理行数要和真正送去整理的基数一致：专题剔除后还要再剔除环境音/音乐/影视不整理段，
+        // 否则被跳过的环境音会一直挂在“还有 N 行待整理”里。
+        const outRows: TranscriptRow[] = Topic.outside(ctx, rowsToday);
+        outside = EnvSound.filterForDigest(ctx, outRows).length;
       } catch (e) {
         log('hero_outside_error', `${e}`);
       }
@@ -3090,7 +3093,9 @@ export struct RecordView {
     if (this.homePendingShown()) {
       rows.push(newHomeLazyRow('pending', `pending_${day}`, day));
     }
-    rows.push(newHomeLazyRow('tlhead', `tlhead_${day}`, day));
+    // 时间线标题含「事件 N / 原话 M」，键必须带数据版本与筛选；只按 day 固定会被 LazyForEach
+    // 复用旧组件，整理/删除后计数停在整理前（真机 12 件仍显示 8 件）。
+    rows.push(newHomeLazyRow('tlhead', `tlhead_${day}_${this.timelineRev}_${this.timelineFilter}`, day));
     if (this.rawMode) {
       const raw: HomeRawItem[] = this.rawItems();
       for (let i = 0; i < raw.length; i++) {

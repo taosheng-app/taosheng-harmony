@@ -2214,12 +2214,14 @@ export class MemoryStore {
       } catch (e) {
         prevEvents = [];
       }
-      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, undefined, undefined, true);
+      // 传入的 rows 可能剔除了专题/环境音/未说稳的行；坐标仍要按整天原始列表 all 算，
+      // 否则事件详情/星标/重做按 from/to 回跳会落到别的句子上。
+      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, undefined, undefined, true, all);
       if (!Digest.loaded) {
         DigestRun.finish(ctx, day, rows.length, false, '还没填写大模型密钥');
         return { events: [], items: [], doneIds: [] };
       }
-      MemoryStore.applyPeopleEditsToBatch(rows, prevEvents, res.events, res.items);
+      MemoryStore.applyPeopleEditsToBatch(all, prevEvents, res.events, res.items);
       MemoryStore.mergeItems(ctx, day, res.items);
       const hints: DigestDoneHint[] = res.hints ? res.hints as DigestDoneHint[] : [];
       const hintOf: Map<number, string> = new Map<number, string>();
