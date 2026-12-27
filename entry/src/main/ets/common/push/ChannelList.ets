@@ -1,43 +1,23 @@
 import { ScreenArchive } from '../../core/screentime/ScreenArchive';
 import { common } from '@kit.AbilityKit';
-import { router } from '@kit.ArkUI';
+import { ChannelEditor, ChannelNavigation } from './ChannelEditor';
+import { DeliveryRow } from './DeliveryRow';
 import { AppColors, SectionCard } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
-import { CHANNEL_KINDS, PushChannel } from '../../core/push/ChannelRules';
+import { PushChannel } from '../../core/push/ChannelRules';
 import { ChannelRunner } from '../../core/push/ChannelRunner';
 import { ChannelStore } from '../../core/push/ChannelStore';
-import { pushClock, topicLabel } from '../../core/push/PushContent';
 import { Receipt, recent } from '../../core/push/Receipts';
 import { channelProblem, kindName, summary } from './ChannelLabels';
-
-@Component
-export struct DeliveryRow {
-  @Prop item: Receipt;
-  @Prop name: string = '';
-
-  build() {
-    Column({ space: 4 }) {
-      Row({ space: 6 }) {
-        Text(this.item.topic === 'test' ? $r('app.string.ui_ch_push_test') : topicLabel(this.item.topic))
-          .fontSize(14).fontWeight(500).fontColor(AppColors.text).layoutWeight(1)
-        Text(this.item.day + ' · ' + pushClock(this.item.at)).fontColor(AppColors.faint).fontSize(12)
-      }.width('100%')
-      Text(this.item.error ? channelProblem(this.item.error) :
-        UiLanguage.text($r('app.string.ui_ch_sent'), [String(this.item.count)]))
-        .fontColor(this.item.error ? AppColors.danger : AppColors.sub).fontSize(13).width('100%')
-      if (this.name) {
-        Text(this.name).fontSize(12).fontColor(AppColors.faint).width('100%')
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start)
-  }
-}
 
 @Component
 export struct ChannelList {
   private ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   private hasScreenHistory: boolean = ScreenArchive.available(this.ctx.filesDir);
   private store: ChannelStore = new ChannelStore(this.ctx);
-  private kinds: string[] = CHANNEL_KINDS;
+  private nav: ChannelNavigation = new ChannelNavigation();
+  @State editing: string = '';
+  @State kind: string = '';
   @StorageProp('channelHistoryAt') @Watch('refresh') version: number = 0;
   @State rows: PushChannel[] = [];
   @State receipts: Receipt[] = [];
@@ -71,8 +51,15 @@ export struct ChannelList {
   }
 
   private open(kind: string, id: string): void {
-    this.adding = false;
-    router.pushUrl({ url: 'pages/ChannelPage', params: { kind: kind, id: id } });
+    this.editing = id;
+    this.kind = kind;
+    this.adding = true;
+  }
+
+  @Builder
+  form() {
+    ChannelEditor({ nav: this.nav, initialId: this.editing, initialKind: this.kind, embedded: true,
+      close: () => { this.adding = false; this.refresh(); } })
   }
 
   private change(row: PushChannel): void {
@@ -114,22 +101,20 @@ export struct ChannelList {
         Row({ space: 6 }) {
           Text(UiLanguage.text($r('app.string.ui_ch_list'), [String(this.rows.length)])).layoutWeight(1)
             .fontColor(AppColors.text).fontWeight(600).fontSize(16)
-          Button(this.adding ? $r('app.string.ui_cancel') : $r('app.string.ui_ch_add'))
-            .height(36).fontSize(14).backgroundColor(this.adding ? AppColors.cardSoft : AppColors.action)
-            .fontColor(this.adding ? AppColors.sub : AppColors.onAction).enabled(!this.warning)
-            .onClick(() => { this.adding = !this.adding; })
+          Button($r('app.string.ui_ch_add')).height(36).fontSize(14).backgroundColor(AppColors.action)
+            .fontColor(AppColors.onAction).enabled(!this.warning)
+            .onClick(() => { this.open('PushPlus', ''); })
+            .bindSheet($$this.adding, this.form(), {
+              height: '84%', dragBar: true, showClose: false, backgroundColor: AppColors.card,
+              onWillDismiss: (action: DismissSheetAction) => {
+                if (this.nav.back) this.nav.back();
+                else action.dismiss();
+              },
+              onDisappear: () => { this.nav.back = undefined; this.refresh(); }
+            })
         }.width('100%')
         if (this.warning) {
           Text(this.warning).fontSize(13).fontColor(AppColors.danger).width('100%')
-        } else if (this.adding) {
-          Text($r('app.string.ui_ch_choose')).fontSize(13).fontColor(AppColors.sub).width('100%')
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.kinds, (kind: string) => {
-              Button(kindName(kind)).fontSize(14).height(38).fontColor(AppColors.primary)
-                .backgroundColor(AppColors.primarySoft).margin({ right: 6, bottom: 8 })
-                .onClick(() => { this.open(kind, ''); })
-            }, (kind: string) => kind)
-          }.width('100%')
         } else if (!this.rows.length) {
           Text($r('app.string.ui_ch_none')).fontSize(13).fontColor(AppColors.faint).width('100%')
         }

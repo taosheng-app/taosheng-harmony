@@ -73,6 +73,9 @@ struct MainShell {
   /** 首页事件多选态：返回键先退出多选（对齐原版 TodayScreen BackHandler）。 */
   @StorageProp('homeSelActive') homeSelActive: boolean = false;
   /** 问问历史对话全屏打开时同样隐藏 Dock（原版全屏替换当前页）。 */
+  @StorageProp('appThemeDark') isDark: boolean = false;
+  @State narrowDock: boolean = false;
+  @StorageProp('settingsOverlay') settingsOverlay: boolean = false;
   @StorageProp('askHistOpen') askHistOpen: boolean = false;
   private linkPrompt: boolean = false;
   @State sheetOpen: boolean = false;
@@ -461,15 +464,20 @@ struct MainShell {
     return false;
   }
 
-  /** 悬浮胶囊层：外层不铺整宽底色/渐隐，只保留 Dock 自身的毛玻璃胶囊。 */
+  /** 页面内容在底部淡入背景，渐变不拦截滚动和触摸。 */
   @Builder
   dockLayer() {
+    Row().width('100%').height(TAB_BOTTOM_PAD + 34)
+      .linearGradient({ angle: 180, colors: [[this.isDark ? '#00000000' : '#00F4F2EF', 0],
+        [this.isDark ? '#E0000000' : '#E0F4F2EF', 0.45], [AppColors.bg, 1]] })
+      .hitTestBehavior(HitTestMode.None)
     Row() {
-      BottomDock({ active: ShellNav.keyOf(this.curTab) })
+      BottomDock({ active: ShellNav.keyOf(this.curTab), narrow: this.narrowDock })
     }
     .width('100%')
     .justifyContent(FlexAlign.Center)
     .padding({ left: 14, right: 14 })
+    .onAreaChange((_old: Area, area: Area) => { this.narrowDock = Number(area.width) < 360; })
     .margin({ bottom: 14 })
     .hitTestBehavior(HitTestMode.Transparent)
   }
@@ -569,7 +577,7 @@ struct MainShell {
       .visibility(this.guideStep < 0 ? Visibility.Visible : Visibility.Hidden)
 
       if (!this.kbVisible && this.guideStep < 0) {
-        if (!this.memOverlayOpen && !this.askHistOpen) {
+        if (!this.memOverlayOpen && !this.askHistOpen && !(this.curTab === SHELL_TAB_SETTINGS && this.settingsOverlay)) {
           this.dockLayer()
         }
       }

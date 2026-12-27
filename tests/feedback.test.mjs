@@ -127,3 +127,16 @@ test('The preview is byte-bounded and masks authorization, private URLs and keys
   assert.ok(Buffer.byteLength(masked) <= 65536)
   assert.ok(masked.endsWith('…'))
 })
+
+test('当前尚未恢复的心跳缺口和已恢复的中断在大报告裁剪后仍按原序保留', () => {
+  const { reportPreview } = arkts('core/feedback/FeedbackText', ['reportPreview'], { utf8: text => Buffer.from(text) })
+  const gap = '心跳缺口 100..200'
+  const active = '当前尚未恢复的心跳缺口 400..500'
+  const result = reportPreview('设备与版本\n' + '日志'.repeat(70000) + '\n' + '普通记录\n'.repeat(14000) +
+    gap + '\n' + active + ' apiKey=notpublic\n')
+  assert.ok(result.startsWith('设备与版本\n'))
+  assert.ok(result.indexOf(gap) > 0 && result.indexOf(gap) < result.indexOf(active))
+  assert.doesNotMatch(result, /notpublic/)
+  assert.ok(Buffer.byteLength(result) <= 65536)
+  assert.ok(result.endsWith('…'))
+})

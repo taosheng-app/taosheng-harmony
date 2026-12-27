@@ -1,6 +1,41 @@
 import { AppColors, SectionCard } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
-import { points } from '../../core/official/OfficialText';
+import { SettingsTabs } from '../SettingsTabs';
+
+@Component
+export struct SpeechLimit {
+  @Prop @Watch('reset') cap: number = 0;
+  @State setting: boolean = false;
+  @State value: string = '';
+  onLimit: (n: number) => void = () => {};
+
+  aboutToAppear(): void { this.reset(); }
+  private reset(): void {
+    this.setting = this.cap > 0;
+    this.value = this.cap > 0 ? String(this.cap) : '';
+  }
+
+  build() {
+    Column({ space: 8 }) {
+      Text($r('app.string.ui_oc_cap')).fontSize(14).fontWeight(500).fontColor(AppColors.text).width('100%')
+      SettingsTabs({ titles: [$r('app.string.ui_ch_no_limit'), $r('app.string.ui_store_custom')], selected: this.setting ? 1 : 0,
+        onSelect: (i: number) => {
+          this.setting = i === 1;
+          if (i === 0) { this.value = ''; this.onLimit(0); }
+        } })
+      if (this.setting) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.value, placeholder: $r('app.string.ui_oc_points') }).type(InputType.Number)
+            .layoutWeight(1).maxLength(4).onChange((s: string) => { this.value = s; })
+          Button($r('app.string.ui_save')).fontSize(14).backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
+            .enabled(/^[1-9][0-9]{0,3}$/.test(this.value)).onClick(() => { this.onLimit(Number(this.value)); })
+        }.width('100%')
+      }
+      Text($r('app.string.ui_oc_cap_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+    }.width('100%')
+  }
+}
+
 
 @Component
 export struct ServiceChoices {
@@ -9,8 +44,6 @@ export struct ServiceChoices {
   @Prop ask: boolean = false;
   @Prop busy: boolean = false;
   @Prop cap: number = 0;
-  @State value: string = '';
-  @State setting: boolean = false;
   @State confirmSpeech: boolean = false;
   onSelect: (scope: string, on: boolean) => void = () => {};
   onLimit: (value: number) => void = () => {};
@@ -29,36 +62,6 @@ export struct ServiceChoices {
     }.width('100%')
   }
 
-  @Builder
-  limit() {
-    Row() {
-      Text($r('app.string.ui_oc_cap')).fontSize(14).layoutWeight(1).fontColor(AppColors.text)
-      Text(this.cap ? points(this.cap * 1000) : UiLanguage.text($r('app.string.ui_ch_no_limit')))
-        .fontSize(14).fontColor(AppColors.primary)
-        .padding(7).onClick(() => { this.value = String(this.cap); this.setting = !this.setting; })
-    }.width('100%')
-    if (this.setting) {
-      Row({ space: 8 }) {
-        ForEach([0, 100, 300], (n: number) => {
-          Text(n ? points(n * 1000) : UiLanguage.text($r('app.string.ui_ch_no_limit'))).fontSize(13).fontColor(AppColors.primary)
-            .textAlign(TextAlign.Center).backgroundColor(AppColors.primarySoft)
-            .borderRadius(14).padding(8).layoutWeight(1)
-            .onClick(() => { this.value = String(n); })
-        })
-      }.width('100%')
-      Row({ space: 8 }) {
-        TextInput({ text: this.value, placeholder: $r('app.string.ui_oc_points') })
-          .layoutWeight(1).maxLength(4).type(InputType.Number).onChange((s: string) => { this.value = s; })
-        Button($r('app.string.ui_save')).fontSize(14).backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
-          .enabled(/^\d{1,4}$/.test(this.value)).onClick(() => {
-            this.onLimit(Number(this.value));
-            this.setting = false;
-          })
-      }.width('100%')
-    }
-    Text($r('app.string.ui_oc_cap_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
-  }
-
   build() {
     SectionCard({ title: $r('app.string.ui_oc_use') }) {
       this.choice($r('app.string.ui_oc_asr'), 'asr', this.speech || this.confirmSpeech)
@@ -75,7 +78,7 @@ export struct ServiceChoices {
         }.width('100%')
       }
       Text($r('app.string.ui_oc_asr_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
-      this.limit()
+      SpeechLimit({ cap: this.cap, onLimit: this.onLimit })
       Divider().color(AppColors.line)
       this.choice($r('app.string.ui_oc_use_llm'), 'digest', this.digest)
       this.choice($r('app.string.ui_ask'), 'ask', this.ask)

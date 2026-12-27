@@ -9,11 +9,11 @@ export function kindName(kind: string): string {
     case 'DingTalk': return UiLanguage.text($r('app.string.ui_ch_ding'));
     case 'Feishu': return UiLanguage.text($r('app.string.ui_ch_feishu'));
     case 'Email': return UiLanguage.text($r('app.string.ui_ch_mail'));
-    case 'MarkdownFolder': return UiLanguage.text($r('app.string.ui_ch_markdown'));
-    case 'LocalFolder': return UiLanguage.text($r('app.string.ui_ch_local'));
+    case 'MarkdownFolder': return UiLanguage.text($r('app.string.ui_ps_drive'));
+    case 'LocalFolder': return UiLanguage.text($r('app.string.ui_ps_files'));
     case 'Webhook': return UiLanguage.text($r('app.string.ui_ch_custom'));
     case 'ServerChan': return UiLanguage.text($r('app.string.ui_ch_server'));
-    case 'Ima': return 'ima';
+    case 'Ima': return UiLanguage.text($r('app.string.ui_ps_ima'));
     default: return kind;
   }
 }

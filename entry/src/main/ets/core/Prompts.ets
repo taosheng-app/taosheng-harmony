@@ -50,7 +50,7 @@ export function promptStamp(text: string): string {
 }
 
 export class Prompts {
-  static readonly IDS: string[] = ['digest', 'review', 'ask'];
+  static readonly IDS: string[] = ['digest', 'review', 'ask', 'things', 'night_week', 'merge'];
 
   static title(id: string): string {
     if (id === 'digest') {
@@ -59,6 +59,9 @@ export class Prompts {
     if (id === 'review') {
       return '每日回顾';
     }
+    if (id === 'things') return '找东西放哪了';
+    if (id === 'night_week') return '夜里周报';
+    if (id === 'merge') return '合并成一条';
     return id === 'ask' ? '问问' : id;
   }
 
@@ -69,12 +72,16 @@ export class Prompts {
     if (id === 'review') {
       return '根据已整理的事件生成每日回顾';
     }
+    if (id === 'things') return '从新原话中找物品位置与借还记录';
+    if (id === 'night_week') return '只润色统计数字，不作医疗结论';
+    if (id === 'merge') return '把分开记的几件事合成一件';
     return id === 'ask' ? '检索记忆并回答问题' : '';
   }
 
   /** 占位符是运行时才能填的变量；改模板时不能删，否则那一段会缺内容。 */
   static required(id: string): string[] {
-    if (id === 'digest') {
+    if (id === 'things') return ['{{CALENDAR}}'];
+    if (id === 'digest' || id === 'merge') {
       return ['{{APP_NAME}}', '{{CALENDAR}}'];
     }
     if (id === 'review') {

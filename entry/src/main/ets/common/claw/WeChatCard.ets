@@ -1,3 +1,4 @@
+import { ConnectionAction, PairedInfo } from '../link/PairedInfo';
 import { common } from '@kit.AbilityKit';
 import { AppColors, AppMetrics } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
@@ -77,9 +78,10 @@ export struct WeChatCard {
 
   private hint(): string {
     if (this.view.message) return this.view.message;
-    if (this.view.latest) return this.view.until === this.view.latest ? UiLanguage.text($r('app.string.ui_wx_on_end')) : UiLanguage.text($r('app.string.ui_wx_on_hint'));
     if (!this.view.bound) return UiLanguage.text($r('app.string.ui_wx_sub'));
-    return this.allowed ? UiLanguage.text($r('app.string.ui_wx_closed_hint')) : UiLanguage.text($r('app.string.ui_wx_detail'));
+    if (this.view.phase === 'checking') return UiLanguage.text($r('app.string.ui_wx_check_hint'));
+    if (!this.view.latest) return this.allowed ? UiLanguage.text($r('app.string.ui_wx_fast')) : UiLanguage.text($r('app.string.ui_wx_detail'));
+    return this.view.latest === this.view.until ? UiLanguage.text($r('app.string.ui_wx_end_hint')) : UiLanguage.text($r('app.string.ui_wx_renew_hint'));
   }
 
   private left(): string {
@@ -94,19 +96,7 @@ export struct WeChatCard {
         Text(this.stage() && this.view.phase !== 'checking' ? $r('app.string.ui_wx_code') : $r('app.string.ui_wx_check'))
           .fontSize(12).fontColor(AppColors.primary)
       } else if (!this.view.bound) {
-        Button($r('app.string.ui_wx_go')).height(32).fontSize(13).backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary)
-          .onClick(() => { this.sheet = true; })
-      } else if (this.allowed || this.view.latest > 0) {
-        if (this.view.latest) {
-          Text(UiLanguage.text($r('app.string.ui_wx_remaining'), [String(Math.ceil(this.seconds / 60))]))
-            .fontSize(12).fontColor(AppColors.primary)
-        }
-        Toggle({ type: ToggleType.Switch, isOn: this.view.latest > 0 }).selectedColor(AppColors.primary)
-          .accessibilityText(this.view.latest ? $r('app.string.ui_wx_end_now') : $r('app.string.ui_wx_quick'))
-          .onChange((on: boolean) => {
-            if (on && !this.view.latest) this.service?.resume();
-            else if (!on && this.view.latest) this.service?.pause();
-          })
+        ConnectionAction({ paired: false, action: () => { this.sheet = true; } })
       } else {
         Text($r('app.string.ui_wx_hold')).fontSize(12).fontColor(AppColors.sub)
       }
@@ -205,17 +195,33 @@ export struct WeChatCard {
   build() {
     Column() {
       if (this.shown) {
-        Row({ space: 12 }) {
-          WeChatGlyph({ active: this.view.latest > 0 })
-          Column({ space: 4 }) {
-            this.header()
-            Text(this.hint()).fontSize(13).lineHeight(18).width('100%')
-              .fontColor(this.view.message ? AppColors.danger : AppColors.sub)
-          }.layoutWeight(1)
-          Text('›').fontSize(16).fontColor(AppColors.faint)
-        }.width('100%').padding({ left: 18, right: 18, top: 16, bottom: 16 })
-        .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
-        .onClick(() => { this.sheet = true; })
+        if (this.view.bound && (this.allowed || this.view.latest > 0)) {
+          Row({ space: 10 }) {
+            WeChatGlyph({ active: this.view.latest > 0 })
+            PairedInfo({ remaining: this.seconds * 1000, busy: this.view.phase === 'checking',
+              hint: this.hint(), warning: !!this.view.message })
+            if (this.view.phase !== 'checking') {
+              ConnectionAction({ active: this.view.latest > 0, action: () => {
+                if (this.view.latest) this.service?.pause();
+                else this.service?.resume();
+              } })
+            }
+          }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
+          .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
+          .onClick(() => { this.sheet = true; })
+        } else {
+          Row({ space: 12 }) {
+            WeChatGlyph()
+            Column({ space: 4 }) {
+              this.header()
+              Text(this.hint()).fontSize(13).lineHeight(18).width('100%')
+                .fontColor(this.view.message ? AppColors.danger : AppColors.sub)
+            }.layoutWeight(1)
+            Text('›').fontSize(16).fontColor(AppColors.faint)
+          }.width('100%').padding({ left: 18, right: 18, top: 16, bottom: 16 })
+          .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
+          .onClick(() => { this.sheet = true; })
+        }
       }
     }.width('100%').visibility(this.shown ? Visibility.Visible : Visibility.None)
     .bindSheet($$this.sheet, this.details(), {

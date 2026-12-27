@@ -77,3 +77,46 @@ test('locked credential storage prevents a plaintext fallback for all backup act
   assert.equal(fs.readFileSync(dest,'utf8'),'original')
   assert.deepEqual(fs.readdirSync(ctx.filesDir),[])
 })
+
+test('backup destinations isolate local access and require an uploaded full base before cloud deltas',async t=>{
+  const h=application(),ctx=device(t)
+  h.AppFlags.backupPassphrase=''
+  h.AppFlags.cloudBackup=true
+  const calls=[]
+  const assigned=[]
+  h.Settings.saveLastCloudBackupAt=(_,at)=>assigned.push(at)
+  let succeed=true
+  Object.assign(h.Nutstore,{
+    base:'https://example.invalid',account:'fixture',backupRoot:'/t/',
+    load:()=>{calls.push('load');return true},ensureDir:async()=>true,
+    putBackupFile:async name=>{calls.push(name);return {code:201,ok:true}},
+    putBackup:async name=>{calls.push(name);return {code:succeed?201:500,ok:succeed}},
+    getBackupFile:async()=>{throw Error('unexpected download')}
+  })
+  write(ctx.filesDir,'transcripts/2020-04-01.jsonl',JSON.stringify({text:'abc'.repeat(52000)}))
+  const local=await h.Backup.run(ctx,false)
+  assert.equal(local.ok,true,local.err)
+  assert.equal(await h.BackupHistory.fetch(ctx,'resound-full-20260412-123456-abcd1234.zip',false),'')
+  assert.deepEqual(calls,[])
+  const cloud=await h.Backup.run(ctx,true)
+  assert.equal(cloud.ok,true,cloud.err)
+  assert.equal(cloud.unchanged,false)
+  assert.equal(cloud.incremental,false)
+  assert.match(cloud.remotePath,/^history\/resound-full-/)
+  assert.equal(assigned.length,1)
+  write(ctx.filesDir,'items.json','[]')
+  calls.length=0
+  const next=await h.Backup.run(ctx,false)
+  assert.equal(next.incremental,true)
+  assert.deepEqual(calls,[])
+  succeed=false
+  const incomplete=await h.Backup.run(ctx,true)
+  assert.equal(incomplete.ok,false)
+  assert.equal(incomplete.err,'index_upload')
+  assert.equal(assigned.length,1)
+  succeed=true
+  const delta=await h.Backup.run(ctx,true)
+  assert.equal(delta.incremental,true)
+  assert.equal(delta.ok,true)
+  assert.equal(assigned.length,2)
+})

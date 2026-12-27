@@ -39,6 +39,9 @@ export interface BaseRecord {
   lastSnap?: DeltaFile[];
   /** 最近一次成功备份的包名，只用于日志与排查 */
   lastName?: string;
+  /** 不能把只在本机存在的基准或增量误判成已经上传。 */
+  remote?: boolean;
+  lastRemote?: boolean;
   /** 基准全量包是否为口令加密包：加密域变化（明文↔加密、敏感文件集合不同）时禁止走增量，避免 diff 把密钥误判为删除 */
   encrypted?: boolean;
 }
@@ -173,12 +176,13 @@ export class BackupDelta {
   }
 
   /** 增量包成功之后，把"上次备份快照"推进到这一次（基准包本身不动）。 */
-  static touchLast(ctx: common.Context, name: string, files: DeltaFile[]): void {
+  static touchLast(ctx: common.Context, name: string, files: DeltaFile[], remote: boolean = false): void {
     const b: BaseRecord | undefined = BackupDelta.loadBase(ctx);
     if (b === undefined) {
       return;
     }
     b.lastName = name;
+    b.lastRemote = remote;
     b.lastSnap = files;
     BackupDelta.saveBase(ctx, b);
     log('delta_last_touched', `${name}:${files.length}`);

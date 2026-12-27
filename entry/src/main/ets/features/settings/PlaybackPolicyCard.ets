@@ -57,7 +57,7 @@ export struct PlaybackPolicyCard {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_playback'), hint: $r('app.string.ui_pl_hint'), stacked: true }) {
+    SectionCard({ title: $r('app.string.ui_pl_title_choice'), hint: $r('app.string.ui_pl_hint'), stacked: true }) {
       Row() {
         Text($r('app.string.ui_pl_method')).fontSize(12).fontColor(AppColors.sub).layoutWeight(2.1)
         Text($r('app.string.ui_store_audio')).fontSize(12).textAlign(TextAlign.Center).fontColor(AppColors.sub).layoutWeight(1)

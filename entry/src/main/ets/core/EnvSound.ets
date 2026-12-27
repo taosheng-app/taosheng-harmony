@@ -483,10 +483,10 @@ export class EnvSound {
       return '已开启';
     }
     if (EnvSound.modelState === ENV_MODEL_FAILED) {
-      return '模型下载失败';
+      return '模型准备失败';
     }
     if (EnvSound.modelState === ENV_MODEL_DOWNLOADING) {
-      return '下载模型中';
+      return '准备模型中';
     }
     return '已开启';
   }

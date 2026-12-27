@@ -45,16 +45,29 @@ export function reportPreview(raw: string): string {
     .replace(/(authorization|proxy-authorization)\s*[:=][^\n]+/gi, '$1 [hidden]')
     .replace(/(bearer|access[_-]?token|api[_-]?key|password|secret)[\s"':=]+[^\s"',}]+/gi, '$1 [hidden]')
     .split('\n');
-  let used = 0;
-  const kept: string[] = [];
-  for (const line of lines) {
+  // 未恢复的缺口往往在报告尾部，先为它和最近的中断留空间，再按原始顺序还原完整行。
+  const selected = new Set<number>();
+  let space = 65520;
+  const keep = (index: number): void => {
+    if (space <= 0 || selected.has(index)) return;
+    const line = lines[index];
+    if (line.length >= space) return;
     const size = utf8(line).length + 1;
-    if (used + size > 65520) {
-      kept.push('…');
-      break;
-    }
-    kept.push(line);
-    used += size;
+    if (size > space) return;
+    selected.add(index);
+    space -= size;
+  };
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].includes('当前尚未恢复的心跳缺口')) keep(i);
   }
+  for (let i = 0; i < Math.min(30, lines.length) && space > 57328; i++) {
+    if (lines[i].length < 1024) keep(i);
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (lines[i].includes('心跳缺口')) keep(i);
+  }
+  for (let i = 0; i < lines.length && space > 0; i++) keep(i);
+  const kept = lines.filter((_line: string, index: number): boolean => selected.has(index));
+  if (kept.length < lines.length) kept.push('…');
   return kept.join('\n');
 }

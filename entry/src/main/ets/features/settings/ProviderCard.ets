@@ -1,5 +1,4 @@
 import { common } from '@kit.AbilityKit';
-import { router } from '@kit.ArkUI';
 import { OfficialAccount } from '../../core/official/OfficialAccount';
 import { AppColors, AppMetrics, SectionCard } from '../../common/AppUi';
 import { AppMotion } from '../../common/AppMotion';
@@ -22,6 +21,7 @@ interface ProviderRow {
 /** 设置和搜索进入的独立页共用。列表状态不保存密钥，所有变更只通过 Providers 写入。 */
 @Component
 export struct ProviderCard {
+  onOfficial: () => void = () => {};
   onChanged: () => void = () => {};
   @State rows: ProviderRow[] = [];
   @StorageProp('officialAccountRefresh') @Watch('serviceStatus') accountRefresh: number = 0;
@@ -34,6 +34,7 @@ export struct ProviderCard {
   @State readFailed: boolean = false;
   @State editingId: string = '';
   @State open: boolean = false;
+  @State picking: boolean = false;
   @State fetching: boolean = false;
   @State threshold: number = 0;
   @State editThreshold: boolean = false;
@@ -116,6 +117,7 @@ export struct ProviderCard {
   private show(id: string): void {
     this.status = '';
     this.editingId = id;
+    this.picking = !id;
     this.open = true;
   }
 
@@ -163,7 +165,7 @@ export struct ProviderCard {
 
   @Builder
   editor() {
-    ProviderEditor({ editingId: this.editingId, finish: (message: ResourceStr): void => {
+    ProviderEditor({ editingId: this.editingId, picking: $picking, finish: (message: ResourceStr): void => {
       this.open = false;
       if (message !== '') {
         this.refresh(message);
@@ -237,14 +239,7 @@ export struct ProviderCard {
 
   build() {
     Column({ space: AppMetrics.gap }) {
-      SectionCard({ title: $r('app.string.ui_of_title'), hint: $r('app.string.ui_oc_chat_options'), stacked: true }) {
-        Row({ space: 8 }) {
-          Text(this.summary).fontSize(14).lineHeight(20).fontColor(AppColors.text).layoutWeight(1)
-          Text($r('app.string.ui_oc_manage_use')).fontSize(14).fontColor(AppColors.primary).padding(6)
-        }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
-      }
-      SectionCard({ title: this.hasOfficial ? $r('app.string.ui_oc_own') : $r('app.string.ui_provider_title'),
-        hint: this.hasOfficial ? $r('app.string.ui_oc_own_hint') : $r('app.string.ui_provider_help'), stacked: true }) {
+      SectionCard({ title: $r('app.string.ui_provider_title'), hint: $r('app.string.ui_provider_help'), stacked: true }) {
         if (this.readFailed) {
           Text($r('app.string.ui_provider_locked')).fontSize(14).lineHeight(20).fontColor(AppColors.danger)
           Text($r('app.string.ui_try_again')).fontSize(15).fontColor(AppColors.primary).onClick(() => this.load())
@@ -258,6 +253,16 @@ export struct ProviderCard {
             }
             this.row(item, index)
           }, (item: ProviderRow, index: number) => `${index}${item.id}/${item.name}/${item.model}/${item.enabled}/${this.locale}`)
+          if (this.rows.length > 0) {
+            Divider().color(AppColors.line).strokeWidth(0.5)
+          }
+          Row({ space: 10 }) {
+            Column({ space: 3 }) {
+              Text($r('app.string.ui_sm_official')).fontSize(15).fontWeight(500).fontColor(AppColors.text)
+              Text(this.summary).fontSize(13).lineHeight(18).fontColor(AppColors.sub).maxLines(2)
+            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            Text($r('app.string.ui_oc_manage_use')).fontSize(14).fontColor(AppColors.primary).padding(6)
+          }.width('100%').constraintSize({ minHeight: 50 }).onClick(this.onOfficial)
           if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
             Row({ space: 10 }) {
               Text(this.balance).fontSize(13).lineHeight(18).fontColor(AppColors.sub).layoutWeight(1)
@@ -266,13 +271,6 @@ export struct ProviderCard {
                 .onClick(() => { this.queryBalance(); })
             }.width('100%')
           }
-          Text($r('app.string.ui_provider_add_button')).fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor(AppColors.primary).textAlign(TextAlign.Center)
-            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(16).backgroundColor(AppColors.primarySoft)
-            .clickEffect(AppMotion.press()).onClick(() => this.show(''))
-            .bindSheet($$this.open, this.editor(), {
-              height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
-            })
           if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
             this.reminder()
           }
@@ -297,6 +295,13 @@ export struct ProviderCard {
           if (this.failover && this.lastSwitch !== '') {
             Text(this.lastSwitch).fontSize(12).lineHeight(17).fontColor(AppColors.amber).width('100%')
           }
+          Text($r('app.string.ui_provider_add_button')).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor(AppColors.primary).textAlign(TextAlign.Center)
+            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(16).backgroundColor(AppColors.primarySoft)
+            .clickEffect(AppMotion.press()).onClick(() => this.show(''))
+            .bindSheet($$this.open, this.editor(), {
+              height: this.picking ? 462 : SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+            })
           Text($r('app.string.ui_provider_secure')).fontSize(12).lineHeight(17).fontColor(AppColors.faint).width('100%')
         }
       }

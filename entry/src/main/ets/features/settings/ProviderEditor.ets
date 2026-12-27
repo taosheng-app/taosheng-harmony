@@ -13,7 +13,7 @@ import { UiLanguage } from '../../i18n/UiLanguage';
 export struct ProviderEditor {
   @Prop editingId: string = '';
   finish: (message: ResourceStr) => void = () => {};
-  @State choosing: boolean = true;
+  @Link picking: boolean;
   @State presetId: string = '';
   @State name: string = '';
   @State baseUrl: string = '';
@@ -62,7 +62,7 @@ export struct ProviderEditor {
     this.showModelInput = !preset || !preset.models.includes(row.model);
     this.balanceUrl = row.balanceUrl ?? preset?.balanceUrl ?? '';
     this.balancePath = row.balancePath ?? preset?.balancePath ?? '';
-    this.choosing = false;
+    this.picking = false;
   }
 
   aboutToDisappear(): void {
@@ -87,7 +87,7 @@ export struct ProviderEditor {
     this.balanceUrl = template?.balanceUrl ?? '';
     this.balancePath = template?.balancePath ?? '';
     this.showBalance = false;
-    this.choosing = false;
+    this.picking = false;
   }
 
   private changed(): void {
@@ -395,11 +395,11 @@ export struct ProviderEditor {
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        if (this.choosing) {
+        if (this.picking) {
           this.heading($r('app.string.ui_provider_add'))
         } else {
           if (!this.editingId) {
-            this.link($r('app.string.ui_back_arrow'), () => { this.keyInput = ''; this.choosing = true; })
+            this.link($r('app.string.ui_back_arrow'), () => { this.keyInput = ''; this.picking = true; })
           }
           this.heading(this.presetId ? this.name : (this.editingId ?
             $r('app.string.ui_provider_edit') : $r('app.string.ui_provider_new_custom')))
@@ -408,7 +408,7 @@ export struct ProviderEditor {
       }.width('100%')
       Scroll() {
         Column({ space: 12 }) {
-          if (this.choosing) {
+          if (this.picking) {
             this.choices()
           } else {
             this.editor()
@@ -419,7 +419,7 @@ export struct ProviderEditor {
         Text(this.status).fontSize(13).lineHeight(18)
           .fontColor(this.failed ? AppColors.danger : AppColors.success).width('100%')
       }
-      if (!this.choosing) {
+      if (!this.picking) {
         Row({ space: 10 }) {
           Column() {
             SheetAction({ label: this.busy ? $r('app.string.ui_testing') : $r('app.string.ui_provider_test'),

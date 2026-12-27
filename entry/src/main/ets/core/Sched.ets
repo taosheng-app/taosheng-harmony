@@ -226,7 +226,7 @@ export class Sched {
   }
 
   /**
-   * 每日三件事（对齐原版的到点行为，时间都可在设置里改，默认 23:00）：
+   * 每日三件事（时间可在设置里改）：
    *   1. 自动备份：到点备份一次，今天没备过就补；跨天回来也能补做，不只认“整点那一刻”。
    *   2. 每日回顾（日记）：到点生成当天的回顾；当天还没整理就先整理一次再出回顾。
    *   3. 每日文档推送：到点把当天文档推到选定的那个渠道（坚果云或邮件，二选一）。
@@ -236,17 +236,20 @@ export class Sched {
     const notes: string[] = [];
     const day: string = Sched.dateOf(now);
     const head: number = Sched.dayStart(now);
-    if (AppFlags.autoBackup) {
+    if (AppFlags.autoBackup || AppFlags.cloudBackup) {
       const due: number = Sched.todayAt(AppFlags.autoBackupAt, now);
       // 到点后：今天没备过就做；还没到今天到点（凌晨/上午）时，若昨天那个点也错过了（上次成功早于昨天到点），
-      // 立刻补做昨天那次——否则一次错过要等到今晚 23:00 才再有备份（2026-12-18 夜失败后整天没补的根因之二）。
+      // 立刻补做昨天那次——否则一次错过要等到下一次计划时间才再有备份（2026-12-18 夜失败后整天没补的根因之二）。
       // lastBackupAt=0（从没备份过）不触发跨天补做，仍等今天到点或手动备。
-      const last = futureTime(AppFlags.lastBackupAt, now) ? 0 : AppFlags.lastBackupAt;
-      const missedYesterday = last > 0 && last < Sched.todayAt(AppFlags.autoBackupAt, now, -1);
-      const go: boolean = force ? last < head : (now >= due ? last < due : missedYesterday);
-      if (go) {
+      const needsRun = (at: number): boolean => {
+        const last = futureTime(at, now) ? 0 : at;
+        const missedYesterday = last > 0 && last < Sched.todayAt(AppFlags.autoBackupAt, now, -1);
+        return force ? last < head : (now >= due ? last < due : missedYesterday);
+      };
+      const cloud = AppFlags.cloudBackup && needsRun(AppFlags.lastCloudBackupAt);
+      if (cloud || (AppFlags.autoBackup && needsRun(AppFlags.lastBackupAt))) {
         const epoch = Settings.diaryEpoch;
-        const b: BackupResult = await Backup.run(ctx);
+        const b: BackupResult = await Backup.run(ctx, cloud);
         if (b.ok) {
           Settings.saveLastBackupAt(ctx, now);
           // 对齐原版：每晚自动备份成功后才补传日记（不含原话）；失败不影响备份结果。

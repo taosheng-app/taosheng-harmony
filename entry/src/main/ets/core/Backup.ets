@@ -124,8 +124,8 @@ export class Backup {
     return Backup.active;
   }
 
-  static async run(ctx: common.Context): Promise<BackupResult> {
-    if (Backup.active || AppFlags.backupLocked) {
+  static async run(ctx: common.Context, cloud: boolean = AppFlags.cloudBackup === true): Promise<BackupResult> {
+    if (Backup.active || AppFlags.backupLocked || (cloud && !Nutstore.load(ctx))) {
       return {
         ok: false, localPath: '', remotePath: '', bytes: 0, files: 0, code: 0, err: 'backup_unavailable',
         incremental: false, saved: 0, unchanged: false
@@ -133,13 +133,13 @@ export class Backup {
     }
     Backup.active = true;
     try {
-      return await FileUse.during<BackupResult>(() => Backup.runWithFiles(ctx));
+      return await FileUse.during<BackupResult>(() => Backup.runWithFiles(ctx, cloud));
     } finally {
       Backup.active = false;
     }
   }
 
-  private static async runWithFiles(ctx: common.Context): Promise<BackupResult> {
+  private static async runWithFiles(ctx: common.Context, cloud: boolean): Promise<BackupResult> {
     const out: BackupResult = {
       ok: false, localPath: '', remotePath: '', bytes: 0, files: 0, err: '', code: 0,
       incremental: false, saved: 0, unchanged: false,
@@ -185,7 +185,7 @@ export class Backup {
       // 「要不要再备一次」跟上次成功备份比，不跟基准包比：
       // 基准包是几天前的全量，只要数据相对它变过就永远不等于它，
       // 于是每点一次备份都会重复打出一个内容完全相同的包（真机上连点两次就复现了）。
-      if (base && (base.encrypted === true) === encrypted && fileIo.accessSync(backups + '/' + base.name) &&
+      if (base && (!cloud || (base.remote && base.lastRemote)) && (base.encrypted === true) === encrypted && fileIo.accessSync(backups + '/' + base.name) &&
         fileIo.accessSync(backups + '/' + (base.lastName || base.name)) && BackupDelta.sameAsSnap(files, base.lastSnap)) {
         Backup.reset(staging);
         out.ok = true;
@@ -195,13 +195,14 @@ export class Backup {
         // 数据与上次成功备份完全一致 = 当前状态已有成功备份兜底。
         // #264：手动「立即备份」走此分支时也必须推进 lastBackupAt，否则设置体检永远报“备份没成功”。
         Settings.saveLastBackupAt(ctx, now);
+        if (cloud) Settings.saveLastCloudBackupAt(ctx, now);
         log('backup_unchanged', `${files.length}`);
         return out;
       }
       // 加密域不同（明文↔设口令）时清单的敏感文件集合会整体变化，走增量会把密钥误判为删除，
       // 因此这一次强制全量并重建基准。旧基准无 encrypted 字段时按明文域归一。
       const baseEncrypted: boolean = base !== undefined && base.encrypted === true;
-      if (base && fileIo.accessSync(backups + '/' + base.name) && BackupDelta.baseUsable(base, now) && baseEncrypted === encrypted) {
+      if (base && (!cloud || base.remote) && fileIo.accessSync(backups + '/' + base.name) && BackupDelta.baseUsable(base, now) && baseEncrypted === encrypted) {
         plan = BackupDelta.plan(files, base as BaseRecord, rawBytes);
         log('backup_delta_plan', `${plan.usable}:${plan.reason}`);
       } else if (BackupDelta.baseUsable(base, now)) {
@@ -253,7 +254,7 @@ export class Backup {
         out.saved = Math.max(0, rawBytes - out.bytes);
       }
 
-      if (Nutstore.load(ctx)) {
+      if (cloud) {
         // 目录不存在时 PUT 必然 409，先确保 history/ 在；同一账号+目录本会话确认过一次就不再 MKCOL
         // （每次备份都 MKCOL 两轮要 ~0.7s，坚果云对重复 MKCOL 的响应很慢）。
         const dirKey: string = `${Nutstore.base}|${Nutstore.account}|${Nutstore.backupRoot}`;
@@ -272,21 +273,25 @@ export class Backup {
           out.err = r.err;
         }
         log('backup_upload', `${rel}:${r.code}`);
-        if (r.ok) await Backup.recordIndex(ctx, packagedName, out.bytes);
+        if (r.ok && !await Backup.recordIndex(ctx, packagedName, out.bytes)) {
+          out.ok = false;
+          out.err = 'index_upload';
+        }
       } else {
         out.ok = true;
       }
       if (out.ok && !AppFlags.backupLocked && pass === AppFlags.backupPassphrase) {
         if (out.incremental) {
-          BackupDelta.touchLast(ctx, packagedName, files);
+          BackupDelta.touchLast(ctx, packagedName, files, cloud);
         } else {
           const rec: BaseRecord = {
             name: packagedName, bytes: out.bytes, createdAt: now, files: files,
-            lastSnap: files, lastName: packagedName, encrypted: encrypted
+            lastSnap: files, lastName: packagedName, encrypted: encrypted, remote: cloud, lastRemote: cloud
           };
           BackupDelta.saveBase(ctx, rec);
         }
         Settings.saveLastBackupAt(ctx, Date.now());
+        if (cloud) Settings.saveLastCloudBackupAt(ctx, Date.now());
         Backup.prune(ctx, backups);
       }
       return out;
@@ -438,7 +443,7 @@ export class Backup {
   }
 
   /** 历史索引：一行一个包（name/bytes/at），本地留一份 + 推一份到远端。 */
-  private static async recordIndex(ctx: common.Context, name: string, bytes: number): Promise<void> {
+  private static async recordIndex(ctx: common.Context, name: string, bytes: number): Promise<boolean> {
     try {
       const p: string = `${ctx.filesDir}/backups/index.jsonl`;
       let body: string = Backup.readTextRaw(p);
@@ -447,11 +452,13 @@ export class Backup {
       }
       const rec: string = JSON.stringify({ name: name, bytes: bytes, at: Date.now(), remote: true });
       body += `${rec}\n`;
-      Backup.writeText(p, body);
       const r: PutResult = await Nutstore.putBackup('history/index.jsonl', body);
+      if (r.ok) Backup.writeText(p, body);
       log('backup_index_put', `${r.code}`);
+      return r.ok;
     } catch (e) {
-      log('backup_index_error', `${e}`);
+      log('backup_index_error', 1);
+      return false;
     }
   }
 

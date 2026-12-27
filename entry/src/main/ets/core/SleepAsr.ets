@@ -178,7 +178,7 @@ export class SleepAsr {
           const path: string = SleepStore.clipAbs(ctx, s, e.clip);
           let text: string = '';
           try {
-            const res: AsrResult = await AsrRouter.transcribe(ctx, path);
+            const res: AsrResult = await AsrRouter.transcribe(ctx, path, undefined, e.startMs);
             if (res.ok) {
               text = res.text.trim();
               if (text === '') {

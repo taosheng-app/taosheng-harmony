@@ -207,7 +207,16 @@ export struct RecorderSection {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_card_title'), hint: $r('app.string.ui_card_hint'), stacked: true }) {
+    SectionCard({ stacked: true }) {
+      Row({ space: 8 }) {
+        Text($r('app.string.ui_dev_equipment')).fontSize(16).fontWeight(600).fontColor(AppColors.text).layoutWeight(1)
+        if (!this.data.action && !this.data.readOnly) {
+          this.action($r('app.string.ui_search'), () => { this.hub.scan(); })
+        }
+      }.width('100%')
+      if (!this.message && !this.data.action && !this.data.readOnly && !this.data.remembered.length && !this.data.nearby.length) {
+        Text($r('app.string.ui_dev_find_here')).fontSize(14).fontColor(AppColors.sub).lineHeight(21).width('100%')
+      }
       if (this.message) {
         this.progressRow()
       }
@@ -225,9 +234,7 @@ export struct RecorderSection {
             }.width('100%')
           }, (peer: RecorderPeer) => peer.handle + '/' + peer.rssi + '/' + peer.name)
         }
-        Button($r('app.string.ui_card_add')).width('100%').height(44).fontSize(15)
-          .fontColor(AppColors.primary).backgroundColor(AppColors.primarySoft)
-          .onClick(() => { this.hub.scan(); })
+        Text($r('app.string.ui_dev_after')).fontSize(13).fontColor(AppColors.sub).lineHeight(19).width('100%')
         Text($r('app.string.ui_card_models')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
       }
     }

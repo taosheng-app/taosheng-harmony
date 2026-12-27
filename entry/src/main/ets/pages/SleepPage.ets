@@ -479,7 +479,7 @@ struct SleepPage {
     setTimeout(() => {
       this.drawTrend();
     }, 60);
-    // #245 补齐历史周（幂等、不调模型）；周报开关关掉时不生成，推送受“推送里包含夜里”控制。
+    // #245 补齐历史周（历史周不调模型）；周报开关关掉时不生成，推送受“推送里包含夜里”控制。
     if (AppFlags.nightWeeklyReport) {
       NightWeek.ensure(ctx, this.points, Date.now(), AppFlags.nightIncludeInPush).then((made: NightWeekReport[]) => {
         if (made.length > 0) {
@@ -822,7 +822,7 @@ struct SleepPage {
           log('sleep_talk_vp', `${e.startMs}:${best.score.toFixed(3)}`);
         }
       }
-      const res: AsrResult = await AsrRouter.transcribe(ctx, path);
+      const res: AsrResult = await AsrRouter.transcribe(ctx, path, undefined, e.startMs);
       log('sleep_talk_asr', `${s.id}:${e.startMs}:${res.ok ? 1 : 0}:${res.segments.length}:${res.err}`);
       // 打过 asrAt 的段，自动任务不再重复送云端（额度与时间都有限）。
       e.asrAt = Date.now();
@@ -2404,6 +2404,9 @@ struct SleepPage {
       Text(`平均睡眠 ${durText(r.avgSleepMs)} · 鼾声共 ${Math.round(r.snoreMs / 60000)} 分 · ` +
         `咳嗽 ${r.cough} 次 · 人声 ${r.talk} 段`).fontSize(10).fontColor(AppColors.sub).width('100%')
       Text(r.finding).fontSize(10).fontColor(AppColors.text).width('100%').maxLines(3)
+      if (r.summary) {
+        Text(r.summary).fontSize(13).lineHeight(19).fontColor(AppColors.text).width('100%')
+      }
     }
     .width('100%').padding(10).backgroundColor(AppColors.violetSoft).borderRadius(10)
   }

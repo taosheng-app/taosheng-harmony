@@ -10,6 +10,7 @@
  *    睡眠分析的，默认开停录会直接废掉夜间能力。
  * 4. 时段内手动开始录音 = 只跳过本段（原版「现在恢复」同义），本段结束后照旧停录。
  */
+import { AtomicFile } from './AtomicFile';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -142,6 +143,47 @@ export class Quiet {
       }
     }
     return null;
+  }
+
+  /** 与安卓 RecordingHours 一致。跨夜按开始日计算，未选中的日期另建补集。 */
+  static recordingHours(start: number, end: number, days: number, id: string, name: string): QuietRule[] {
+    const result: QuietRule[] = [];
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= 1440 ||
+      end < 0 || end >= 1440 || !Number.isInteger(days) || days < 1 || days > ALL_DAYS) return result;
+    if (start !== end) {
+      result.push({ id: id + '-a', name: name, startMinute: end, endMinute: start, days: ALL_DAYS, enabled: true });
+    }
+    const off: number = ALL_DAYS ^ days;
+    if (off !== 0) {
+      result.push({ id: id + '-b', name: name, startMinute: start, endMinute: end, days: off, enabled: true });
+    }
+    return result;
+  }
+
+  static overlap(a: number, b: number, start: number, end: number): boolean {
+    const span = (b - a + 1440) % 1440 || 1440;
+    const duration = (end - start + 1440) % 1440 || 1440;
+    return (start - a + 1440) % 1440 < span || (a - start + 1440) % 1440 < duration;
+  }
+
+  /** 旧时段只停用，不删除。两个互补时段一次写入，失败保留原设置。 */
+  static applyHours(ctx: common.Context, fresh: QuietRule[]): boolean {
+    if (!fresh.length) return false;
+    const next: QuietRule[] = Quiet.rules.map((r: QuietRule): QuietRule => {
+      return { id: r.id, name: r.name, days: r.days, enabled: false, startMinute: r.startMinute, endMinute: r.endMinute };
+    });
+    for (const rule of fresh) {
+      const value = Quiet.clean(rule);
+      if (!value) return false;
+      next.push(value);
+    }
+    const data: QuietFile = { rules: next, overrideUntil: 0 };
+    try {
+      AtomicFile.writeText(`${ctx.filesDir}/${FILE_NAME}`, JSON.stringify(data));
+    } catch (_) { return false; }
+    Quiet.rules = next;
+    Quiet.overrideUntil = 0;
+    return true;
   }
 
   /** 按 id 新增或替换，立刻落盘并重判当前是否该停录 */

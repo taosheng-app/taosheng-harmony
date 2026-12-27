@@ -188,13 +188,13 @@ export class BackupHistory {
     }
   }
 
-  static async fetch(ctx: common.Context, name: string): Promise<string> {
+  static async fetch(ctx: common.Context, name: string, allowCloud: boolean = true): Promise<string> {
     if (!backupName(name)) return '';
     const dir = ctx.filesDir + '/backups';
     if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
     const path = dir + '/' + name;
     if (fileIo.accessSync(path)) return path;
-    if (!Nutstore.load(ctx)) return '';
+    if (!allowCloud || !Nutstore.load(ctx)) return '';
     const temp = restoreTemp(ctx);
     try {
       const dst = temp + '/download';
@@ -207,9 +207,9 @@ export class BackupHistory {
     }
   }
 
-  static async inspect(ctx: common.Context, path: string, supplied: string = ''): Promise<RestorePreview> {
+  static async inspect(ctx: common.Context, path: string, supplied: string = '', allowCloud: boolean = true): Promise<RestorePreview> {
     const pass = supplied.trim() || AppFlags.backupPassphrase;
-    return previewRestore(ctx, path, pass, (name: string): Promise<string> => BackupHistory.fetch(ctx, name));
+    return previewRestore(ctx, path, pass, (name: string): Promise<string> => BackupHistory.fetch(ctx, name, allowCloud));
   }
 
   static async restore(ctx: common.Context, ready: RestorePreview, replaceSecrets: boolean = false): Promise<RestoreResult> {

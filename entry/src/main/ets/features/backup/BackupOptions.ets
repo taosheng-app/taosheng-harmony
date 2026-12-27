@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { SettingsTabs } from '../../common/SettingsTabs';
 import { AppColors, SectionCard } from '../../common/AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { AppFlags, Settings } from '../../core/Settings';
@@ -119,7 +120,18 @@ export struct BackupPasswordForm {
 @Component
 export struct BackupSchedule {
   @Prop connected: boolean = false;
-  @State auto: boolean = AppFlags.autoBackup;
+  @Prop @Watch('refresh') cloud: boolean = false;
+  @Prop @Watch('refresh') revision: number = 0;
+  restore: () => void = () => {};
+  @State auto: boolean = false;
+
+  aboutToAppear(): void { this.refresh(); }
+
+  private refresh(): void {
+    this.auto = this.cloud ? AppFlags.cloudBackup : AppFlags.autoBackup;
+    this.at = AppFlags.autoBackupAt;
+    this.keep = AppFlags.backupKeep;
+  }
   @State at: string = AppFlags.autoBackupAt;
   @State keep: number = AppFlags.backupKeep;
 
@@ -137,35 +149,47 @@ export struct BackupSchedule {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_bk_copies') }) {
-      Row({ space: 12 }) {
-        Text($r('app.string.ui_bk_daily')).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
-        Toggle({ type: ToggleType.Switch, isOn: this.auto }).selectedColor(AppColors.primary)
-          .onChange((on: boolean) => {
-            Settings.saveAutoBackup(getContext() as common.UIAbilityContext, on);
-            this.auto = on;
-          })
-      }.width('100%')
-      Text(this.connected ? $r('app.string.ui_bk_cloud_auto') : $r('app.string.ui_bk_local_auto'))
-        .width('100%').fontColor(AppColors.sub).fontSize(12).lineHeight(18)
-      if (this.auto) {
-        BackupAction({ title: $r('app.string.ui_bk_time'), action: this.at, onTap: () => { this.clock(); } })
-      }
-      Divider().color(AppColors.line).strokeWidth(0.5)
-      Text($r('app.string.ui_bk_keep')).fontSize(15).fontColor(AppColors.text).width('100%')
-      Row({ space: 6 }) {
-        ForEach([3, 7, 30], (n: number) => {
-          Button(UiLanguage.text($r('app.string.ui_bk_keep_n'), [String(n)]))
-            .fontSize(13).fontColor(this.keep === n ? AppColors.onSelected : AppColors.sub)
-            .backgroundColor(this.keep === n ? AppColors.selected : AppColors.cardSoft)
-            .layoutWeight(1).height(36).onClick(() => {
-              Settings.saveBackupKeep(getContext() as common.UIAbilityContext, n);
-              this.keep = AppFlags.backupKeep;
+    Column({ space: 12 }) {
+      SectionCard() {
+        Row({ space: 12 }) {
+          Text($r('app.string.ui_bk_every_night')).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.auto }).selectedColor(AppColors.primary)
+            .enabled(!this.cloud || this.connected || this.auto)
+            .onChange((on: boolean) => {
+              if (this.cloud) Settings.saveCloudBackup(getContext() as common.UIAbilityContext, on);
+              else Settings.saveAutoBackup(getContext() as common.UIAbilityContext, on);
+              this.auto = on;
             })
-        }, (n: number) => String(n))
-      }.width('100%')
-      Text($r('app.string.ui_bk_keep_help')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
-    }
+        }.width('100%')
+        Text(this.cloud ? $r('app.string.ui_bk_cloud_copy') : $r('app.string.ui_bk_local_auto'))
+          .width('100%').fontColor(AppColors.sub).fontSize(12).lineHeight(18)
+        if (this.auto) {
+          BackupAction({ title: $r('app.string.ui_bk_time'), action: this.at, onTap: () => { this.clock(); } })
+        }
+        Divider().color(AppColors.line).strokeWidth(0.5)
+        BackupAction({ title: this.cloud ? $r('app.string.ui_bk_cloud_restore') : $r('app.string.ui_bk_local_restore'),
+          detail: $r('app.string.ui_bk_choose_point'), action: $r('app.string.ui_imp_now'), onTap: this.restore })
+          .enabled(!this.cloud || this.connected)
+      }
+      SectionCard({ title: $r('app.string.ui_bk_keep') }) {
+        if (this.cloud) {
+          Text($r('app.string.ui_bk_history_cloud_help')).fontSize(13).fontColor(AppColors.sub).width('100%')
+        } else {
+          Row({ space: 6 }) {
+            ForEach([3, 7, 30], (n: number) => {
+              Button(UiLanguage.text($r('app.string.ui_bk_keep_n'), [String(n)]))
+                .fontSize(13).fontColor(this.keep === n ? AppColors.onSelected : AppColors.sub)
+                .backgroundColor(this.keep === n ? AppColors.selected : AppColors.cardSoft)
+                .layoutWeight(1).height(36).onClick(() => {
+                  Settings.saveBackupKeep(getContext() as common.UIAbilityContext, n);
+                  this.keep = AppFlags.backupKeep;
+                })
+            }, (n: number) => String(n))
+          }.width('100%')
+        }
+        Text($r('app.string.ui_bk_keep_help')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
+      }
+    }.width('100%')
   }
 }
 
@@ -173,6 +197,8 @@ export struct BackupSchedule {
 export struct BackupCloud {
   @Prop connected: boolean = false;
   @State editing: boolean = false;
+  @State preset: boolean = true;
+  private readonly dav: string = 'https://dav.jianguoyun.com';
   @State url: string = '';
   @State account: string = '';
   @State password: string = '';
@@ -180,13 +206,29 @@ export struct BackupCloud {
   @State saved: boolean = false;
   onSaved: () => void = () => {};
 
+  aboutToAppear(): void {
+    this.preset = !this.connected || Nutstore.base === this.dav;
+  }
+
+  private choosePreset(index: number): void {
+    this.preset = index === 0;
+    this.editing = true;
+    this.hint = '';
+    this.password = '';
+    const cfg = LocalSecrets.load(getContext() as common.UIAbilityContext).nutstore;
+    this.url = this.preset ? this.dav : (cfg.url === this.dav ? '' : cfg.url);
+    this.saved = !!cfg.password && cfg.url === this.url;
+    this.account = this.saved ? cfg.account : '';
+  }
+
   private toggle(): void {
     this.editing = !this.editing;
     this.password = '';
     this.hint = '';
     if (this.editing) {
       const data = LocalSecrets.load(getContext() as common.UIAbilityContext).nutstore;
-      this.url = data.url;
+      this.preset = !data.url || data.url === this.dav;
+      this.url = data.url || this.dav;
       this.account = data.account;
       this.saved = !!data.password;
     }
@@ -212,7 +254,8 @@ export struct BackupCloud {
         old.memoryRoot || '/dav/Resound-Memory/', old.backupRoot || '/dav/Resound-Backup/')) return;
       if (!Nutstore.reload(ctx)) return;
       if (changed) {
-        Settings.saveLastBackupAt(ctx, 0);
+        Settings.saveLastCloudBackupAt(ctx, 0);
+        Settings.saveCloudBackup(ctx, false);
         if ((old.url || old.account) && AppFlags.diaryCloudSync) Settings.saveDiaryCloudSync(ctx, false);
       }
       this.toggle();
@@ -224,16 +267,20 @@ export struct BackupCloud {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_bk_cloud') }) {
-      BackupAction({ title: $r('app.string.ui_bk_webdav'),
+    SectionCard({ title: $r('app.string.ui_bk_cloud_storage') }) {
+      SettingsTabs({ titles: [$r('app.string.ui_bk_nutstore'), $r('app.string.ui_bk_webdav_custom')], selected: this.preset ? 0 : 1,
+        onSelect: (index: number) => this.choosePreset(index) })
+      BackupAction({ title: this.preset ? $r('app.string.ui_bk_nutstore') : $r('app.string.ui_bk_webdav_custom'),
         detail: this.connected ? Nutstore.base : $r('app.string.ui_bk_webdav_none'),
         action: this.editing ? $r('app.string.ui_cancel') : $r('app.string.ui_bk_edit'),
         onTap: () => { this.toggle(); } })
       if (this.editing) {
         Text($r('app.string.ui_bk_webdav_hint')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
-        TextInput({ placeholder: $r('app.string.ui_bk_webdav_url'), text: this.url })
+        if (!this.preset) {
+          TextInput({ placeholder: $r('app.string.ui_bk_webdav_url'), text: this.url })
           .fontColor(AppColors.text).fontSize(14).backgroundColor(AppColors.cardSoft)
-          .onChange((v: string) => { this.url = v; })
+            .onChange((v: string) => { this.url = v; })
+        }
         TextInput({ placeholder: $r('app.string.ui_bk_webdav_acct'), text: this.account })
           .fontColor(AppColors.text).fontSize(14).backgroundColor(AppColors.cardSoft)
           .onChange((v: string) => { this.account = v; })

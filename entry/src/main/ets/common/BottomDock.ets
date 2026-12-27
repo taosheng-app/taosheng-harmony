@@ -82,18 +82,24 @@ export struct BottomDock {
   @Prop active: string = 'today';
   @StorageProp('uiLocale') locale: string = 'zh-Hans';
 
+  @StorageProp('feedbackUnread') feedbackUnread: boolean = false;
+  @Prop narrow: boolean = false;
+
   private paddingX(): number {
-    return this.locale.startsWith('zh-') ? 13 : 7;
+    return this.locale.startsWith('zh-') ? (this.narrow ? 9 : 13) : 7;
   }
 
   @Builder
   dockItem(key: string, label: Resource) {
     Row() {
-      Text(label)
-        .fontSize(15).minFontSize(11).maxFontSize(15)
-        .fontWeight(this.active === key ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor(this.active === key ? AppColors.primary : AppColors.sub)
-        .maxLines(1)
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Text(label).fontSize(16).minFontSize(11).maxFontSize(16).lineHeight(22)
+          .fontWeight(600).fontColor(this.active === key ? AppColors.primary : AppColors.sub)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (key === 'settings' && this.feedbackUnread) {
+          Circle({ width: 7, height: 7 }).fill(AppColors.danger).translate({ x: 6, y: -3 })
+        }
+      }
     }
     .constraintSize({ minWidth: 44 })
     .flexShrink(1)
@@ -118,8 +124,6 @@ export struct BottomDock {
       this.dockItem('settings', $r('app.string.ui_settings'))
     }
     .padding(5)
-    // #225：用户要保留的是原版悬浮胶囊本体；透明的是胶囊后面的整层页面遮罩，
-    // 不是把胶囊自身的半透明材质、细边和阴影也删掉。参数对齐 AppShell.TabBar。
     .backgroundColor(AppColors.dockBg)
     .backdropBlur(22)
     .border({ width: 1, color: AppColors.dockBorder })

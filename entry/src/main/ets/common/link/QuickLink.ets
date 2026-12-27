@@ -1,3 +1,4 @@
+import { ConnectionAction } from './PairedInfo';
 import { AppColors } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { AgentLink } from '../../core/link/AgentLink';
@@ -75,9 +76,7 @@ export struct QuickLink {
     if (this.busy) {
       LoadingProgress().width(26).height(26)
     } else {
-      Toggle({ type: ToggleType.Switch, isOn: !!this.view.opening }).selectedColor(AppColors.primary)
-        .accessibilityText(this.view.opening ? $r('app.string.ui_wx_end_now') : $r('app.string.ui_wx_quick'))
-        .onChange((on: boolean) => { this.toggle(on); })
+      ConnectionAction({ active: !!this.view.opening, action: () => { this.toggle(!this.view.opening); } })
     }
   }
 }

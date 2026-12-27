@@ -22,6 +22,8 @@ interface BackupIndexAt {
   at?: number;
 }
 
+const DEFAULT_BACKUP_TIME: string = '03:10';
+
 /** 跨模块共享的自动开录开关（设置页写入，录音页读取）。 */
 export class AppFlags {
   static playback: string = PLAYBACK_NORMAL;
@@ -30,10 +32,12 @@ export class AppFlags {
   static autoDigest: boolean = false;
   /** 每天到点自动备份一次（默认开，对齐原版「每晚自动备份」）。 */
   static autoBackup: boolean = true;
+  static cloudBackup: boolean = false;
+  static lastCloudBackupAt: number = 0;
   /** 首次安装或用户最近一次启用自动备份，不能把安装前的任务算成错过。 */
   static backupEnabledAt: number = 0;
-  /** 自动备份时间点 HH:mm，默认 23:00。 */
-  static autoBackupAt: string = '23:00';
+  /** 新装与安卓自动备份同一时间，老用户保留原设置。 */
+  static autoBackupAt: string = DEFAULT_BACKUP_TIME;
   /** 上次自动备份成功的时间戳；到点判断「今天还没备过」。 */
   static lastBackupAt: number = 0;
   /** 本地留多少个备份包（滚动天数）：默认 7，原版按保留份数滚动。 */
@@ -184,6 +188,8 @@ const KEY_THREADS: string = 'numThreads';
 const KEY_ARENA_OFF: string = 'arenaOff';
 const KEY_AUTOSTART: string = 'autoStart';
 const KEY_AUTODIGEST: string = 'autoDigest';
+const KEY_CLOUD_BACKUP: string = 'cloudBackupV1';
+const KEY_LAST_CLOUD: string = 'lastCloudBackupAt';
 const KEY_AUTOBACKUP: string = 'autoBackupV2';
 const KEY_BACKUP_ENABLED_AT: string = 'backupEnabledAt';
 const KEY_AUTOBACKUP_AT: string = 'autoBackupAt';
@@ -300,13 +306,26 @@ export class Settings {
       AppFlags.autoStart = p.getSync(KEY_AUTOSTART, true) as boolean;
       AppFlags.autoDigest = p.getSync(KEY_AUTODIGEST, false) as boolean;
       AppFlags.autoBackup = p.getSync(KEY_AUTOBACKUP, true) as boolean;
+      // 旧版只给有过上传记录、且已开启自动备份的用户延续云备份。
+      const legacyCloud = AppFlags.autoBackup && fileIo.accessSync(ctx.filesDir + '/backups/index.jsonl');
+      AppFlags.cloudBackup = p.getSync(KEY_CLOUD_BACKUP, legacyCloud) as boolean;
+      if (!p.hasSync(KEY_CLOUD_BACKUP)) {
+        p.putSync(KEY_CLOUD_BACKUP, AppFlags.cloudBackup);
+        p.flush();
+      }
+      AppFlags.lastCloudBackupAt = p.getSync(KEY_LAST_CLOUD, 0) as number;
       AppFlags.backupEnabledAt = p.getSync(KEY_BACKUP_ENABLED_AT, 0) as number;
       if (!Number.isFinite(AppFlags.backupEnabledAt) || AppFlags.backupEnabledAt <= 0) {
         AppFlags.backupEnabledAt = Date.now();
         p.putSync(KEY_BACKUP_ENABLED_AT, AppFlags.backupEnabledAt);
         p.flush();
       }
-      AppFlags.autoBackupAt = Settings.cleanClock(p.getSync(KEY_AUTOBACKUP_AT, '23:00') as string, '23:00');
+      const initialTime = p.getSync(KEY_ONBOARDED, false) === true || legacyCloud ? '23:00' : DEFAULT_BACKUP_TIME;
+      AppFlags.autoBackupAt = Settings.cleanClock(p.getSync(KEY_AUTOBACKUP_AT, initialTime) as string, initialTime);
+      if (!p.hasSync(KEY_AUTOBACKUP_AT)) {
+        p.putSync(KEY_AUTOBACKUP_AT, AppFlags.autoBackupAt);
+        p.flush();
+      }
       let lb: number = p.getSync(KEY_LASTBACKUP_AT, 0) as number;
       if (Number.isNaN(lb) || lb < 0) {
         lb = 0;
@@ -1095,6 +1114,16 @@ export class Settings {
     log('night_personal_reset', 'ok');
   }
 
+  static saveCloudBackup(ctx: common.Context, on: boolean): void {
+    AppFlags.cloudBackup = on;
+    Settings.put(ctx, KEY_CLOUD_BACKUP, on);
+  }
+
+  static saveLastCloudBackupAt(ctx: common.Context, at: number): void {
+    AppFlags.lastCloudBackupAt = at;
+    Settings.put(ctx, KEY_LAST_CLOUD, at);
+  }
+
   static saveAutoBackup(ctx: common.Context, on: boolean): void {
     if (on && !AppFlags.autoBackup) {
       AppFlags.backupEnabledAt = Date.now();
@@ -1138,7 +1167,7 @@ export class Settings {
   }
 
   static saveAutoBackupAt(ctx: common.Context, at: string): void {
-    const next: string = Settings.cleanClock(at, '23:00');
+    const next: string = Settings.cleanClock(at, AppFlags.autoBackupAt);
     if (next !== AppFlags.autoBackupAt) {
       AppFlags.backupEnabledAt = Date.now();
       Settings.put(ctx, KEY_BACKUP_ENABLED_AT, AppFlags.backupEnabledAt);

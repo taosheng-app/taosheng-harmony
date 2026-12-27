@@ -1,3 +1,7 @@
+import { SettingsTabs } from '../common/SettingsTabs';
+import { SpeechLimit } from '../common/official/ServiceChoices';
+import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
+import { isSettingsPanel, SettingsPanels } from './SettingsPanels';
 /**
  * 设置页：整理规则、录音开关、线程/内存参数，以及本地数据概览。
  * 整理规则保存后立即刷进 Digest.userRules，下一次整理即生效，不用重启。
@@ -17,6 +21,7 @@ import { LocationStore } from '../core/LocationStore';
 import { BackupHistory, BackupEntry } from '../core/BackupHistory';
 import { AsrPolicy } from '../common/AsrPolicy';
 import { ScreenArchive } from '../core/screentime/ScreenArchive';
+import { ClawService } from '../core/claw/ClawService';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
@@ -37,6 +42,7 @@ import { LocalAsr } from '../core/LocalAsr';
 import { Nutstore } from '../core/Nutstore';
 import { MemoryStore } from '../core/MemoryStore';
 import { PushDaily, PushRecord, PushSub, PushTiming } from '../core/PushDaily';
+import { PromptLibrary, templateIntro } from '../features/settings/PromptLibrary';
 import { Prompts } from '../core/Prompts';
 import { MailPush, MailCfg, mailMissing, mailDefaults, mailReady } from '../core/MailPush';
 import { MailResult } from '../core/Smtp';
@@ -383,6 +389,8 @@ export struct SettingsView {
   @State usageDaily30: number[] = [];
   @State asrSummary: string = '';
   @State asrSource: string = AppFlags.asrSource;
+  @State officialPreview: boolean = false;
+  @State speechLimit: number = 0;
   @State asrAdvanced: boolean = false;
   /** #247 转写页 UI 镜像（timer 刷新：运行态只在值变化时才 set，避免无谓重绘）。 */
   @State asrUiTitle: string = '都转完了';
@@ -525,6 +533,8 @@ export struct SettingsView {
   private advLoadSeq: number = 0;
   /** 设置内二级页：home=四组菜单，其余为各分组页（批次A 信息架构对齐 v0.8.12）。 */
   @State @Watch('onPageChanged') page: string = 'home';
+  private panelNav: SettingsNavigation = new SettingsNavigation();
+  private panelParents: string[] = [];
   // #201 设置内搜索关键词；非空时首页分组替换为结果列表（对齐原版 SettingsHome）。
   @State query: string = '';
   // #202 设置体检卡（只读聚合，规则在 core/SettingsHealth.ets）。
@@ -539,6 +549,7 @@ export struct SettingsView {
     if (!this.active) {
       return;
     }
+    this.panelNav.show?.();
     this.refreshOnShow();
   }
 
@@ -549,6 +560,8 @@ export struct SettingsView {
       const requestedPage: string = ShellNav.takeSettingsPage();
       if (requestedPage !== '') {
         this.openRequestedPage(requestedPage);
+      } else {
+        this.panelNav.show?.();
       }
       // #232 性能：先完成切页绘制与约 2 帧的稳定期，再刷新摘要、体检与通知状态，避免点 Dock 后紧跟着一次读盘卡顿。
       setTimeout(() => {
@@ -560,6 +573,7 @@ export struct SettingsView {
         this.enterCaptureUi();
       }
     } else {
+      this.panelNav.hide?.();
       this.stopCaptureTimer();
     }
   }
@@ -574,25 +588,26 @@ export struct SettingsView {
   /** MainShell 把系统返回键转成“二级页回首页”请求。 */
   onSettingsBack(): void {
     if (this.active && this.page !== 'home') {
+      if (this.panelNav.back?.()) return;
+      if (isSettingsPanel(this.page)) {
+        this.popPanel();
+        return;
+      }
       if (this.subBackSkill()) {
         return;
       }
-      this.goHome();
+      this.popPanel();
     }
   }
 
   /** 二级页面的上一级：技能详情/编辑先退到技能列表，再退设置首页。 */
   private subBack(): void {
-    if (this.subBackSkill()) {
-      return;
-    }
-    if (this.page !== 'home') {
-      this.goHome();
-    }
+    this.onSettingsBack();
   }
 
   /** 二级页开关同步到 AppStorage，MainShell.onBackPress 据此先回设置首页。 */
   onPageChanged(): void {
+    this.panelNav.reset();
     ShellNav.setSettingsSub(this.page !== 'home');
     if (this.active && (this.page === 'transcript' || this.page === 'location')) {
       const ctx = getContext() as common.UIAbilityContext;
@@ -814,8 +829,7 @@ export struct SettingsView {
   }
 
   private openDigestPrompt(): void {
-    this.openBasicSkill('digest');
-    this.page = 'skills';
+    this.openSettingsRoute('prompts');
   }
 
   private advDischargeText(): string {
@@ -890,15 +904,15 @@ export struct SettingsView {
 
   private envModelDesc(): string {
     if (this.envModel === ENV_MODEL_READY) {
-      return this.envEnabled ? '已开启' : '模型已下载';
+      return this.envEnabled ? UiLanguage.text($r('app.string.ui_enabled')) : UiLanguage.text($r('app.string.ui_env_model_done'));
     }
     if (this.envModel === ENV_MODEL_DOWNLOADING) {
-      return `正在下载模型 ${Math.round(this.envProgress * 100)}%`;
+      return UiLanguage.text($r('app.string.ui_env_model_loading'), [String(Math.round(this.envProgress * 100))]);
     }
     if (this.envModel === ENV_MODEL_FAILED) {
-      return this.envMsgModel !== '' ? this.envMsgModel : '模型下载失败';
+      return this.envMsgModel !== '' ? this.envMsgModel : UiLanguage.text($r('app.string.ui_env_model_failed'));
     }
-    return this.envEnabled ? '准备下载模型（约 27 MB）' : '打开后下载约 27 MB 的识别模型';
+    return this.envEnabled ? UiLanguage.text($r('app.string.ui_env_model_pre')) : UiLanguage.text($r('app.string.ui_env_model_off'));
   }
 
   private envMediaDesc(): string {
@@ -912,11 +926,9 @@ export struct SettingsView {
   }
 
   private openRequestedPage(target: string): void {
-    if (target === 'backup') {
-      router.pushUrl({ url: 'pages/DataPage' });
-    } else {
-      this.page = target;
-    }
+    this.panelParents = [];
+    this.panelNav.source = '';
+    this.page = target === 'backup' ? 'DataPage' : target;
   }
 
   private refreshOnShow(): void {
@@ -949,6 +961,10 @@ export struct SettingsView {
   }
 
   aboutToAppear(): void {
+    this.panelNav.embedded = true;
+    this.panelNav.close = (): void => this.popPanel();
+    this.panelNav.next = (target: string, source: string = ''): void => this.openSettingsRoute(target, source);
+    this.panelNav.overlay = (active: boolean): void => { AppStorage.setOrCreate('settingsOverlay', active); };
     // 设置页首次创建时 active 的 @Watch 不会触发；首页深链必须在这里先消费，
     // 否则 requestSettingsPage 已切到设置 Tab，但二级页请求会一直留在队列里。
     const initialRequestedPage: string = ShellNav.takeSettingsPage();
@@ -1059,6 +1075,7 @@ export struct SettingsView {
   }
 
   aboutToDisappear(): void {
+    this.panelNav.reset();
     if (this.healthTimer !== -1) {
       clearInterval(this.healthTimer);
       this.healthTimer = -1;
@@ -1119,7 +1136,7 @@ export struct SettingsView {
       transcriptReady: AsrRouter.ready(ctx),
       stalePending: stale,
       modelReady: Digest.providers.length > 0,
-      autoBackup: AppFlags.autoBackup,
+      autoBackup: AppFlags.autoBackup || AppFlags.cloudBackup,
       autoBackupAt: AppFlags.autoBackupAt,
       lastBackupAt: AppFlags.lastBackupAt,
       backupEnabledAt: AppFlags.backupEnabledAt,
@@ -1158,7 +1175,7 @@ export struct SettingsView {
     } else if (issue.fix === 'openTranscript') {
       this.page = 'transcript';
     } else if (issue.fix === 'openBackup') {
-      router.pushUrl({ url: 'pages/DataPage' });
+      this.openSettingsRoute('DataPage');
     } else if (issue.fix === 'openPush') {
       this.psTimingDetail = '';
       this.page = 'push';
@@ -1274,6 +1291,7 @@ export struct SettingsView {
   }
 
   private onWalletChanged(): void {
+    ClawService.current()?.refresh();
     const account = OfficialAccount.get(getContext(this));
     const known = account.accepted && !account.removed && !account.moved && account.wallet.revision >= 0;
     this.officialEmpty = known && account.wallet.remaining <= 0;
@@ -1353,7 +1371,7 @@ export struct SettingsView {
       const d: Date = new Date(latest);
       this.backupLine = UiLanguage.text($r('app.string.ui_bk_recent'), [`${d.getMonth() + 1}/${d.getDate()} ${clock(latest)}`]);
     } else {
-      this.backupLine = AppFlags.autoBackup ? UiLanguage.text($r('app.string.ui_daily_at'), [AppFlags.autoBackupAt])
+      this.backupLine = (AppFlags.autoBackup || AppFlags.cloudBackup) ? UiLanguage.text($r('app.string.ui_daily_at'), [AppFlags.autoBackupAt])
         : UiLanguage.text($r('app.string.ui_bk_never'));
     }
   }
@@ -1434,6 +1452,34 @@ export struct SettingsView {
     }
   }
 
+  private serviceTab(index: number): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    this.officialPreview = index === 0 && this.asrSource !== ASR_OFFICIAL;
+    if (this.officialPreview) return;
+    const source: string = [ASR_OFFICIAL, ASR_LOCAL, ASR_DOUBAO, ASR_CUSTOM][index];
+    if (source && source !== this.asrSource) this.pickAsrSource(ctx, source);
+  }
+
+  private enableOfficialSpeech(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    try {
+      OfficialAccount.get(ctx).choose('asr', true);
+      this.officialPreview = false;
+      this.pickAsrSource(ctx, ASR_OFFICIAL);
+    } catch (_) {
+      this.openSettingsRoute('OfficialPage');
+    }
+  }
+
+  private saveSpeechLimit(value: number): void {
+    try {
+      const account = OfficialAccount.get(getContext(this) as common.UIAbilityContext);
+      account.setAsrCap(value);
+      this.speechLimit = account.asrCap;
+      Runtime.asrHook?.('settings');
+    } catch (_) { this.msg = UiLanguage.text($r('app.string.ui_sm_unavailable')); }
+  }
+
   private pickAsrSource(ctx: common.UIAbilityContext, src: string): void {
     this.asrSource = src;
     this.asrAdvanced = false;
@@ -1455,6 +1501,8 @@ export struct SettingsView {
   private enterTranscriptUi(): void {
     const ctx = getContext() as common.UIAbilityContext;
     this.asrSource = AppFlags.asrSource;
+    this.officialPreview = false;
+    this.speechLimit = OfficialAccount.get(ctx).asrCap;
     this.asrApi = AppFlags.asrApi;
     this.asrUrlMode = AppFlags.asrUrlMode;
     this.asrSpeakerMode = AppFlags.asrSpeakerMode;
@@ -2215,12 +2263,6 @@ export struct SettingsView {
     if (this.basicSkillId === 'review') { return 'review'; }
     if (this.basicSkillId === 'ask') { return 'ask'; }
     return 'digest';
-  }
-
-  private basicPromptTitle(): string {
-    if (this.basicSkillId === 'review') { return '回顾要求（提示词）'; }
-    if (this.basicSkillId === 'ask') { return '问问要求（提示词）'; }
-    return '整理要求（提示词）';
   }
 
   private basicSavePrompt(): void {
@@ -3296,6 +3338,8 @@ export struct SettingsView {
 
   // 返回四组首页。首页 Scroll 常驻（Visibility 切换），滚动位置由框架保留。
   private goHome() {
+    this.panelParents = [];
+    this.panelNav.source = '';
     this.page = 'home';
     this.playHomeEnter();
     // 二级页里可能刚改完模型/转写/备份/推送等，回首页立即重算摘要与体检卡（只读）。
@@ -3332,6 +3376,7 @@ export struct SettingsView {
       case 'env': return $r('app.string.ui_env');
       case 'transcript': return $r('app.string.ui_voice');
       case 'model': return $r('app.string.ui_model');
+      case 'prompts': return $r('app.string.ui_pr_index');
       case 'rules': return $r('app.string.ui_rules');
       case 'skills':
         if (this.skillEditOpen) {
@@ -3358,6 +3403,10 @@ export struct SettingsView {
   /** 搜索结果跳转：内部二级页切 this.page；独立页走 router。 */
   private openSearchEntry(e: SettingsEntry): void {
     if (e.route !== '') {
+      if (e.route.startsWith('pages/') && isSettingsPanel(e.route.substring(6))) {
+        this.openSettingsRoute(e.route.substring(6));
+        return;
+      }
       router.pushUrl({ url: e.route }).catch((err: Error) => {
         this.msg = `打开失败：${err.message}`;
       });
@@ -3461,7 +3510,25 @@ export struct SettingsView {
       .letterSpacing(0.4).width('100%').textAlign(TextAlign.Start).padding({ left: 4, bottom: 7 })
   }
 
-  private openSettingsRoute(page: string): void {
+  private popPanel(): void {
+    const parent = this.panelParents.pop();
+    this.panelNav.source = '';
+    if (parent) { this.page = parent; this.scrollSubTop(); }
+    else this.goHome();
+  }
+
+  private openSettingsRoute(page: string, source: string = ''): void {
+    if (isSettingsPanel(page) || ['prompts', 'rules', 'transcript', 'playback', 'advanced', 'location', 'env', 'push'].includes(page)) {
+      if (page === this.page) return;
+      // 存储与备份可相互跳转，回到已有祖先时一次退回，防止无限叠栈。
+      const index = this.panelParents.indexOf(page);
+      if (index >= 0) this.panelParents = this.panelParents.slice(0, index);
+      else if (this.page !== 'home') this.panelParents.push(this.page);
+      this.panelNav.source = source;
+      this.page = page;
+      this.scrollSubTop();
+      return;
+    }
     router.pushUrl({ url: 'pages/' + page }).catch(() => {
       this.msg = UiLanguage.text($r('app.string.ui_sm_unavailable'));
     });
@@ -3506,24 +3573,11 @@ export struct SettingsView {
     }.width('100%')
   }
 
-  /** 原版 SubPageBar：左「‹ 设置」主题色 + 居中标题，二级页固定顶栏。 */
   @Builder
   subPageBar() {
-    Row() {
-      Text($r('app.string.ui_back_settings')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
-        .padding({ left: 16, right: 8, top: 10, bottom: 10 })
-        .clickEffect(AppMotion.press())
-        .onClick(() => {
-          this.subBack();
-        })
-      Blank()
-      Text(this.pageTitle()).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.text).maxLines(1)
-      Blank()
-      Text($r('app.string.ui_back_settings')).fontSize(16).fontWeight(FontWeight.Medium).opacity(0)
-        .padding({ left: 16, right: 8, top: 10, bottom: 10 })
-    }
-    .width('100%').padding({ top: 2, bottom: 2 })
-    .alignItems(VerticalAlign.Center)
+    SettingsBar({ title: this.pageTitle(), label: this.page === 'prompts' ? $r('app.string.ui_pr_advanced_back') :
+      (this.page === 'rules' || (this.page === 'skills' && !!(this.basicSkillId || this.skillDetailId || this.skillEditOpen))) ?
+        $r('app.string.ui_pr_previous') : $r('app.string.ui_back_settings'), onBack: () => this.subBack() })
   }
 
   @Builder
@@ -3914,7 +3968,7 @@ export struct SettingsView {
         .alignItems(VerticalAlign.Center)
         .padding({ left: 18, right: 18, top: 15, bottom: 15 })
         .onClick(() => {
-          this.page = 'advanced';
+          this.openSettingsRoute('advanced');
         })
       }
       .width('100%')
@@ -3991,7 +4045,7 @@ export struct SettingsView {
       .fontSize(13).fontColor(AppColors.sub).width('100%').lineHeight(19).padding({ left: 4, right: 4 })
 
     SectionCard({ title: '', hint: '' }) {
-      this.envSwitchRow('识别环境声音', this.envModelDesc(), this.envEnabled, 'enabled')
+      this.envSwitchRow(UiLanguage.text($r('app.string.ui_env_model_go')), this.envModelDesc(), this.envEnabled, 'enabled')
       if (this.envEnabled && this.envModel === ENV_MODEL_DOWNLOADING) {
         Stack({ alignContent: Alignment.Start }) {
           Row().width('100%').height(4).borderRadius(2).backgroundColor(AppColors.primarySoft)
@@ -4000,7 +4054,7 @@ export struct SettingsView {
         }.width('100%').margin({ top: 10 })
       }
       if (this.envEnabled && this.envModel === ENV_MODEL_FAILED) {
-        Button('重新下载').height(32).fontSize(12).margin({ top: 10 })
+        Button($r('app.string.ui_env_model_try')).height(32).fontSize(12).margin({ top: 10 })
           .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(16)
           .onClick(() => {
             const ctx = getContext() as common.UIAbilityContext;
@@ -4080,7 +4134,7 @@ export struct SettingsView {
       .alignItems(VerticalAlign.Center)
       .clickEffect(AppMotion.press())
       .onClick(() => {
-        this.page = 'playback';
+        this.openSettingsRoute('playback');
       })
     }.width('100%').backgroundColor(AppColors.card).borderRadius(22).padding({ top: 2, bottom: 2 })
 
@@ -4098,7 +4152,7 @@ export struct SettingsView {
 @Builder
   transcriptPage() {
     // #247 顶部队列状态卡（对齐原版 TranscriptScreen QueueCard：标题/详情/现在转写/重试/忽略/导入/云端用量）
-    SectionCard({ title: '语音转写', hint: '录音转文字；可用随包本地模型，也可用自己的云端服务' }) {
+    SectionCard() {
       Row({ space: 8 }) {
         Text(this.asrUiTitle).fontSize(17).fontWeight(FontWeight.Medium).fontColor(AppColors.text).layoutWeight(1)
         if (this.asrUiRunning) {
@@ -4223,47 +4277,34 @@ export struct SettingsView {
       }
     }
 
-    SectionCard({ title: $r('app.string.ui_oc_service'), hint: $r('app.string.ui_oc_service_hint') }) {
-      Row({ space: 6 }) {
-        Text($r('app.string.ui_bk_local')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(this.asrSource === ASR_LOCAL ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(this.asrSource === ASR_LOCAL ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_LOCAL);
-          })
-        Text($r('app.string.ui_oc_short')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(this.asrSource === ASR_OFFICIAL ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(this.asrSource === ASR_OFFICIAL ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
-        Text($r('app.string.ui_redo_doubao')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(this.asrSource === ASR_DOUBAO ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(this.asrSource === ASR_DOUBAO ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_DOUBAO);
-          })
-        Text($r('app.string.ui_oc_custom')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(this.asrSource === ASR_CUSTOM ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(this.asrSource === ASR_CUSTOM ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_CUSTOM);
-          })
-      }.width('100%')
-      if (this.asrSource === ASR_OFFICIAL) {
+    SectionCard({ title: $r('app.string.ui_oc_service') }) {
+      SettingsTabs({ titles: [$r('app.string.ui_oc_short'), $r('app.string.ui_sm_local'), $r('app.string.ui_redo_doubao'), $r('app.string.ui_store_custom')],
+        selected: this.officialPreview || this.asrSource === ASR_OFFICIAL ? 0 :
+          (this.asrSource === ASR_LOCAL ? 1 : (this.asrSource === ASR_DOUBAO ? 2 : 3)),
+        onSelect: (index: number) => this.serviceTab(index) })
+      if (this.officialPreview || this.asrSource === ASR_OFFICIAL) {
+        Text($r('app.string.ui_of_title')).fontSize(15).fontWeight(500).fontColor(AppColors.text).width('100%')
+        if (this.officialPreview) {
+          Text($r('app.string.ui_oc_asr_ask')).fontSize(13).lineHeight(19).fontColor(AppColors.text).width('100%')
+          Row({ space: 8 }) {
+            Button($r('app.string.ui_cancel')).fontSize(14).layoutWeight(1).fontColor(AppColors.sub)
+              .backgroundColor(AppColors.fill).onClick(() => { this.officialPreview = false; })
+            Button($r('app.string.ui_oc_select')).fontSize(14).layoutWeight(1).fontColor(AppColors.onAccent)
+              .backgroundColor(AppColors.primary).onClick(() => this.enableOfficialSpeech())
+          }.width('100%')
+        }
+        SpeechLimit({ cap: this.speechLimit, onLimit: (value: number) => this.saveSpeechLimit(value) })
         Text($r('app.string.ui_oc_asr_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
         if (OfficialAudio.reason) {
           Text(OfficialAudio.reason).fontSize(12).lineHeight(18).fontColor(AppColors.amber).width('100%')
         }
         Button($r('app.string.ui_oc_manage')).fontSize(13).backgroundColor(AppColors.primarySoft)
-          .fontColor(AppColors.primary).width('100%').onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
+          .fontColor(AppColors.primary).width('100%').onClick(() => { this.openSettingsRoute('OfficialPage'); })
       } else {
         Text($r('app.string.ui_oc_test_hint')).fontSize(10).fontColor(AppColors.faint).width('100%')
       }
 
-      if (this.asrSource === ASR_LOCAL) {
+      if (!this.officialPreview && this.asrSource === ASR_LOCAL) {
         Divider().color(AppColors.line)
         Text(Runtime.tier === TIER_SENSE_VOICE ? $r('app.string.ui_asr_local_title')
           : $r('app.string.ui_asr_light_title'))
@@ -4302,7 +4343,7 @@ export struct SettingsView {
         }
       }
 
-      if (this.asrSource === ASR_DOUBAO) {
+      if (!this.officialPreview && this.asrSource === ASR_DOUBAO) {
         Divider().color(AppColors.line)
         Text('接入方式').fontSize(11).fontColor(AppColors.faint).width('100%')
         Row({ space: 6 }) {
@@ -4373,7 +4414,7 @@ export struct SettingsView {
         }
       }
 
-      if (this.asrSource === ASR_CUSTOM) {
+      if (!this.officialPreview && this.asrSource === ASR_CUSTOM) {
         Divider().color(AppColors.line)
         Text('接口格式').fontSize(11).fontColor(AppColors.faint).width('100%')
         Row({ space: 6 }) {
@@ -4548,8 +4589,8 @@ export struct SettingsView {
     }
 
     // #244 P1 对齐原版 TranscriptScreen「什么时候转」：实时 / 15 / 30 / 自定义 + 只在 WiFi 下转写。
-    SectionCard({ title: '什么时候转', hint: '实时或按间隔成批转写' }) {
-      Text('多久转写一次').fontSize(12).fontColor(AppColors.text).width('100%')
+    SectionCard({ title: $r('app.string.ui_tag_when') }) {
+      Text($r('app.string.ui_tag_timer')).fontSize(15).fontColor(AppColors.text).width('100%')
       Row({ space: 6 }) {
         Text('实时').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor(this.asrRealtime ? AppColors.onAccent : AppColors.sub)
@@ -4888,7 +4929,7 @@ export struct SettingsView {
 
   @Builder
   modelPage() {
-    ProviderCard({ onChanged: (): void => {
+    ProviderCard({ onOfficial: () => this.openSettingsRoute('OfficialPage'), onChanged: (): void => {
       const ctx = getContext(this) as common.UIAbilityContext;
       this.refreshModelUi(ctx);
       this.refreshMenuSummaries(ctx);
@@ -4897,9 +4938,67 @@ export struct SettingsView {
     SectionCard({ title: '什么时候整理', hint: '把转写好的原话整理成一件件事。', stacked: true }) {
       Text('多久转写一次，另外设置 ›').fontSize(11).fontColor(AppColors.primary).width('100%')
         .onClick(() => {
-          this.page = 'transcript';
+          this.openSettingsRoute('transcript');
         })
       Divider().color(AppColors.line)
+      SettingsTabs({ titles: [$r('app.string.ui_tag_intv'), $r('app.string.ui_tag_onclock')], selected: this.digestMode === 'time' ? 1 : 0,
+        onSelect: (i: number) => {
+          this.digestMode = i === 0 ? 'interval' : 'time';
+          Settings.saveAutoDigestMode(getContext(this) as common.UIAbilityContext, this.digestMode);
+        } })
+      if (this.digestMode === 'interval') {
+        Row({ space: 8 }) {
+          Text($r('app.string.ui_tag_spacing')).fontSize(14).fontColor(AppColors.sub).width(104)
+          TextInput({ placeholder: '30', text: `${this.digestInterval}` })
+            .height(36).layoutWeight(1).fontSize(13).type(InputType.Number)
+            .fontColor(AppColors.text).placeholderColor(AppColors.faint)
+            .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
+            .onChange((v: string) => {
+              const n: number = Number.parseInt(v, 10);
+              if (Number.isNaN(n)) {
+                return;
+              }
+              this.digestInterval = Settings.clampInterval(n);
+              const ctx = getContext() as common.UIAbilityContext;
+              Settings.saveAutoDigestInterval(ctx, this.digestInterval);
+            })
+          Text('分钟').fontSize(12).fontColor(AppColors.sub)
+        }.width('100%')
+        Row({ space: 6 }) {
+          ForEach(DIGEST_INTERVAL_PRESETS, (m: number) => {
+            Button(`${m} 分钟`).layoutWeight(1).height(30).fontSize(11)
+              .backgroundColor(this.digestInterval === m ? AppColors.primary : AppColors.cardSoft)
+              .fontColor(this.digestInterval === m ? AppColors.onAccent : AppColors.sub).borderRadius(15)
+              .onClick(() => {
+                this.digestInterval = Settings.clampInterval(m);
+                const ctx = getContext() as common.UIAbilityContext;
+                Settings.saveAutoDigestInterval(ctx, this.digestInterval);
+                this.msg = `整理间隔：每 ${this.digestInterval} 分钟`;
+              })
+          }, (m: number) => `${m}`)
+        }.width('100%')
+        Text(`范围 ${DIGEST_INTERVAL_MIN}～${DIGEST_INTERVAL_MAX} 分钟。`)
+          .fontSize(10).fontColor(AppColors.faint).width('100%')
+        Text('整理要等转写完成；转写间隔比整理长时，以转写为准。')
+          .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
+        Text('按这次开始整理的时间计间隔；网络/超时失败会按 5、10、20 分钟…自动退避重试（最长不超过间隔），密钥或额度问题按设定间隔再试。')
+          .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
+      } else {
+        Row({ space: 8 }) {
+          Text('每天几点').fontSize(12).fontColor(AppColors.sub).width(104)
+          TextInput({ placeholder: '22:30, 08:00', text: this.digestTimes })
+            .height(36).layoutWeight(1).fontSize(13)
+            .fontColor(AppColors.text).placeholderColor(AppColors.faint)
+            .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
+            .onChange((v: string) => {
+              this.digestTimes = v;
+              const ctx = getContext() as common.UIAbilityContext;
+              Settings.saveAutoDigestTimes(ctx, v);
+            })
+        }.width('100%')
+        Text('可填多个时间，用中文或英文逗号分隔；每天到点整理，若当时错过，会在之后补最近一个到期点（不会把更早的漏点逐个补跑）。')
+          .fontSize(10).fontColor(AppColors.faint).width('100%')
+      }
       Row({ space: 10 }) {
         this.settingLabel('停录自动整理', '每次停录后整理当天内容')
         Toggle({ type: ToggleType.Switch, isOn: this.autoDigest })
@@ -4925,81 +5024,6 @@ export struct SettingsView {
             this.msg = on ? '已开启定时整理：按下面设置执行' : '已关闭定时整理';
           })
       }.width('100%')
-      if (this.autoDigestTimer) {
-        Row({ space: 6 }) {
-          Button('按间隔').layoutWeight(1).height(32).fontSize(11)
-            .backgroundColor(this.digestMode === 'interval' ? AppColors.primary : AppColors.cardSoft)
-            .fontColor(this.digestMode === 'interval' ? AppColors.onAccent : AppColors.sub).borderRadius(16)
-            .onClick(() => {
-              this.digestMode = 'interval';
-              const ctx = getContext() as common.UIAbilityContext;
-              Settings.saveAutoDigestMode(ctx, 'interval');
-              this.msg = '整理时机：按间隔';
-            })
-          Button('按时间点').layoutWeight(1).height(32).fontSize(11)
-            .backgroundColor(this.digestMode === 'time' ? AppColors.primary : AppColors.cardSoft)
-            .fontColor(this.digestMode === 'time' ? AppColors.onAccent : AppColors.sub).borderRadius(16)
-            .onClick(() => {
-              this.digestMode = 'time';
-              const ctx = getContext() as common.UIAbilityContext;
-              Settings.saveAutoDigestMode(ctx, 'time');
-              this.msg = '整理时机：按每日时间点';
-            })
-        }.width('100%')
-        if (this.digestMode === 'interval') {
-          Row({ space: 8 }) {
-            Text('多久整理一次').fontSize(12).fontColor(AppColors.sub).width(104)
-            TextInput({ placeholder: '30', text: `${this.digestInterval}` })
-              .height(36).layoutWeight(1).fontSize(13).type(InputType.Number)
-              .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-              .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-              .onChange((v: string) => {
-                const n: number = Number.parseInt(v, 10);
-                if (Number.isNaN(n)) {
-                  return;
-                }
-                this.digestInterval = Settings.clampInterval(n);
-                const ctx = getContext() as common.UIAbilityContext;
-                Settings.saveAutoDigestInterval(ctx, this.digestInterval);
-              })
-            Text('分钟').fontSize(12).fontColor(AppColors.sub)
-          }.width('100%')
-          Row({ space: 6 }) {
-            ForEach(DIGEST_INTERVAL_PRESETS, (m: number) => {
-              Button(`${m} 分钟`).layoutWeight(1).height(30).fontSize(11)
-                .backgroundColor(this.digestInterval === m ? AppColors.primary : AppColors.cardSoft)
-                .fontColor(this.digestInterval === m ? AppColors.onAccent : AppColors.sub).borderRadius(15)
-                .onClick(() => {
-                  this.digestInterval = Settings.clampInterval(m);
-                  const ctx = getContext() as common.UIAbilityContext;
-                  Settings.saveAutoDigestInterval(ctx, this.digestInterval);
-                  this.msg = `整理间隔：每 ${this.digestInterval} 分钟`;
-                })
-            }, (m: number) => `${m}`)
-          }.width('100%')
-          Text(`范围 ${DIGEST_INTERVAL_MIN}～${DIGEST_INTERVAL_MAX} 分钟。`)
-            .fontSize(10).fontColor(AppColors.faint).width('100%')
-          Text('整理要等转写完成；转写间隔比整理长时，以转写为准。')
-            .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
-          Text('按这次开始整理的时间计间隔；网络/超时失败会按 5、10、20 分钟…自动退避重试（最长不超过间隔），密钥或额度问题按设定间隔再试。')
-            .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
-        } else {
-          Row({ space: 8 }) {
-            Text('每天几点').fontSize(12).fontColor(AppColors.sub).width(104)
-            TextInput({ placeholder: '22:30, 08:00', text: this.digestTimes })
-              .height(36).layoutWeight(1).fontSize(13)
-              .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-              .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-              .onChange((v: string) => {
-                this.digestTimes = v;
-                const ctx = getContext() as common.UIAbilityContext;
-                Settings.saveAutoDigestTimes(ctx, v);
-              })
-          }.width('100%')
-          Text('可填多个时间，用中文或英文逗号分隔；每天到点整理，若当时错过，会在之后补最近一个到期点（不会把更早的漏点逐个补跑）。')
-            .fontSize(10).fontColor(AppColors.faint).width('100%')
-        }
-      }
       Divider().color(AppColors.line)
       Column({ space: 8 }) {
         Text('停多久算说完了').fontSize(13).fontColor(AppColors.text).width('100%')
@@ -5073,10 +5097,10 @@ export struct SettingsView {
       }.width('100%')
       Row({ space: 16 }) {
         Text('地点足迹 ›').fontSize(11).fontColor(AppColors.primary).onClick(() => {
-          this.page = 'location';
+          this.openSettingsRoute('location');
         })
         Text('环境声音 ›').fontSize(11).fontColor(AppColors.primary).onClick(() => {
-          this.page = 'env';
+          this.openSettingsRoute('env');
         })
       }.width('100%')
     }
@@ -5104,25 +5128,23 @@ export struct SettingsView {
 
   @Builder
   skillsListPage() {
-    SectionCard({ title: '整理技能', hint: '开哪些由你决定' }) {
+    SectionCard() {
       Column({ space: 10 }) {
-        Text('涛声会做的这些事，由你决定开哪些。每张卡都会放进“记忆”的当天里。')
-          .fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(16)
-        Text('基础').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
+        Text($r('app.string.ui_pr_basic')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
         Column({ space: 8 }) {
           this.skillBasicRow('时间线整理', '把说过的话整理成一件件事，并提取待办、灵感等', '一直开着', 'timeline')
           this.skillBasicRow('每日回顾', '每晚把一天整理成一页回顾', '一直开着', 'review')
-          this.skillBasicRow('问问', '打字问你的记忆，回答附原话出处', '在“问问”页', 'ask')
+          this.skillBasicRow('问问', '打字问你的记忆，回答附原话出处', '一直开着', 'ask')
           Row({ space: 8 }) {
             Column({ space: 2 }) {
-              Text('我的整理规则').fontSize(13).fontColor(AppColors.text)
-              Text('补充你自己的提取口径，比如哪些算待办、哪些不用记').fontSize(10).fontColor(AppColors.faint)
+              Text($r('app.string.ui_rules')).fontSize(16).fontColor(AppColors.text)
+              Text('补充你自己的提取口径，比如哪些算待办、哪些不用记').fontSize(13).lineHeight(19).fontColor(AppColors.faint)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             Text(this.rulesSummary()).fontSize(11).fontColor(AppColors.sub)
             Text('›').fontSize(15).fontColor(AppColors.faint)
           }.width('100%')
             .onClick(() => {
-              this.page = 'rules';
+              this.openSettingsRoute('rules');
             })
         }.width('100%').padding(12).backgroundColor(AppColors.cardSoft).borderRadius(14)
 
@@ -5186,21 +5208,13 @@ export struct SettingsView {
     if (this.basicSkillId === 'review') {
       this.reviewPage()
     }
-    SectionCard({ title: '说明', hint: this.basicSkillId === 'ask' ? '在「问问」页使用' : '常用基础技能' }) {
-      Text(this.basicSkillId === 'review'
-        ? '每晚把一天整理成一页回顾：当天没整理过会先整理，再生成回顾文档并随推送带走。'
-        : (this.basicSkillId === 'ask'
-          ? '打字问你的记忆，回答附原话出处；涉及用户经历必须查证，查不到会直接说没找到。'
-          : '把说过的话整理成一件件事（时间线、待办、灵感、决定等），并提取待办项；一直开着。'))
-        .fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(19)
-      if (this.basicSkillId === 'ask') {
-        Text('想直接提问，回首页底部点「问问」。')
-          .fontSize(11).fontColor(AppColors.faint).width('100%').lineHeight(16)
-      }
+    if (this.basicSkillId !== 'review') {
+      Text(this.basicSkillId === 'ask' ? $r('app.string.ui_pr_ask_help') : $r('app.string.ui_pr_line_help'))
+        .fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(21)
     }
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text(this.basicPromptTitle()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
+        Text($r('app.string.ui_pr_edit')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
         Blank()
         Text(this.basicPromptOpen ? '收起' : '改 ›').fontSize(12).fontColor(AppColors.primary)
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
@@ -5212,7 +5226,7 @@ export struct SettingsView {
           })
       }.width('100%').alignItems(VerticalAlign.Center)
       if (!this.basicPromptOpen) {
-        Text(this.basicPromptView).fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(19).maxLines(5)
+        Text(templateIntro(this.basicPromptId())).fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(20).maxLines(3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       } else {
         TextArea({ text: $$this.basicPromptText, placeholder: '写清楚要做什么、怎么整理、哪些不做' })
@@ -5823,12 +5837,12 @@ export struct SettingsView {
   skillBasicRow(title: string, sub: string, state: string, key: string) {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text(title).fontSize(13).fontColor(AppColors.text)
-        Text(sub).fontSize(10).fontColor(AppColors.faint)
+        Text(title).fontSize(16).lineHeight(22).fontWeight(500).fontColor(AppColors.text)
+        Text(sub).fontSize(13).lineHeight(19).fontColor(AppColors.sub)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Text(state).fontSize(11).fontColor(AppColors.sub)
+      Text(state).fontSize(12).fontColor(AppColors.sub)
       Text('›').fontSize(15).fontColor(AppColors.faint)
-    }.width('100%').padding({ top: 4, bottom: 4 })
+    }.width('100%').padding({ top: 9, bottom: 9 })
       .clickEffect(AppMotion.press())
       .onClick(() => {
         this.openBasicSkill(key);
@@ -5839,8 +5853,8 @@ export struct SettingsView {
   rulesPage() {
     Text('官方的提取规则照常生效，这里写你自己的补充，一行一条。和官方规则冲突时，以你写的为准；只影响以后的整理，已整理的内容不变。')
       .fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(18).padding({ left: 4, right: 4 })
-    SectionCard({ title: '我的整理规则', hint: '最多 500 字，下一轮整理开始生效' }) {
-      TextArea({ text: $$this.rules, placeholder: '例如：别人说的关键信息不用记' })
+    SectionCard() {
+      TextArea({ text: $$this.rules, placeholder: '例如：别人说的关键信息不用记' }).maxLength(500)
         .height(140).width('100%').fontSize(14)
         .fontColor(AppColors.text).placeholderColor(AppColors.faint)
         .backgroundColor(AppColors.cardSoft).borderRadius(12)
@@ -5965,7 +5979,7 @@ export struct SettingsView {
         Text($r('app.string.ui_ch_legacy_on')).fontColor(AppColors.amber).fontSize(13).width('100%')
       }
       Row({ space: 8 }) {
-        Text($r('app.string.ui_ch_legacy')).fontSize(14).fontColor(AppColors.sub).layoutWeight(1)
+        Text($r('app.string.ui_ps_old')).fontSize(14).fontColor(AppColors.sub).layoutWeight(1)
         Text(this.legacyPush ? '⌃' : '›').fontSize(18).fontColor(AppColors.faint)
       }.width('100%').padding(12).onClick(() => { this.legacyPush = !this.legacyPush; })
       if (this.legacyPush) {
@@ -6505,20 +6519,8 @@ export struct SettingsView {
 
   @Builder
   nightPage() {
-    SectionCard({ title: '夜间睡眠', hint: '鼾声、睡眠监测与夜间采集策略' }) {
+    SectionCard() {
       Column({ space: 10 }) {
-        Row({ space: 8 }) {
-          this.settingLabel('睡眠监测', `当前 ${this.sleepingNow ? '监测中' : (this.autoSleepOn ? '自动待命' : '手动')}`)
-          Blank()
-          Button(this.sleepingNow ? '停止睡眠监测' : '开始睡眠监测')
-            .height(32).fontSize(12).padding({ left: 12, right: 12 })
-            .backgroundColor(this.sleepingNow ? AppColors.danger : AppColors.primary)
-            .fontColor('#FFFFFF').borderRadius(16)
-            .onClick(() => {
-              this.sendSleepCmd(this.sleepingNow ? 'stop' : 'start');
-              this.msg = this.sleepingNow ? '已发送：停止睡眠监测' : '已发送：开始睡眠监测';
-            })
-        }.width('100%')
         Row({ space: 8 }) {
           this.settingLabel('夜里记录', `手机放床头，睡着后自动开始：记下几点睡、几点起，有没有打鼾、咳嗽、说梦话${this.autoSleepOn ? '' : '（已关闭）'}`)
           Toggle({ type: ToggleType.Switch, isOn: this.autoSleepOn })
@@ -6533,25 +6535,37 @@ export struct SettingsView {
               this.msg = on ? `已开启自动睡眠：${this.nightWindowHint} 熄屏静置后自动开始` : '已关闭自动睡眠（仍可手动开始）';
             })
         }.width('100%')
+        Row({ space: 8 }) {
+          this.settingLabel('睡眠监测', `当前 ${this.sleepingNow ? '监测中' : (this.autoSleepOn ? '自动待命' : '手动')}`)
+          Blank()
+          Button(this.sleepingNow ? '停止睡眠监测' : '开始睡眠监测')
+            .height(32).fontSize(12).padding({ left: 12, right: 12 })
+            .backgroundColor(this.sleepingNow ? AppColors.danger : AppColors.primary)
+            .fontColor('#FFFFFF').borderRadius(16)
+            .onClick(() => {
+              this.sendSleepCmd(this.sleepingNow ? 'stop' : 'start');
+              this.msg = this.sleepingNow ? '已发送：停止睡眠监测' : '已发送：开始睡眠监测';
+            })
+        }.width('100%')
       }.width('100%').alignItems(HorizontalAlign.Start)
       Divider().color(AppColors.line)
       Text('怎么记').fontSize(11).fontColor(AppColors.faint).width('100%')
       Column({ space: 8 }) {
         // 动态状态文案直接挂在 Text 上，避免 @Builder 按值传参切档后不刷新（真机验收发现）。
         Column({ space: 2 }) {
-          Text('允许自动入睡时段').fontSize(13).fontColor(AppColors.text)
+          Text($r('app.string.ui_sl_period')).fontSize(13).fontColor(AppColors.text)
           Text(`当前 ${this.nightWindowHint}；按最近两周作息学习或自己设`)
             .fontSize(10).fontColor(AppColors.faint).maxLines(3)
         }.alignItems(HorizontalAlign.Start).width('100%')
         Row({ space: 6 }) {
-          Button('自动（按作息）').layoutWeight(1).height(32).fontSize(11)
+          Button($r('app.string.ui_sl_auto')).layoutWeight(1).height(32).fontSize(11)
             .backgroundColor(this.nightAuto ? AppColors.primary : AppColors.cardSoft)
             .fontColor(this.nightAuto ? AppColors.onAccent : AppColors.sub).borderRadius(16)
             .onClick(() => {
               const ctx = getContext() as common.UIAbilityContext;
               this.pickNightMode(ctx, true);
             })
-          Button('自己设').layoutWeight(1).height(32).fontSize(11)
+          Button($r('app.string.ui_sl_custom')).layoutWeight(1).height(32).fontSize(11)
             .backgroundColor(!this.nightAuto ? AppColors.primary : AppColors.cardSoft)
             .fontColor(!this.nightAuto ? AppColors.onAccent : AppColors.sub).borderRadius(16)
             .onClick(() => {
@@ -6842,7 +6856,7 @@ export struct SettingsView {
       }.width('100%')
       Divider().color(AppColors.line)
       Row({ space: 10 }) {
-        this.settingLabel('周报', '每周一早上汇总上周作息、一个发现、一个可以试试的办法')
+        this.settingLabel(UiLanguage.text($r('app.string.ui_nw_weekly')), UiLanguage.text($r('app.string.ui_nw_auto')))
         Toggle({ type: ToggleType.Switch, isOn: this.nightWeeklyReport })
           .selectedColor(AppColors.primary)
           .width(50).height(30)
@@ -6887,7 +6901,7 @@ export struct SettingsView {
 @Builder
   advPromptLink() {
     Row({ space: 8 }) {
-      Text('整理要求').fontSize(15).fontColor(AppColors.text).maxLines(1).flexShrink(0)
+      Text($r('app.string.ui_pr_index')).fontSize(15).fontColor(AppColors.text).maxLines(1).flexShrink(0)
       Text('整理时给模型的指令').fontSize(13).fontColor(AppColors.faint).maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.End)
         .layoutWeight(1).padding({ left: 12 })
@@ -7258,7 +7272,7 @@ export struct SettingsView {
   build() {
     Column() {
       // 原版 SubPageBar：二级页固定顶栏「‹ 设置」+ 居中页名；首页大标题放在滚动内容里随列表滚动。
-      if (this.page !== 'home') {
+      if (this.page !== 'home' && !isSettingsPanel(this.page)) {
         this.subPageBar()
       }
       Stack({ alignContent: Alignment.TopStart }) {
@@ -7299,7 +7313,9 @@ export struct SettingsView {
         .visibility(this.page === 'home' ? Visibility.Visible : Visibility.Hidden)
 
         // 二级页按需创建，返回即销毁；其表单值都在页面级 @State，重建不丢。
-        if (this.page !== 'home') {
+        if (isSettingsPanel(this.page)) {
+          SettingsPanels({ page: this.page, navigation: this.panelNav, bottomPad: this.bottomPad })
+        } else if (this.page !== 'home') {
           Scroll(this.subScroller) {
             Column({ space: 12 }) {
               if (this.page === 'capture') {
@@ -7316,6 +7332,8 @@ export struct SettingsView {
                 this.modelPage()
               } else if (this.page === 'rules') {
                 this.rulesPage()
+              } else if (this.page === 'prompts') {
+                PromptLibrary()
               } else if (this.page === 'skills') {
                 this.skillsPage()
               } else if (this.page === 'todo') {

@@ -1558,6 +1558,19 @@ export class Voiceprint {
   }
 
   /** 人物展示行：给声纹页列表 / 详情用，不暴露向量。 */
+  /** 回放缓存只与同一身份、同一次本人手动录入匹配，避免历史恢复或 id 复用串音。 */
+  static latestEnrollment(id: number): number {
+    const person = Voiceprint.people.find((p: PersonMeta) => p.id === id);
+    const i = Voiceprint.names.indexOf(person ? person.name : (id === Voiceprint.ME_ID ? '我' : ''));
+    if (i < 0 || !Voiceprint.sources[i] || !Voiceprint.createdAt[i]) return 0;
+    let stamp = 0;
+    for (let j = 0; j < Voiceprint.sources[i].length; j++) {
+      const at = Voiceprint.createdAt[i][j];
+      if (Voiceprint.sources[i][j] === 'enroll' && Number.isSafeInteger(at) && at > stamp) stamp = at;
+    }
+    return stamp;
+  }
+
   static listPeople(): PersonView[] {
     const out: PersonView[] = [];
     for (let i = 0; i < Voiceprint.names.length; i++) {

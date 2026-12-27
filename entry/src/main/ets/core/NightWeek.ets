@@ -13,6 +13,9 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { NightPoint } from './NightTrend';
 import { Nutstore, PutResult } from './Nutstore';
 import { SleepSession, SleepStore } from './SleepStore';
+import { AtomicFile } from './AtomicFile';
+import { nightSummary, NightTotals } from './NightSummary';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { AppFlags } from './Settings';
 
 const DOMAIN: number = 0x0001;
@@ -48,23 +51,18 @@ function dur(ms: number): string {
   return m >= 60 ? `${Math.floor(m / 60)}小时${m % 60}分` : `${m}分`;
 }
 
-export interface NightWeekReport {
+export interface NightWeekReport extends NightTotals {
   /** 2026-W50 */
   label: string;
   /** 周一 0 点毫秒。 */
   startMs: number;
   endMs: number;
-  nights: number;
-  avgSleepMs: number;
-  snoreMs: number;
-  cough: number;
-  talk: number;
-  awake: number;
   /** 与失眠无关的一条“发现”，没有就空。 */
   finding: string;
   suggestion: string;
   /** Markdown 全文。 */
   md: string;
+  summary?: string;
   at: number;
 }
 
@@ -233,20 +231,14 @@ export class NightWeek {
     return `${NightWeek.dir(ctx)}/${label}.json`;
   }
 
-  static save(ctx: common.Context, r: NightWeekReport): void {
+  static save(ctx: common.Context, r: NightWeekReport): boolean {
     try {
-      const f: fileIo.File = fileIo.openSync(NightWeek.path(ctx, r.label),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, JSON.stringify(r));
-      fileIo.closeSync(f);
-      // 同时留一份纯 Markdown，方便直接拷出去
-      const mf: fileIo.File = fileIo.openSync(`${NightWeek.dir(ctx)}/${r.label}.md`,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(mf.fd, r.md);
-      fileIo.closeSync(mf);
-      log('night_week_save', `${r.label}:${r.nights}n`);
-    } catch (e) {
-      log('night_week_save_error', `${e}`);
+      AtomicFile.writeText(NightWeek.path(ctx, r.label), JSON.stringify(r));
+      AtomicFile.writeText(`${NightWeek.dir(ctx)}/${r.label}.md`, r.md);
+      return true;
+    } catch (_) {
+      log('night_week_save_error', r.label);
+      return false;
     }
   }
 
@@ -326,7 +318,19 @@ export class NightWeek {
         log('night_week_skip', `${label}:${NightWeek.nightsIn(points, monday)}`);
         continue;
       }
-      NightWeek.save(ctx, r);
+      // 先存本机稿。只处理刚结束的一周，重启或补历史周均不重复发出请求。
+      if (fileIo.accessSync(NightWeek.path(ctx, label)) || !NightWeek.save(ctx, r)) continue;
+      if (AppFlags.nightWeeklyReport && monday === lastEligible && k === 1) {
+        const summary = await nightSummary(ctx, r);
+        if (!AppFlags.nightWeeklyReport || !fileIo.accessSync(NightWeek.path(ctx, label))) continue;
+        const current = NightWeek.list(ctx).find((week: NightWeekReport): boolean => week.label === label);
+        if (!current || current.at !== r.at || current.md !== r.md) continue;
+        if (summary) {
+          r.summary = summary;
+          r.md += '\n\n## ' + UiLanguage.text($r('app.string.ui_nw_summary')) + '\n' + summary;
+          NightWeek.save(ctx, r);
+        }
+      }
       made.push(r);
       if (shouldPush) {
         await NightWeek.push(ctx, r);

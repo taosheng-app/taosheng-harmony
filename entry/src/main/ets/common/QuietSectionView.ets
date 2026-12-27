@@ -4,6 +4,10 @@
  * 每条一行（名字 / 时间 / 重复 / 开关），点行弹面板编辑，底部「添加时段」；
  * 新增给 4 个常用模板；删除二次确认。逻辑复用鸿蒙 Quiet / QuietResume 内核。
  */
+import { promptAction } from '@kit.ArkUI';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { AppFlags } from '../core/Settings';
+import { NightAuto } from '../core/NightAuto';
 import { common } from '@kit.AbilityKit';
 import { AppColors, AppMetrics } from './AppUi';
 import { Quiet, QuietRule, QuietWindow, ALL_DAYS, WORKDAYS, WEEKEND } from '../core/Quiet';
@@ -17,7 +21,7 @@ interface QuietTemplate {
 }
 
 const TEMPLATES: QuietTemplate[] = [
-  { name: '睡眠', startMinute: 23 * 60, endMinute: 7 * 60, days: ALL_DAYS },
+  { name: '夜间停录', startMinute: 23 * 60, endMinute: 7 * 60, days: ALL_DAYS },
   { name: '午休', startMinute: 12 * 60 + 30, endMinute: 14 * 60, days: WORKDAYS },
   { name: '下班后', startMinute: 18 * 60, endMinute: 9 * 60, days: WORKDAYS },
   { name: '周末', startMinute: 0, endMinute: 0, days: WEEKEND },
@@ -38,12 +42,15 @@ export struct QuietSectionView {
   @State sheetOpen: boolean = false;
   /** ''=未打开；'new'=新增；否则为规则 id。 */
   @State editingId: string = '';
+  @State hoursOnly: boolean = false;
+  @State checking: boolean = false;
   @State fName: string = '';
   @State fStartH: number = 23;
   @State fStartM: number = 0;
   @State fEndH: number = 7;
   @State fEndM: number = 0;
   @State fDays: number = ALL_DAYS;
+  @State customDays: boolean = false;
   @State fEnabled: boolean = true;
   @State delConfirm: boolean = false;
   @State editorMsg: string = '';
@@ -121,14 +128,16 @@ export struct QuietSectionView {
     QuietResume.sync(ctx, Quiet.active(Date.now()), Date.now());
   }
 
-  private startAdd(): void {
+  private startAdd(hours: boolean = false): void {
+    this.hoursOnly = hours;
     this.editingId = 'new';
     this.fName = '';
-    this.fStartH = 23;
+    this.fStartH = hours ? 9 : 23;
     this.fStartM = 0;
-    this.fEndH = 7;
+    this.fEndH = hours ? 20 : 7;
     this.fEndM = 0;
     this.fDays = ALL_DAYS;
+    this.customDays = false;
     this.fEnabled = true;
     this.delConfirm = false;
     this.editorMsg = '';
@@ -136,6 +145,7 @@ export struct QuietSectionView {
   }
 
   private startEdit(r: QuietRule): void {
+    this.hoursOnly = false;
     this.editingId = r.id;
     this.fName = r.name;
     this.fStartH = Math.floor(r.startMinute / 60);
@@ -143,6 +153,7 @@ export struct QuietSectionView {
     this.fEndH = Math.floor(r.endMinute / 60);
     this.fEndM = r.endMinute % 60;
     this.fDays = r.days;
+    this.customDays = !this.presetDays(r.days);
     this.fEnabled = r.enabled;
     this.delConfirm = false;
     this.editorMsg = '';
@@ -162,10 +173,16 @@ export struct QuietSectionView {
     this.fEndH = Math.floor(t.endMinute / 60);
     this.fEndM = t.endMinute % 60;
     this.fDays = t.days;
+    this.customDays = !this.presetDays(t.days);
     this.delConfirm = false;
   }
 
+  private presetDays(days: number): boolean {
+    return days === ALL_DAYS || days === WORKDAYS || days === WEEKEND;
+  }
+
   private toggleDay(i: number): void {
+    this.customDays = true;
     const bit: number = 1 << i;
     this.fDays = (this.fDays & bit) !== 0 ? (this.fDays & ~bit) : (this.fDays | bit);
   }
@@ -178,31 +195,35 @@ export struct QuietSectionView {
     return this.fEndH * 60 + this.fEndM;
   }
 
-  private startLabel(): string {
-    return `${pad2(this.fStartH)}:${pad2(this.fStartM)}`;
-  }
-
-  private endLabel(): string {
-    return `${pad2(this.fEndH)}:${pad2(this.fEndM)}`;
-  }
-
-  private step(code: number): void {
-    // 与 QuietPage 相同：一律换算成一天里的分钟数再加减，跨小时进位/借位由这里兜住。
-    const isStart: boolean = code <= 3;
-    const delta: number = (code % 2 === 0) ? -1 : 1;
-    const unit: number = (code <= 1 || (code >= 4 && code <= 5)) ? 60 : 5;
-    const cur: number = isStart ? (this.fStartH * 60 + this.fStartM) : (this.fEndH * 60 + this.fEndM);
-    const next: number = (((cur + delta * unit) % 1440) + 1440) % 1440;
-    if (isStart) {
-      this.fStartH = Math.floor(next / 60);
-      this.fStartM = next % 60;
-    } else {
-      this.fEndH = Math.floor(next / 60);
-      this.fEndM = next % 60;
+  private async acceptOverlap(rules: QuietRule[]): Promise<boolean> {
+    if (!AppFlags.autoSleep || !rules.length) return true;
+    const night = NightAuto.currentWindow();
+    let conflict: boolean = false;
+    for (const r of rules) {
+      if (!r.enabled) continue;
+      if (Quiet.overlap(r.startMinute, r.endMinute, night.startMinute, night.endMinute) ||
+        (AppFlags.nightNap && Quiet.overlap(r.startMinute, r.endMinute, AppFlags.nightNapStartMin, AppFlags.nightNapEndMin))) {
+        conflict = true;
+      }
+      for (const other of AppFlags.nightCustomWindows) {
+        if (other.enabled && Quiet.overlap(r.startMinute, r.endMinute, other.startMinute, other.endMinute)) conflict = true;
+      }
     }
+    if (!conflict) return true;
+    this.checking = true;
+    try {
+      const result = await promptAction.showDialog({
+        title: UiLanguage.text($r('app.string.ui_quiet_night')), message: UiLanguage.text($r('app.string.ui_quiet_night_detail')),
+        buttons: [{ text: UiLanguage.text($r('app.string.ui_quiet_edit')), color: AppColors.primary },
+          { text: UiLanguage.text($r('app.string.ui_quiet_save')), color: AppColors.danger }]
+      });
+      return result.index === 1;
+    } catch (_) { return false; }
+    finally { this.checking = false; }
   }
 
-  private saveRule(): void {
+  private async saveRule(): Promise<void> {
+    if (this.checking) return;
     if (this.fDays === 0) {
       this.editorMsg = '至少要选一天';
       return;
@@ -217,7 +238,24 @@ export struct QuietSectionView {
       days: this.fDays,
       enabled: this.fEnabled
     };
-    Quiet.save(ctx, rule);
+    if (this.hoursOnly) {
+      const fresh = Quiet.recordingHours(rule.startMinute, rule.endMinute, rule.days, id, UiLanguage.text($r('app.string.ui_quiet_outside')));
+      if (!fresh.length) {
+        this.editorMsg = UiLanguage.text($r('app.string.ui_quiet_all'));
+        return;
+      }
+      if (!await this.acceptOverlap(fresh) || !this.sheetOpen) return;
+      if (!Quiet.applyHours(ctx, fresh)) {
+        this.editorMsg = UiLanguage.text($r('app.string.ui_quiet_save_error'));
+        return;
+      }
+    } else {
+      const prior = Quiet.byId(id);
+      const changed = !prior || !prior.enabled || prior.startMinute !== rule.startMinute ||
+        prior.endMinute !== rule.endMinute || prior.days !== rule.days;
+      if (changed && (!await this.acceptOverlap([rule]) || !this.sheetOpen)) return;
+      Quiet.save(ctx, rule);
+    }
     this.resyncReminder();
     this.editingId = '';
     this.delConfirm = false;
@@ -239,12 +277,17 @@ export struct QuietSectionView {
     this.msg = '已删除该时段';
   }
 
-  private toggleRule(r: QuietRule, on: boolean): void {
+  private async toggleRule(r: QuietRule, on: boolean): Promise<void> {
+    if (this.checking || on === r.enabled) return;
     const ctx = getContext() as common.UIAbilityContext;
     const next: QuietRule = {
       id: r.id, name: r.name, startMinute: r.startMinute, endMinute: r.endMinute,
       days: r.days, enabled: on
     };
+    if (on && !await this.acceptOverlap([next])) {
+      this.refresh();
+      return;
+    }
     Quiet.save(ctx, next);
     this.resyncReminder();
     this.nowTick = Date.now();
@@ -287,54 +330,41 @@ export struct QuietSectionView {
   }
 
   @Builder
-  timeCard(label: string, isEnd: boolean) {
-    Column({ space: 2 }) {
-      Row({ space: 4 }) {
-        Text(label).fontSize(12).fontColor(AppColors.faint)
-        if (isEnd && this.fEndTotal() <= this.fStartTotal() && this.fStartTotal() !== this.fEndTotal()) {
-          Text('次日').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
-            .backgroundColor(AppColors.card).borderRadius(8)
-            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-        } else if (isEnd && this.fStartTotal() === this.fEndTotal()) {
-          Text('全天').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
-            .backgroundColor(AppColors.card).borderRadius(8)
-            .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+  clockPicker(end: boolean) {
+    Column({ space: 6 }) {
+      Row({ space: 5 }) {
+        Text(end ? $r('app.string.ui_wx_end_now') : $r('app.string.ui_action_start')).fontSize(14).fontWeight(500).fontColor(AppColors.text)
+        if (end && this.fEndTotal() <= this.fStartTotal()) {
+          Text(this.fEndTotal() === this.fStartTotal() ? $r('app.string.ui_rh_all') : $r('app.string.ui_rh_tomorrow'))
+            .fontSize(11).fontColor(AppColors.primary)
         }
-      }.alignItems(VerticalAlign.Center)
-      Text(isEnd ? this.endLabel() : this.startLabel())
-        .fontSize(20).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-    }
-    .layoutWeight(1)
-    .padding({ top: 10, bottom: 10 })
-    .backgroundColor(AppColors.primarySoft)
-    .borderRadius(14)
+      }.width('100%').justifyContent(FlexAlign.Center)
+      TimePicker({ selected: new Date(2000, 0, 1, end ? this.fEndH : this.fStartH, end ? this.fEndM : this.fStartM) })
+        .useMilitaryTime(true).height(132).width('100%')
+        .onChange((v: TimePickerResult) => {
+          if (end) {
+            this.fEndH = v.hour;
+            this.fEndM = v.minute;
+          } else {
+            this.fStartH = v.hour;
+            this.fStartM = v.minute;
+          }
+        })
+    }.layoutWeight(1).padding({ top: 10, bottom: 4 }).borderRadius(16).backgroundColor(AppColors.cardSoft)
   }
 
   @Builder
-  stepBtn(text: string, code: number) {
-    Button(text).height(32).width(32).fontSize(16).padding(0)
-      .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(16)
+  dayMode(label: Resource, days: number) {
+    Text(label).fontSize(14).minFontSize(11).maxFontSize(14).fontWeight(500).height(36)
+      .textAlign(TextAlign.Center).layoutWeight(1).borderRadius(18)
+      .backgroundColor((days === 0 ? this.customDays : !this.customDays && this.fDays === days) ?
+        AppColors.primarySoft : AppColors.cardSoft)
+      .fontColor((days === 0 ? this.customDays : !this.customDays && this.fDays === days) ?
+        AppColors.primary : AppColors.text)
       .onClick(() => {
-        this.step(code);
+        this.customDays = days === 0;
+        if (days) this.fDays = days;
       })
-  }
-
-  @Builder
-  timeRow(label: string, isStart: boolean) {
-    Row({ space: 4 }) {
-      Text(label).fontSize(12).fontColor(AppColors.sub).width(30)
-      this.stepBtn('−', isStart ? 0 : 4)
-      Text(`${isStart ? this.fStartH : this.fEndH}`)
-        .fontSize(16).fontColor(AppColors.text).width(28).textAlign(TextAlign.Center)
-      this.stepBtn('+', isStart ? 1 : 5)
-      Text('时').fontSize(12).fontColor(AppColors.faint).margin({ right: 4 })
-      this.stepBtn('−', isStart ? 2 : 6)
-      Text(`${pad2(isStart ? this.fStartM : this.fEndM)}`)
-        .fontSize(16).fontColor(AppColors.text).width(28).textAlign(TextAlign.Center)
-      this.stepBtn('+', isStart ? 3 : 7)
-      Text('分').fontSize(12).fontColor(AppColors.faint)
-      Blank()
-    }.width('100%').alignItems(VerticalAlign.Center)
   }
 
   @Builder
@@ -344,20 +374,20 @@ export struct QuietSectionView {
         Column({ space: 12 }) {
           Row({ space: 8 }) {
             Column({ space: 2 }) {
-              Text(this.editingId === 'new' ? '添加停录时段' : '编辑停录时段')
+              Text(this.hoursOnly ? $r('app.string.ui_quiet_only') : (this.editingId === 'new' ? $r('app.string.ui_quiet_add') : $r('app.string.ui_rh_more')))
                 .fontSize(20).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
               Text(Quiet.spanText(this.fStartTotal(), this.fEndTotal()))
                 .fontSize(12).fontColor(AppColors.sub)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Text('关闭').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
+            Text($r('app.string.ui_cancel')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
               .padding({ left: 12, right: 4, top: 6, bottom: 6 })
               .onClick(() => {
                 this.closeSheet();
               })
           }.width('100%').alignItems(VerticalAlign.Center)
 
-          if (this.editingId === 'new') {
-            Text('常用').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.faint).width('100%')
+          if (!this.hoursOnly && this.editingId === 'new') {
+            Text($r('app.string.ui_rh_fav')).fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.faint).width('100%')
             Scroll() {
               Row({ space: 8 }) {
                 ForEach(TEMPLATES, (t: QuietTemplate) => {
@@ -379,56 +409,43 @@ export struct QuietSectionView {
             }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%')
           }
 
-          TextInput({ text: this.fName, placeholder: '名字，如 睡眠、午休、上课' })
-            .height(42).fontSize(15).maxLength(8)
-            .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-            .backgroundColor(AppColors.cardSoft).borderRadius(14).padding({ left: 14, right: 14 })
-            .border({ width: 1, color: AppColors.line })
-            .onChange((v: string) => {
-              this.fName = v;
-            })
-
-          Row({ space: 10 }) {
-            this.timeCard('开始', false)
-            this.timeCard('结束', true)
+          if (this.hoursOnly) {
+            Text($r('app.string.ui_quiet_span')).fontSize(13).fontColor(AppColors.sub).width('100%')
+          } else {
+            Text($r('app.string.ui_rh_name')).fontSize(13).fontColor(AppColors.sub).width('100%')
+            TextInput({ text: this.fName, placeholder: $r('app.string.ui_rh_placeholder') })
+              .height(42).fontSize(15).maxLength(8)
+              .fontColor(AppColors.text).placeholderColor(AppColors.faint)
+              .backgroundColor(AppColors.cardSoft).borderRadius(14).padding({ left: 14, right: 14 })
+              .border({ width: 1, color: AppColors.line })
+              .onChange((v: string) => {
+                this.fName = v;
+              })
+          }
+          if (!this.hoursOnly) {
+            Text($r('app.string.ui_rh_time')).fontSize(13).fontColor(AppColors.sub).width('100%')
+          }
+          Row({ space: 8 }) {
+            this.clockPicker(false)
+            Text('→').fontSize(16).fontColor(AppColors.sub)
+            this.clockPicker(true)
           }.width('100%')
-
-          this.timeRow('开始', true)
-          this.timeRow('结束', false)
 
           Text(`共 ${Quiet.durationText(this.fStartTotal(), this.fEndTotal())}` + (this.fStartTotal() === this.fEndTotal() ? '（全天）' :
             (this.fStartTotal() > this.fEndTotal() ? ' · 跨午夜，按开始那天算重复' : '')))
             .fontSize(12).fontColor(AppColors.faint).width('100%')
 
+          Text($r('app.string.ui_rh_repeat')).fontSize(13).fontWeight(500).fontColor(AppColors.sub).width('100%')
           Row({ space: 8 }) {
-            Text('重复').fontSize(12).fontColor(AppColors.faint)
-            Text('每天').fontSize(13)
-              .fontColor(this.fDays === ALL_DAYS ? AppColors.primary : AppColors.sub)
-              .backgroundColor(this.fDays === ALL_DAYS ? AppColors.primarySoft : AppColors.card)
-              .borderRadius(15).padding({ left: 14, right: 14, top: 6, bottom: 6 })
-              .onClick(() => {
-                this.fDays = ALL_DAYS;
-              })
-            Text('工作日').fontSize(13)
-              .fontColor(this.fDays === WORKDAYS ? AppColors.primary : AppColors.sub)
-              .backgroundColor(this.fDays === WORKDAYS ? AppColors.primarySoft : AppColors.card)
-              .borderRadius(15).padding({ left: 14, right: 14, top: 6, bottom: 6 })
-              .onClick(() => {
-                this.fDays = WORKDAYS;
-              })
-            Text('周末').fontSize(13)
-              .fontColor(this.fDays === WEEKEND ? AppColors.primary : AppColors.sub)
-              .backgroundColor(this.fDays === WEEKEND ? AppColors.primarySoft : AppColors.card)
-              .borderRadius(15).padding({ left: 14, right: 14, top: 6, bottom: 6 })
-              .onClick(() => {
-                this.fDays = WEEKEND;
-              })
-          }.width('100%').alignItems(VerticalAlign.Center)
-
-          Row({ space: 8 }) {
+            this.dayMode($r('app.string.ui_ch_every'), ALL_DAYS)
+            this.dayMode($r('app.string.ui_rh_week'), WORKDAYS)
+            this.dayMode($r('app.string.ui_rh_weekend'), WEEKEND)
+            this.dayMode($r('app.string.ui_quiet_custom_day'), 0)
+          }.width('100%')
+          Row({ space: 6 }) {
             ForEach(Quiet.dayNames(), (d: string, i: number) => {
               Text(d).fontSize(13).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center)
-                .width(38).height(38).borderRadius(19)
+                .layoutWeight(1).height(38).borderRadius(19)
                 .backgroundColor((this.fDays & (1 << i)) !== 0 ? AppColors.selected : AppColors.card)
                 .fontColor((this.fDays & (1 << i)) !== 0 ? AppColors.onSelected : AppColors.sub)
                 .onClick(() => {
@@ -437,35 +454,29 @@ export struct QuietSectionView {
             }, (d: string, i: number) => `qday_${d}_${i}`)
           }.width('100%').justifyContent(FlexAlign.SpaceBetween)
 
-          Row({ space: 10 }) {
-            Column({ space: 2 }) {
-              Text('开启这条时段').fontSize(15).fontColor(AppColors.text)
-              Text('时段内不录音，到点自动恢复').fontSize(12).fontColor(AppColors.sub)
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.fEnabled })
-              .selectedColor(AppColors.primary)
-              .width(50).height(30)
-              .onChange((on: boolean) => {
-                this.fEnabled = on;
-              })
-          }.width('100%').alignItems(VerticalAlign.Center)
-
+          if (this.hoursOnly) {
+            Text($r('app.string.ui_quiet_will_disable')).fontSize(13).fontColor(AppColors.sub).lineHeight(19).width('100%')
+          } else {
+            Row({ space: 10 }) {
+              Column({ space: 2 }) {
+                Text('开启这条时段').fontSize(15).fontColor(AppColors.text)
+                Text('时段内不录音，到点自动恢复').fontSize(12).fontColor(AppColors.sub)
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.fEnabled })
+                .selectedColor(AppColors.primary)
+                .width(50).height(30)
+                .onChange((on: boolean) => {
+                  this.fEnabled = on;
+                })
+            }.width('100%').alignItems(VerticalAlign.Center)
+          }
           if (this.editorMsg !== '') {
             Text(this.editorMsg).fontSize(12).fontColor(AppColors.danger).width('100%')
           }
 
-          Row({ space: 10 }) {
-            Button('保存').height(40).fontSize(14).layoutWeight(1)
-              .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(20)
-              .onClick(() => {
-                this.saveRule();
-              })
-            Button('取消').height(40).fontSize(14).layoutWeight(1)
-              .backgroundColor(AppColors.card).fontColor(AppColors.sub).borderRadius(20)
-              .onClick(() => {
-                this.closeSheet();
-              })
-          }.width('100%')
+          Button($r('app.string.ui_save')).height(44).fontSize(16).fontWeight(600).width('100%')
+            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(22)
+            .enabled(!this.checking).onClick(() => { this.saveRule(); })
 
           if (this.editingId !== 'new') {
             Button(this.delConfirm ? '再点一次确认删除' : '删除这个时段')
@@ -518,7 +529,10 @@ export struct QuietSectionView {
           }
           .width(26).height(26).borderRadius(8).backgroundColor(AppColors.primarySoft)
 
-          Text('添加时段').fontSize(15).fontColor(AppColors.primary).layoutWeight(1)
+          Column({ space: 2 }) {
+            Text($r('app.string.ui_quiet_add')).fontSize(15).fontColor(AppColors.primary)
+            Text($r('app.string.ui_quiet_add_desc')).fontSize(12).fontColor(AppColors.sub)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -526,6 +540,16 @@ export struct QuietSectionView {
         .onClick(() => {
           this.startAdd();
         })
+        Divider().color(AppColors.line).strokeWidth(0.5)
+        Row({ space: 12 }) {
+          Text($r('app.string.ui_quiet_badge')).fontSize(12).fontWeight(600).fontColor(AppColors.primary)
+            .textAlign(TextAlign.Center).width(26).height(26).backgroundColor(AppColors.primarySoft).borderRadius(8)
+          Column({ space: 2 }) {
+            Text($r('app.string.ui_quiet_only')).fontSize(15).fontColor(AppColors.primary)
+            Text($r('app.string.ui_quiet_hint')).fontSize(12).lineHeight(17).fontColor(AppColors.sub)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.width('100%').alignItems(VerticalAlign.Center).padding({ top: 14, bottom: 14 })
+          .onClick(() => this.startAdd(true))
       }
       .width('100%')
       .padding({ left: 18, right: 18, top: 6, bottom: 6 })
@@ -534,10 +558,10 @@ export struct QuietSectionView {
       .shadow({ radius: 10, color: AppColors.shadow, offsetX: 0, offsetY: 0 })
       .border({ width: this.isDark ? 0.5 : 0, color: AppColors.line })
       .bindSheet($$this.sheetOpen, this.editorSheet(), {
-        height: SheetSize.LARGE,
+        height: this.hoursOnly ? 570 : 755,
         dragBar: true,
         showClose: false,
-        backgroundColor: AppColors.bg,
+        backgroundColor: AppColors.card,
       })
 
       Text('时段内不录音，到点自动恢复；时段内点“现在恢复”只对这一次有效。')
