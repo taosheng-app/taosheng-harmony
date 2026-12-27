@@ -166,6 +166,7 @@ let initArenaOff: boolean = true;
 let initNpuFlags: string = '';
 let npuLoaded: boolean = false;
 let npuTried: boolean = false;
+let npuFailure: string = 'ineligible';
 const TOKENS_RAWFILE: string = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tokens.txt';
 /** 随包 NPU OM 清单（chunk0 为 PE 常量折叠版，chunk1..6 为 biasmask 版）；首次运行从 rawfile 复制到 filesDir/om。 */
 const NPU_OM_COUNT: number = 7;
@@ -488,24 +489,31 @@ function ensureNpu(ctx: Context): boolean {
   const t0: number = Date.now();
   try {
     if (npuStatus() === 'ERR\tbackend_unavailable') {
-      log('local_asr_npu_init', 'unsupported_device');
+      npuFailure = 'unsupported_device';
+      log('local_asr_npu_init', npuFailure);
       return false;
     }
+    npuFailure = 'om_missing_or_invalid';
     if (!ensureNpuModels(ctx)) {
       log('local_asr_npu_init', 'om_missing_in_package');
       return false;
     }
+    npuFailure = 'tokens_unavailable';
     const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(TOKENS_RAWFILE);
     const tokensText: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
     const omDir: string = `${ctx.filesDir}/om`;
     const shortDir: string = ensureNpuShortModels(ctx);
     log('local_asr_npu_short_dir', shortDir !== '' ? shortDir : 'missing');
+    npuFailure = 'init_failed';
     const res: string = npuInit(omDir, tokensText, initNpuFlags, shortDir);
     log('local_asr_npu_init', `${res.length > 180 ? res.substring(0, 180) : res}:${Date.now() - t0}ms`);
     if (res.indexOf('OK\t') === 0) {
       npuLoaded = true;
       return true;
     }
+    if (res.indexOf('ERR\tno_hiai') === 0) npuFailure = 'no_hiai';
+    if (res.indexOf('ERR\tload_fail@') === 0) npuFailure = 'chunk_load_failed';
+    if (res.indexOf('strict_rejected') >= 0) npuFailure = 'strict_rejected';
   } catch (e) {
     const err = e as Error;
     log('local_asr_npu_init_ex', err.message);
@@ -613,10 +621,18 @@ function onTranscribe(msg: JobMsg): void {
         provider = 'npu';
         log('local_asr_provider', `npu:${npuStatus()}`);
       } else {
+        npuFailure = 'inference_failed';
         log('local_asr_npu_fallback', `${msg.id}:${nr.err}`);
       }
     }
     if (out === undefined) {
+      if (initNpuFlags.split(',').includes('strictnpu')) {
+        workerPort.postMessage({
+          msgType: 'result', id: msg.id, ok: false, text: '', ms: Date.now() - t0, err: 'npu:' + npuFailure,
+          durMs: wav.durMs, lang: '', segments: [],
+        });
+        return;
+      }
       const rec: OfflineRecognizer | undefined = ensureCpu();
       if (rec === undefined) {
         workerPort.postMessage({

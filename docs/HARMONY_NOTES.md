@@ -21,7 +21,11 @@
 ## 3. 本地 ASR 与麒麟 NPU（可选加速）
 
 - 默认路径是 CPU ONNX（sherpa-onnx SenseVoice / Paraformer 等）；CPU 小模型不随仓库分发，由 `scripts/fetch_models.py` 下载校验。
-- 麒麟 NPU 路径使用 MindSpore Lite / HiAI 的离线 OM（`OH_NN*`，设备名通常为 `HIAI_F`），模型被拆为固定形状 chunk（如 404 帧、运行时上限 23.5s）。OM 依赖特定机型/固件并体积极大，不在仓库分发；缺少时本地转写必须自动回退 CPU，不能静默失败。
+- 麒麟生产转写走 CANN Kit / HiAI 的离线 OM（`OH_NN*`，设备名通常为 `HIAI_F`），模型被拆为固定形状 chunk（如 404 帧、运行时上限 23.5s）。OM 依赖特定机型/固件并体积极大，不在仓库分发；缺少时本地转写必须自动回退 CPU，不能静默失败。
+- 基础包为 `resources/rawfile/npu_om/sv_chunk0.om` 至 `sv_chunk6.om`（T404，937,776,562 字节），支持全部句长，超长录音分段。可选的 `npu_om128/` 使用相同文件名（T128，937,158,322 字节），仅优化短句。词表与标准 SenseVoice 包共用。使用 `python3 scripts/check_hap.py --npu-sha256 SHA256SUMS` 核对原始提供者的校验清单，行格式为 `<64 位 SHA-256>  npu_om/sv_chunk0.om`。大小相同不能证明两个文件相同。工具不上传或下载任何文件。
+- 日常使用选择本地 SenseVoice 和自动识别说话语言。显式语种、轻量中文、模型缺失或设备不兼容均保留 CPU 路径。界面测试使用随包的合成样音，显示本次实际返回的推理后端。
+- 仅在隔离的内部验收构建开启现有调试钩子，冷启动执行 `hdc shell aa start -b app.resound.hmos -a EntryAbility --ps localtest npu_verify`。`npu_verify` 用固定样音，要求各分片请求并读回仅选 NPU 和禁用回退的编译选项，拦截工作线程的 CPU 兜底。查看本次 `npu_verify`、`sv_npu_route` 和 `local_asr_done`，核对耗时、结果与同一样音 CPU 文本。缺设备、模型、加载失败、推理失败、空文本均不得判通过。调试钩子在公开构建中保持关闭。
+- [CANN Kit 设备顺序和回退选项](https://developer.huawei.com/consumer/en/doc/harmonyos-references/cannkit/)在编译阶段生效。离线 OM 是否实际由 NPU 执行还应在相同机型和系统版本上结合运行时性能轨迹核对。音频预处理和解码仍会用到 CPU。
 - 适配新机型时的关键坑：**OM 能构建、能加载不代表数值正确**。曾遇到位置编码的 `Range → Exp → Sin/Cos` 子图在 NPU 上从某一行开始崩坏（±65504 饱和/清零），最终转写表现为末尾丢句、重复或乱码。
 - 可靠流程：先用 ONNX Runtime CPU FP32 跑出参考与中间张量；用 Identity 临时暴露中间节点，逐层对比 `cos/rel/maxdiff` 定位首个崩坏算子；对输入无关、可静态求值的分支（位置编码、固定 mask、词表常量等）做**常量折叠**再转 OM；改图前后必须先过 ORT bit-identical，真机 NPU 对比 FP32 参考达到 `cos ≥ 0.999` 且关键 row 无饱和，再看最终文本。
 - 生产代码不保留诊断 dump/动态输出名兜底；加载/单块失败一律记录原因并回退 CPU。日志只保留 `src=npu/cpu`、加载耗时、chunk 数等必要信息，不打印转写原文。

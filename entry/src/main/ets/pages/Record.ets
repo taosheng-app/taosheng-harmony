@@ -384,6 +384,7 @@ interface SpoolTestResult {
 
 /** #250 调试钩子结果（--ps localtest）：真机本地识别样音/落盘链路证据，写 files/local_test_result.json。 */
 interface LocalTestResult {
+  backend?: string;
   caseName: string;
   raw: string;
   tier: number;
@@ -5203,7 +5204,8 @@ export struct RecordView {
       await this.debugSilence15(ctx);
       return;
     }
-    let rawName: string = 'b5-a1.wav';
+    const verifyNpu: boolean = c === 'npu_verify';
+    let rawName: string = verifyNpu ? 'asr-test.wav' : 'b5-a1.wav';
     if (c === 'solo_clean' || c === 'dialogue' || c === 'noisy' || c === 'b5-a1' || c === 'selftest_zh' ||
       c === 'b5-a2' || c === 'b5-a3' || c === 'test' || c === 'npulong' ||
       c === 'zh' || c === 'en' || c === 'ja' || c === 'ko' || c === 'yue') {
@@ -5211,8 +5213,8 @@ export struct RecordView {
     } else if (c === 'pipe') {
       rawName = 'b5-a1.wav';
     }
-    const tier: number = Runtime.localTier > 0 ? Runtime.localTier : Runtime.tier;
-    const lang: string = Runtime.localLang !== '' ? Runtime.localLang : AppFlags.localLang;
+    const tier: number = verifyNpu ? TIER_SENSE_VOICE : (Runtime.localTier > 0 ? Runtime.localTier : Runtime.tier);
+    const lang: string = verifyNpu ? 'auto' : (Runtime.localLang !== '' ? Runtime.localLang : AppFlags.localLang);
     const path: string = `${ctx.cacheDir}/local_test_${c}_${Date.now()}.wav`;
     const out: LocalTestResult = {
       caseName: c, raw: rawName, tier: tier, language: lang, ok: false, elapsedMs: 0, durMs: 0,
@@ -5225,14 +5227,16 @@ export struct RecordView {
       const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE);
       fileIo.writeSync(f.fd, raw);
       fileIo.closeSync(f);
-      const opts: LocalAsrOptions = { tier: tier, language: lang };
+      const opts: LocalAsrOptions = { tier: tier, language: lang, selfTest: verifyNpu };
       const res: AsrResult = await LocalAsr.transcribe(ctx, path, opts);
-      out.ok = res.ok;
+      out.backend = res.localBackend ?? '';
+      out.ok = res.ok && (!verifyNpu || (out.backend === 'NPU' && res.text.trim() !== ''));
       out.elapsedMs = res.elapsedMs;
       out.durMs = res.durationMs;
       out.text = res.text;
       out.textLen = res.text.length;
-      out.err = res.err;
+      out.err = verifyNpu && res.ok && !out.ok ? 'npu:unexpected_result' : res.err;
+      if (verifyNpu) log('npu_verify', `ok=${out.ok ? 1 : 0} backend=${out.backend} chars=${out.textLen} ms=${out.elapsedMs}${out.err.startsWith('npu:') ? ' ' + out.err : ''}`);
       if (c === 'pipe') {
         const day: string = '2000-01-01';
         const trPath: string = `${ctx.filesDir}/transcripts/${day}.jsonl`;

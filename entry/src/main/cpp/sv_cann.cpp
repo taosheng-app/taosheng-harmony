@@ -2,7 +2,7 @@
  * #251 CANN Kit 离线模型（.om）NPU 推理试验：
  * OMG(DDK-tools-next-5.1.1.1) 把 SenseVoice 7 段 ONNX 转成 .om；
  * 真机上用 NNRt OfflineModel + HIAI_F 设备编译/执行，链式跑完整模型。
- * 仅用于调试钩子（localtest cannprobe / cannchain），不改动生产 CPU 转写链路。
+ * 生产模型与诊断共用执行器。strictnpu 只用于冷启动样音验收，不改变普通构建的策略。
  */
 #include <napi/native_api.h>
 #include <hilog/log.h>
@@ -369,6 +369,7 @@ bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId
 {
     char buf[512];
     memset(r, 0, 0);  // no-op; fields already initialized
+    const bool strict = HasFlag("strictnpu");
     const bool useBuf = mode.find("buffer") != std::string::npos || HasFlag("buf");
     OH_NNCompilation *comp = nullptr;
     const long long t0 = NowMs();
@@ -397,6 +398,10 @@ bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId
     OH_NN_ReturnCode rc = OH_NNCompilation_SetDevice(comp, deviceId);
     snprintf(buf, sizeof(buf), "|setdev=%d", static_cast<int>(rc));
     *log += buf;
+    if (strict && rc != OH_NN_SUCCESS) {
+        OH_NNCompilation_Destroy(&comp);
+        return false;
+    }
     rc = OH_NNCompilation_SetPerformanceMode(comp,
         HasFlag("extreme") ? OH_NN_PERFORMANCE_EXTREME : OH_NN_PERFORMANCE_HIGH);
     snprintf(buf, sizeof(buf), "|perf=%d", static_cast<int>(rc));
@@ -412,16 +417,32 @@ bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId
         rc = HMS_HiAIOptions_SetFormatMode(comp, HIAI_FORMAT_MODE_NCHW);
         *log += "|fmt_nchw=" + std::to_string(static_cast<int>(rc));
     }
-    if (mode.find("npuonly") != std::string::npos) {
+    if (strict || mode.find("npuonly") != std::string::npos) {
         HiAI_ExecuteDevice devs[1] = {HIAI_EXECUTE_DEVICE_NPU};
         rc = HMS_HiAIOptions_SetModelDeviceOrder(comp, devs, 1);
         *log += "|devorder=" + std::to_string(static_cast<int>(rc));
+        if (strict && rc != OH_NN_SUCCESS) {
+            OH_NNCompilation_Destroy(&comp);
+            return false;
+        }
     }
-    if (mode.find("fb_off") != std::string::npos) {
+    if (strict || mode.find("fb_off") != std::string::npos) {
         rc = HMS_HiAIOptions_SetFallbackMode(comp, HIAI_FALLBACK_DISABLED);
         *log += "|fb_off=" + std::to_string(static_cast<int>(rc));
+        if (strict) {
+            // CANN 选项只在编译阶段生效。逐片检查请求及回读，真机还要核对运行时轨迹。
+            const auto *devices = HMS_HiAIOptions_GetModelDeviceOrder(comp);
+            if (rc != OH_NN_SUCCESS || HMS_HiAIOptions_GetModelDeviceCount(comp) != 1 ||
+                devices == nullptr || devices[0] != HIAI_EXECUTE_DEVICE_NPU ||
+                HMS_HiAIOptions_GetFallbackMode(comp) != HIAI_FALLBACK_DISABLED) {
+                *log += "|strict_rejected";
+                OH_NNCompilation_Destroy(&comp);
+                return false;
+            }
+            *log += "|strict_npu";
+        }
     }
-    if (mode.find("fb_on") != std::string::npos) {
+    if (!strict && mode.find("fb_on") != std::string::npos) {
         rc = HMS_HiAIOptions_SetFallbackMode(comp, HIAI_FALLBACK_ENABLED);
         *log += "|fb_on=" + std::to_string(static_cast<int>(rc));
     }
@@ -1579,15 +1600,20 @@ std::string RunNpuEngine(NpuEngine &eng, const float *samples, int numSamples)
 std::string NpuInit(const std::string &omDir, const std::string &tokensText, const std::string &flags,
                     const std::string &shortDir)
 {
-    gFlags = flags.empty() ? std::string("nocompat,par") : flags;
-    gShortReady.store(false);
     if (gShortLoadThread.joinable()) {
         gShortLoadThread.join();
     }
+    gShortReady.store(false);
     std::string e;
     long long ms = 0;
     {
         std::lock_guard<std::mutex> lock(gNpu.mu);
+        // 避免把上一次按默认策略加载的执行器误报为严格测试通过。
+        const std::string requested = flags.empty() ? std::string("nocompat,par") : flags;
+        if (gNpu.loaded && HasFlag("strictnpu") != (requested.find("strictnpu") != std::string::npos)) {
+            return "ERR\tstrict_requires_cold_start";
+        }
+        gFlags = requested;
         if (!gNpu.InitLocked(omDir, tokensText, &e, &ms)) {
             LogI("sv_npu_init fail:" + e);
             return "ERR\t" + e;

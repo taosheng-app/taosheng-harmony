@@ -175,6 +175,7 @@ export default class EntryAbility extends UIAbility {
     if (Runtime.npuFlags === '' && npuFlagsParam !== undefined) {
       Runtime.npuFlags = `${npuFlagsParam}`;
     }
+    if (Runtime.localTest === 'npu_verify') Runtime.npuFlags = 'nocompat,par,strictnpu';
     hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] ability_npu_flags=%{public}s', Runtime.npuFlags);
     Runtime.fullAudio = `${want.parameters?.['fullaudio']}` === '1';
     Runtime.pipeTest = `${want.parameters?.['pipetest']}` === '1';
