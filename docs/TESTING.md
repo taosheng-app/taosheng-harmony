@@ -12,6 +12,9 @@ python tests/test_durable_write.py
 python tests/test_location_longtask.py
 python tests/test_label_playback.py
 python tests/test_digest_schedule.py
+python tests/test_night_wake_window.py
+python tests/test_push_catalog_yield.py
+python tests/test_call_mute_recovery.py
 ```
 
 PowerShell 批量运行：
@@ -31,6 +34,9 @@ Get-ChildItem tests/test_*.py | ForEach-Object { python $_.FullName; if ($LASTEX
 | `test_location_longtask.py` | 位置跟随录音长时任务：`audioRecording,location` 模式热更新、失败停旧重建、关闭位置降级、无权限不申请、看门狗兜底；并附带状态机模拟 |
 | `test_label_playback.py` | 原话标注试听：按 `segKeyOf(id)` 查索引切片、`segPaths` O(1) 查找、旧/新时间戳文件名兼容 |
 | `test_digest_schedule.py` | 自动整理调度：30 分钟边界、耗时漂移、可重试退避 5/10/20/30/30、阻塞错误按间隔重试、成功清零失败；以及整理流水线源码契约 |
+| `test_night_wake_window.py` | 夜间误醒与凌晨真起床：05:00–17:59 清晨窗口、深夜亮屏只记 pending、重新入睡撤销、05:45 满 45 分钟倒推起床；含合成时间线模拟 |
+| `test_push_catalog_yield.py` | 推送分类汇总构建异步让出主线程，避免定时推送卡住录音回调；含源码契约 |
+| `test_call_mute_recovery.py` | 微信等通话抢占麦克风：静音打断策略与回退、`audioInterrupt` 状态机、静音零填充与 samples 持续增长、心跳字段、缺口日志、看门狗不误报/恢复基准重置；含状态机模拟 |
 
 ## 这些测试不能证明什么
 

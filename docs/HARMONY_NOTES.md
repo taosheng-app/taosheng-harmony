@@ -58,3 +58,28 @@
 - 布局与点击：`hdc shell "uitest dumpLayout -p /data/local/tmp/x.xml"` 导出后用 `hdc file recv` 拉回；按 `bounds` 中心点 `uitest uiInput click x y`，优先点可点击的父容器而不是文字节点。
 - `uitest uiInput` 不支持组合键；`keyEvent` 仅支持 `Back/Home/Power` 等。截图用 `snapshot_display -f /data/local/tmp/x.jpeg`（后缀需 `.jpeg`），自动熄屏后画面可能是壁纸，先唤醒并上滑解锁后再截图。
 - 自动化测试结束必须把 App 拉回首页并确认录音已开始（若测试中改过任何设置/开关，先记录原值并逐项恢复回读），避免把调试页留作根页面或遗漏录音。
+
+## 9. 通话并发录音：静音打断与结束后恢复
+
+2026-12-27 微信语音实测复盘：麦克风权限可以同时被多个应用请求/授予，但真实采集能否并行由系统音频焦点与并发策略决定。
+
+### 根因与系统边界
+
+- 微信发起语音通话时，以 `OHAudioCapturer`（`sourceType: VOICE_COMMUNICATION`、会话类型 `primary_mmap_voip`）申请麦克风；Audio Framework 判定普通录音流与通话流不能混音（焦点冲突日志：`No app in mic whitelist`、`Two Stream Cannot Mix`），给涛声当前录音流下发 `InterruptHint.STOP`（3，永久失去焦点），采集状态 `RUNNING → STOPPED`。
+- 旧实现未监听 `audioInterrupt`，应用侧 `running` 仍为 true、界面仍显示录音，但 `readData` 不再回调，`samples`/`reads` 冻结，看门狗持续累计 `watchdog_mic_stall_ms`。
+- 通话是最高优先级敏感场景，系统禁止普通应用在通话期间采集真实麦克风；系统内录（API 26）也会过滤通话等隐私流。因此**不能录到通话内容或通话期间的环境真实声音**，只能让应用在系统给出静音流时保持会话活着，并在通话结束后自动恢复有声录音。
+
+### 官方能力与选择
+
+- API 20+：`AudioCapturer.setWillMuteWhenInterrupted(true)`，被打断时进入静音录制而非停止。
+- API 24+（推荐）：在 `createAudioCapturer` 之后、`start()` 之前调用 `setIndependentAudioSessionStrategy({ concurrencyMode: CONCURRENCY_DEFAULT }, AudioSessionBehaviorFlags.MUTE_WHEN_INTERRUPTED)`。被通话抢占时系统不再 STOP 流，而是持续给静音数据帧，并通过 `on('audioInterrupt')` 发送 `INTERRUPT_HINT_MUTE(6)`；通话结束后发送 `INTERRUPT_HINT_UNMUTE(7)` 并自动恢复有声数据。若在运行中修改策略，需要重新 `start()` 才生效。
+
+### 实现口径
+
+- `core/Recorder.ets` 的 `init()` 优先配置独立会话 `MUTE_WHEN_INTERRUPTED`，失败回退 `setWillMuteWhenInterrupted(true)`，并打印 `mic_mute_mode=session_mute|will_mute|none` 便于真机核对；同时监听 `audioInterrupt`。
+- 收到 `MUTE`/`PAUSE` 置 `systemMuted=true` 并记录开始时刻与次数；`UNMUTE` 清除并累计缺口；`PAUSE` 模式的 `RESUME` 主动 `start()` 继续出帧；`STOP` 不当作可恢复静音，退出静音占位交给看门狗按真正停顿处理。
+- `handle()` 在 `systemMuted` 时仍推进 `samples`/`seq` 与时间轴，但把 PCM 强制清零并累计 `muteSamples`，确保静音帧不会触发 VAD、转写或声纹；`samples` 持续增长也让录音时间轴不出现空洞。
+- 常驻采集 `keeperRecorder` 和独立录音的 `Recorder` 都挂 `onMicGap`：通过 `auto.log` 记录 `mic_gap_begin` / `mic_gap_end`（含 reason、atMs/gapMs、是否共享、是否当前录音），hilog 对应 `mic_muted` / `mic_unmuted` / `mic_gap_*`。
+- 心跳新增 `muted`、`muteMode`、`muteGaps`、`muteMs`、`muteSamples` 字段和 `hb_muted` 日志；看门狗在 `systemMuted` 时跳过麦克风停顿计数与重建，恢复瞬间重置 `lastPcmAt`，避免把预期静音误报为卡死。
+- 限制：不同 HarmonyOS 版本/机型的三方通话与系统策略可能有差异，修改相关逻辑后需真机回归：通话中 `samples` 持续增长、`muted=true`、`watchdog` 不增、`auto.log` 有 gap 记录；通话结束后 `muted=false` 且 PCM 电平恢复。不要把真实通话音频、日志原文或设备信息提交到仓库。
+- 相关自测：`tests/test_call_mute_recovery.py`。

@@ -562,6 +562,11 @@ interface HeartbeatRow {
   bg: boolean;
   screen: number;
   pmode: number;
+  muted: boolean;
+  muteMode: string;
+  muteGaps: number;
+  muteMs: number;
+  muteSamples: number;
 }
 
 class PageSink implements PcmSink {
@@ -6269,6 +6274,7 @@ export struct RecordView {
       return;
     }
     await this.requestLongTask();
+    this.bindMicGap(this.keeperRecorder);
     try {
       if (!this.keeperRecorder.isRunning()) {
         await this.keeperRecorder.init();
@@ -6457,10 +6463,12 @@ export struct RecordView {
       if (sharedRecorder) {
         this.recorder = this.keeperRecorder;
         this.recordingShared = true;
+        this.bindMicGap(this.recorder);
       } else {
         this.keeperOn = false;
         this.recorder = new Recorder();
         this.recordingShared = false;
+        this.bindMicGap(this.recorder);
         await this.recorder.init();
         if (this.autoSleepOn) {
           // 常驻采集没起来时仍然让普通录音可用，但要如实告知：本轮的录音挂在私有
@@ -6487,7 +6495,7 @@ export struct RecordView {
       this.recording = true;
       TabNav.markRecording(true);
       CaptureMark.markActive(ctx, this.store.dir);
-      this.status = '录音中…';
+      this.status = this.recorder.isSystemMuted() ? '录音中（通话占用，暂静音）…' : '录音中…';
       LocationTracker.start(ctx).catch((e: Error) => {
         log('location_record_start_error', e.message);
       });
@@ -6683,6 +6691,38 @@ export struct RecordView {
       SleepStore.autoDebug(getContext() as common.UIAbilityContext, key, value);
     } catch (e) {
       log('sleep_auto_debug_error', `${e}`);
+    }
+  }
+
+  /** 给采集器挂上“通话静音/恢复”回调；常驻采集和独立录音都必须挂。 */
+  private bindMicGap(rec: Recorder): void {
+    rec.onMicGap = (muted: boolean, atMs: number, gapMs: number, reason: string): void => {
+      this.onRecorderMicGap(rec, muted, atMs, gapMs, reason);
+    };
+  }
+
+  private onRecorderMicGap(rec: Recorder, muted: boolean, atMs: number, gapMs: number,
+    reason: string): void {
+    const active: boolean = rec === this.recorder;
+    const shared: boolean = rec === this.keeperRecorder;
+    if (muted) {
+      const detail: string = `${reason}:at=${atMs}:shared=${shared ? 1 : 0}:active=${active ? 1 : 0}`;
+      log('mic_gap_begin', detail);
+      this.autoLog('mic_gap_begin', detail);
+      if (active && this.recording && this.status === '录音中…') {
+        this.status = '录音中（通话占用，暂静音）…';
+      }
+      return;
+    }
+    const detail: string = `${reason}:gapMs=${gapMs}:shared=${shared ? 1 : 0}:active=${active ? 1 : 0}`;
+    log('mic_gap_end', detail);
+    this.autoLog('mic_gap_end', detail);
+    if (active && this.recording) {
+      // 静音期间 readData 可能暂时没有新帧；恢复瞬间重置看门狗基准，避免拿静音前的旧时刻误判卡死。
+      this.lastPcmAt = Date.now();
+      if (this.status.indexOf('录音中（通话占用') === 0) {
+        this.status = '录音中…';
+      }
     }
   }
 
@@ -7996,8 +8036,11 @@ export struct RecordView {
       this.mode = newMode;
       this.writeState(ctx);
     }
+    const rowAt: number = Date.now();
+    const mutedNow: boolean = this.recorder.isSystemMuted();
+    const muteMs: number = this.recorder.mutedDurationMs(rowAt);
     const row: string = JSON.stringify({
-      at: Date.now(),
+      at: rowAt,
       seq: this.hbSeq,
       running: this.recording,
       session: this.store.dir,
@@ -8012,14 +8055,22 @@ export struct RecordView {
       bg: this.longTaskOn,
       screen: screenOn,
       pmode: pmode,
+      muted: mutedNow,
+      muteMode: this.recorder.muteInterruptMode(),
+      muteGaps: this.recorder.muteInterruptCount(),
+      muteMs: muteMs,
+      muteSamples: this.recorder.mutedSystemSamples(),
     } as HeartbeatRow);
     try {
       const path: string = `${ctx.filesDir}/heartbeats.jsonl`;
       AtomicFile.appendLine(path, row);
       log('hb_seq', this.hbSeq);
-      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · 后台任务${this.longTaskOn ? '在' : '缺'} · 看门狗${this.watchdogCount}`;
+      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · ` +
+        `后台任务${this.longTaskOn ? '在' : '缺'} · 看门狗${this.watchdogCount}` +
+        (mutedNow ? ' · 通话暂静音' : '');
       log('hb_samples', this.recorder.totalSamples());
       log('hb_bg', this.longTaskOn ? 1 : 0);
+      log('hb_muted', `${mutedNow ? 1 : 0}:${this.recorder.muteInterruptCount()}:${muteMs}`);
     } catch (e) {
       const err = e as BusinessError;
       log('hb_error', `${err.code}:${err.message}`);
@@ -8030,7 +8081,6 @@ export struct RecordView {
     if (!this.recording) {
       return;
     }
-    const idleMs: number = Date.now() - this.lastPcmAt;
     if (Runtime.bgTaskLost) {
       Runtime.bgTaskLost = false;
       this.resetLongTaskState();
@@ -8047,6 +8097,12 @@ export struct RecordView {
         log('bg_sync_error', e.message);
       });
     }
+    if (this.recorder.isSystemMuted()) {
+      // 通话等敏感场景下系统强制静音，这是静音打断的预期状态，不是麦克风卡死；
+      // 不累计看门狗、也不重建采集（重建会重新抢焦点，可能反过来打断通话）。
+      return;
+    }
+    const idleMs: number = Date.now() - this.lastPcmAt;
     if (idleMs > 12000) {
       this.watchdogCount += 1;
       log('watchdog_mic_stall_ms', idleMs);
