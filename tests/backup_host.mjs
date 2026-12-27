@@ -98,7 +98,7 @@ export function harness() {
     SleepRows:'sleepKind exportSleep restoreSleepHistory',
     ContextRows:'exportContext restoreEnvironment restorePlayback restoredSegmentIds',
     RecordingHistory:'exportRecordingHistory restoreRecordingHistory restoreQuietSegments',
-    ScreenHistory:'exportScreenHistory restoreScreenHistory', VoiceprintRows:'exportSpeakers restoreSpeakers', ExportPreferences:'exportPreferences', PortableBackup:'PortableBackup'
+    ScreenHistory:'exportScreenHistory restoreScreenHistory screenShard', VoiceprintRows:'exportSpeakers restoreSpeakers', ExportPreferences:'exportPreferences', PortableBackup:'PortableBackup'
   })) Object.assign(env,arkts('core/backup/' + mod,names.split(' '),env))
   Object.assign(env,{
     preferences:{}, STORE_NAME:'test', LocationStore:{invalidate(){}}, Origin:{invalidate(){}},

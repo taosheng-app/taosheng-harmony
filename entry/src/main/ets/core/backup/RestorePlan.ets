@@ -47,7 +47,10 @@ function legacyData(rel: string): boolean {
 
 // 通用包只镜像有对应语义的历史记录。未携带的本机偏好、模板、声纹和任务保持原样。
 function portableData(rel: string): boolean {
-  return RECORDS.has(rel) || /^screen-time\/(events|apps|gaps)\.jsonl$/.test(rel) || /^(?:transcripts|playback)\/\d{4}-\d\d-\d\d\.jsonl$/.test(rel) ||
+  return RECORDS.has(rel) || rel === 'screen-time/bounds.json' ||
+    /^screen-time\/events\/\d{4}-\d\d-\d\d\.jsonl$/.test(rel) ||
+    /^screen-time\/(events|apps|gaps)\.jsonl$/.test(rel) ||
+    /^(?:transcripts|playback)\/\d{4}-\d\d-\d\d\.jsonl$/.test(rel) ||
     /^(?:digest|diary)\/\d{4}-\d\d-\d\d\.json$/.test(rel) ||
     /^location\/points-\d{4}-\d\d-\d\d\.json$/.test(rel) || /^sleep\/[^/]+\/meta\.json$/.test(rel) ||
     /^import-notes\/\d{13,15}\.json$/.test(rel);

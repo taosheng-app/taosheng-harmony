@@ -25,6 +25,13 @@ export interface PlaybackSpan {
   start: number;
   end: number;
   kind: string;
+  // Restored playback metadata is historical only. Never resume a foreign session.
+  sessionKey?: string;
+  pkg?: string;
+  name?: string;
+  title?: string;
+  subtitle?: string;
+  lastSeenAt?: number;
 }
 
 function log(k: string, v: string | number): void {

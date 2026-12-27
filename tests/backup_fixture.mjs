@@ -84,7 +84,13 @@ export function fixture(h,dir) {
   write(dir,'location/points-'+day+'.json',[{t:time,lat:1.111,lng:1.222,acc:15}])
   write(dir,'location/manual_places.json',[{lat:1.115,lng:1.226,name:'Synthetic',home:false,at:time}])
   write(dir,'location/place_cache.json',[{lat:1.127,lng:1.23,key:'1.127,1.230',name:'Place',address:'',at:time}])
-  write(dir,'playback/'+day+'.jsonl',JSON.stringify({start:time,end:time+3000,kind:'local'})+'\n')
+  write(dir,'screen-time/events.jsonl',[{id:11,at:time,type:1,pkg:'app.test',cls:'Main'},
+    {id:12,at:time+70000,type:2,pkg:'app.test',cls:'Main'}].map(row=>JSON.stringify(row)).join('\n')+'\n')
+  write(dir,'screen-time/apps.jsonl',JSON.stringify({pkg:'app.test',name:'测试',updatedAt:time})+'\n')
+  write(dir,'screen-time/gaps.jsonl',JSON.stringify({id:1,source:'screen',code:'disabled',fromAt:time+5000,untilAt:time+6000})+'\n')
+  write(dir,'playback/'+day+'.jsonl',[{start:time,end:time+3000,kind:'local'},
+    {start:time+3000,end:time+43000,kind:'media',sessionKey:'archive',pkg:'app.test',name:'测试',title:'合成片段',
+      subtitle:'节选',lastSeenAt:time+40000}].map(row=>JSON.stringify(row)).join('\n')+'\n')
   const night='20260411-181010'
   write(dir,'sleep/'+night+'/meta.json',{id:night,startMs:time,endMs:time+30000000,state:'done',bytes:0,chunks:[],events:[
     {kind:'snore_break',startMs:time+10000,endMs:time+18000,score:0.6,aboveDb:14},
@@ -155,7 +161,14 @@ export function verifyCollections(dir,row,includeProvider=false,encrypted=includ
   assert.equal(read(dir,'location/manual_places.json')[0].name,'Synthetic')
   assert.equal(read(dir,'location/place_cache.json')[0].key,'1.127,1.230')
   assert.equal(read(dir,'location/points-'+day+'.json')[0].lat,1.111)
-  assert.equal(JSON.parse(fs.readFileSync(dir+'/playback/'+day+'.jsonl','utf8')).kind,'local')
+  const spans=fs.readFileSync(dir+'/playback/'+day+'.jsonl','utf8').trim().split('\n').map(row=>JSON.parse(row))
+  assert.equal(spans[0].kind,'local')
+  assert.deepEqual(spans[1],{start:time+3000,end:time+43000,kind:'media',sessionKey:'archive',pkg:'app.test',
+    name:'测试',title:'合成片段',subtitle:'节选',lastSeenAt:time+40000})
+  const saved=fs.readFileSync(dir+'/screen-time/events/'+day+'.jsonl','utf8').trim().split('\n')
+  assert.equal(saved.length,2)
+  assert.equal(JSON.parse(saved[1]).at,time+70000)
+  assert.equal(read(dir,'screen-time/bounds.json').last,time+70000)
   const night=read(dir,'sleep/20260411-181010/meta.json')
   assert.equal(night.dreams[0].text,'Synthetic dream')
   assert.deepEqual(night.events.map(e=>e.kind),['snore_break','talk','awake'])

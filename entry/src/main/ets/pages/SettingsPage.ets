@@ -3639,6 +3639,10 @@ export struct SettingsView {
     Column() {
       this.groupTitle($r('app.string.ui_settings_context'))
       Column() {
+        this.menuRow(SettingsGlyph.Clock, SettingsTints.screenTime, $r('app.string.ui_screen_time'),
+          $r('app.string.ui_sc_hint'), true, () => {
+          router.pushUrl({ url: 'pages/ScreenTimePage' });
+        })
         this.menuRow(SettingsGlyph.Pin, SettingsTints.location, $r('app.string.ui_location'),
           this.locationOn ? $r('app.string.ui_enabled') : $r('app.string.ui_disabled'), true, () => {
           this.page = 'location';
@@ -6107,7 +6111,8 @@ export struct SettingsView {
       this.pushSwitchRow('专题', '长期跟进的事，有更新就推新版本', this.psTopics, true, 'topics')
       this.pushSwitchRow('物品', '东西放在哪，有变化就更新', this.psThings, true, 'things')
       Text('每日数据').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
-      this.pushSwitchRow('每日屏幕时间', '当前版本还没接入屏幕时间模块，先保留开关位', this.psScreenTime, false, 'screenTime')
+      Text($r('app.string.ui_sc_no_live')).fontSize(12).fontColor(AppColors.sub).width('100%')
+        .onClick(() => { router.pushUrl({ url: 'pages/ScreenTimePage' }); })
       this.pushSwitchRow('每晚睡眠', '昨晚睡眠摘要、鼾声/梦话与记梦（只文字，不含录音）', this.psSleep, true, 'sleep')
       Text('文件').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary).width('100%').margin({ top: 4 })
       this.pushSwitchRow('录音', '当前通道还没接入录音文件推送，先保留开关位', false, false, 'audio')

@@ -6,7 +6,7 @@
  * 暂无统一锚点滚动，本版只落到“所属页/真实子页”，anchor 定位留待后续（见遗留清单）。
  *
  * 铁律：每条索引的 page 必须是 SettingsPage 真实存在的二级页键，route 必须是真实页面，
- * 不允许索引打不开的功能（原版有而鸿蒙未迁移的 ScreenTime/Skills/Credits/Update 等一律不建）。
+ * 不允许索引打不开的功能（原版有而鸿蒙未迁移的 Credits 等一律不建）。
  */
 
 export interface SettingsEntry {
@@ -103,6 +103,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   inPage('外观', '通用', 'home', '主题 深色 浅色 自动 跟随系统 夜间 日间 暗色 模式'),
   toRoute('备份恢复', '通用', 'pages/DataPage', '备份 恢复 存储 备份与存储 自动备份 备份时间 保留份数 云端'),
   toRoute('坚果云 / WebDAV', '备份恢复', 'pages/DataPage', '坚果云 webdav 云端 同步目录 网盘 账号 应用密码'),
+  toRoute('屏幕时间', '线索', 'pages/ScreenTimePage', '屏幕用时 应用使用时长 播放记录 安卓历史 Screen time Usage Playback'),
   toRoute('存储空间', '通用', 'pages/StoragePage', '录音占用 原声保留 清理 缓存 安全副本 空间 Storage Cache Recordings'),
   toRoute('备份历史/加密/恢复', '备份恢复', 'pages/DataPage', '备份历史 加密 口令 恢复 还原 换机 导入 导出 zip'),
   inPage('高级诊断', '帮助与关于', 'advanced', '隐私 诊断 隐私与诊断 删除 这段别记 重建归档 维护 每日统计 守护记录 导出问题记录'),

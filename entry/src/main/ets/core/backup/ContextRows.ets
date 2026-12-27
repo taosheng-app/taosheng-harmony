@@ -3,7 +3,7 @@ import { LocPoint, PlaceCache, ManualPlace } from '../LocationStore';
 import { PlaybackSpan } from '../PlaybackStore';
 import { MemoryLinks } from './ExportMemories';
 import { RestoredLinks } from './RestoreMemories';
-import { NativeSnapshot } from './NativeSnapshot';
+import { NativeSnapshot, putIf } from './NativeSnapshot';
 import { VolumeWriter } from './VolumeWriter';
 import { RowStore } from './VolumeRows';
 import { Values, recordOf } from './VolumeSchema';
@@ -80,7 +80,14 @@ export function restorePlayback(store: RowStore, out: string): void {
     const day = dayKey(start);
     const spans = days.get(day) ?? [];
     const match = /^hmos:(local|media|music|video|other):/.exec(txt(row['sessionKey']));
-    spans.push({ start: start, end: end, kind: match ? match[1] : 'media' });
+    const span: PlaybackSpan = {
+      start: start, end: end, kind: match ? match[1] : 'media',
+      sessionKey: txt(row['sessionKey']), pkg: txt(row['pkg']), name: txt(row['name']),
+      lastSeenAt: intOf(row['lastSeenAt'])
+    };
+    if (typeof row['title'] === 'string') span.title = txt(row['title']);
+    if (typeof row['subtitle'] === 'string') span.subtitle = txt(row['subtitle']);
+    spans.push(span);
     days.set(day, spans);
   }
   days.forEach((spans: PlaybackSpan[], day: string) => {
@@ -165,10 +172,14 @@ export async function exportContext(data: NativeSnapshot, writer: VolumeWriter, 
       const span = spans[i];
       if (span.end <= span.start) continue;
       const id = writer.id('playback_rows', name + ':' + i);
-      writer.add('playback_rows', {
-        'id': id, 'sessionKey': 'hmos:' + span.kind + ':' + id, 'pkg': '', 'name': '',
-        'fromAt': span.start, 'untilAt': span.end, 'lastSeenAt': span.end
-      });
+      const row: Record<string, Object> = {
+        'id': id, 'sessionKey': span.sessionKey || 'hmos:' + span.kind + ':' + id,
+        'pkg': span.pkg || '', 'name': span.name || '', 'fromAt': span.start, 'untilAt': span.end,
+        'lastSeenAt': span.lastSeenAt ?? span.end
+      };
+      putIf(row, 'title', span.title);
+      putIf(row, 'subtitle', span.subtitle);
+      writer.add('playback_rows', row);
     }
   }
 }
