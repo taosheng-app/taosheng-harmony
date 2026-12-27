@@ -21,6 +21,7 @@ import { AppColors } from '../common/AppUi';
 import { AppMotion } from '../common/AppMotion';
 import { BottomDock } from '../common/BottomDock';
 import { EventSheetHost } from '../common/EventSheet';
+import { LinkRequestHost } from '../common/link/LinkRequestHost';
 import { EnvFlaggedOverlay } from '../common/EnvFlaggedSheet';
 import { EventSheetReq, EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetHost } from '../common/ItemSheet';
@@ -73,6 +74,7 @@ struct MainShell {
   @StorageProp('homeSelActive') homeSelActive: boolean = false;
   /** 问问历史对话全屏打开时同样隐藏 Dock（原版全屏替换当前页）。 */
   @StorageProp('askHistOpen') askHistOpen: boolean = false;
+  private linkPrompt: boolean = false;
   @State sheetOpen: boolean = false;
   @State sheetKey: number = 0;
   @State sheetDay: string = '';
@@ -374,6 +376,7 @@ struct MainShell {
   }
 
   onBackPress(): boolean {
+    if (this.linkPrompt) return true;
     // 0) 软键盘可见：第一下返回只收键盘（本身已消费返回键，不再落到系统去退后台）。
     if (this.kbVisible) {
       this.hideKeyboard();
@@ -596,6 +599,9 @@ struct MainShell {
       }
 
       if (this.guideStep < 0) {
+        if (!this.sheetOpen && !this.itemOpen && !this.kbVisible && !this.memOverlayOpen && !this.askHistOpen) {
+          LinkRequestHost({ changed: (shown: boolean) => { this.linkPrompt = shown; } })
+        }
         EnvFlaggedOverlay()
       } else {
         OnboardingPage({

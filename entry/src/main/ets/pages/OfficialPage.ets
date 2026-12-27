@@ -6,6 +6,7 @@ import { AppFlags, Settings } from '../core/Settings';
 import { Digest } from '../core/Digest';
 import { Runtime } from '../core/Runtime';
 import { ServiceChoices } from '../common/official/ServiceChoices';
+import { LinkEntry } from '../common/link/LinkEntry';
 import { BalanceCard } from '../common/official/BalanceCard';
 import { DisclosureCard } from '../common/official/DisclosureCard';
 import { StoreCard } from '../common/official/StoreCard';
@@ -401,6 +402,9 @@ struct OfficialPage {
           Text($r('app.string.ui_of_pending')).fontSize(14).lineHeight(21).width('100%').fontColor(AppColors.sub)
           this.action($r('app.string.ui_of_bind'), 'bind')
         }
+      }
+      if (this.wallet.features.includes('agentLink')) {
+        LinkEntry()
       }
       if (this.store.plans.length || this.store.packs.length || this.store.redeem || this.store.miniProgram) {
         StoreCard({ view: this.store, busy: this.busy || this.offline, current: this.wallet.subscription,

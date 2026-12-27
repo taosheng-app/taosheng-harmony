@@ -24,6 +24,7 @@ import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { Settings } from '../core/Settings';
+import { AgentLink } from '../core/link/AgentLink';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { AtomicBatch } from '../core/AtomicBatch';
 import { SharedRecordings } from '../platform/SharedRecordings';
@@ -383,6 +384,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    try { AgentLink.shutdown(); } catch (_) {}
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onDestroy');
     // 正常走到这里才算“上次正常退出”；崩溃或被强杀时标记会留着，下次启动能看到。
     CrashLog.markStop(this.context);
@@ -493,6 +495,15 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  private async refreshAccount(): Promise<void> {
+    if (!AppStorage.get<boolean>('officialPageShown')) {
+      try { await OfficialAccount.get(this.context).foreground(); } catch (_) {}
+    }
+    if (AppStorage.get<boolean>('appForeground') && !this.recoveryBlocked) {
+      await AgentLink.foreground(this.context);
+    }
+  }
+
   onForeground(): void {
     // Ability has brought to foreground
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
@@ -506,10 +517,8 @@ export default class EntryAbility extends UIAbility {
       return;
     }
     // 官方服务页自行处理微信回跳和待确认的绑定，避免两处同时消费同一张绑定单。
-    if (AppStorage.get<boolean>('appForeground') && !AppStorage.get<boolean>('officialPageShown')) {
-      try {
-        OfficialAccount.get(this.context).foreground().catch(() => {});
-      } catch (_) {}
+    if (AppStorage.get<boolean>('appForeground')) {
+      this.refreshAccount().catch(() => {});
     }
     if (Runtime.calTestMode === '2') {
       PhoneCalendar.remove(this.context, 'selftest|日历自检').then((ok: boolean) => {

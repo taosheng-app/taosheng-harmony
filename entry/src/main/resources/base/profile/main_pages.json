@@ -20,6 +20,7 @@
     "pages/UpdatePage",
     "pages/FeedbackPage",
     "pages/OfficialPage",
+    "pages/AgentLinkPage",
     "pages/ChannelPage",
     "pages/AboutPage",
     "pages/QuietPage",

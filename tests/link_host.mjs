@@ -73,3 +73,47 @@ export function packHost(patch={}) {
   const packs=linkModule('LinkPacks','LinkPacks',{...deps,...docs})
   return {...docs,...packs,results,deps}
 }
+
+export const wire=linkModule('LinkWire','LinkFailure LinkEvents displayName readTicket linkList',{...rules,asText})
+export const ticket=(options={})=>wire.readTicket(JSON.stringify({
+  access:'member',ticket:'mock',expiresAt:Date.now()+900000,memberUntil:Date.now()+3600000,maxLinks:5,
+  relay:'https://relay.example.invalid/v1/relay',public:'https://example.invalid/c',...options
+}))
+export function relayHost(createHttp,patch={}) {
+  const http={createHttp,RequestMethod:{GET:'GET',POST:'POST',DELETE:'DELETE'},HttpDataType:{STRING:1}}
+  return linkModule('LinkRelay','LinkRelay LinkTransfer',{...wire,...rules,utf8,hexDigest,http,
+    setTimeout,clearTimeout,setInterval,clearInterval,...patch})
+}
+
+export function agentHost(ctx,transport,patch={}) {
+  const secrets=new Map(),files=new Map(),app=new Map()
+  const DeviceVault={
+    put(scope,value) {
+      const ref=randomBytes(20).toString('hex')
+      secrets.set(ref,{scope,value})
+      return ref
+    },
+    get(scope,ref) { const record=secrets.get(ref);assert.equal(record?.scope,scope);return record.value },
+    release:ref=>secrets.delete(ref)
+  }
+  const account={accepted:true,removed:false,moved:false,consent:'test',version:0,
+    wallet:{supportId:'TS-AAAA-BBBB',features:['agentLink']},
+    api:{request:async request=>{
+      assert.equal(request.path,'/v1/link/ticket')
+      return JSON.stringify(ticket())
+    }},reconcile:async()=>{}}
+  class DeviceFiles {
+    read(name) { return files.get(name)??'' }
+    write(name,value) { files.set(name,value) }
+  }
+  const deps={...rules,...crypt,...wire,...packHost(),...transport,DeviceFiles,DeviceVault,
+    AppStorage:{setOrCreate:(k,v)=>app.set(k,v)},OfficialAccount:{get:()=>account},
+    setTimeout,clearTimeout,setInterval,clearInterval,...patch}
+  const use=(file,names)=>Object.assign(deps,linkModule(file,names,{...deps}))
+  use('LinkVault','LinkVault')
+  use('LinkState','listAgents emptyLinkState publishProgress linkSizes')
+  use('LinkChannel','LinkChannel')
+  use('AgentLink','AgentLink')
+  const create=()=>new deps.AgentLink(ctx)
+  return {secrets,files,app,account,create,agent:create(),deps}
+}
