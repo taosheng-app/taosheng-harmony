@@ -126,6 +126,11 @@
     {"name": "ui_of_relay_tip", "value": "The service provides the regions and processor details."},
     {"name": "ui_of_activate", "value": "Choose tasks"},
     {"name": "ui_of_new_credit", "value": "Available credits updated"},
-    {"name": "ui_of_tr_credit", "value": "This period"}
+    {"name": "ui_of_tr_credit", "value": "This period"},
+    {"name": "ui_of_shared", "value": "Link Android and HarmonyOS to the same WeChat account in 涛声工具箱 to share credits."},
+    {"name": "ui_of_granted", "value": "{0} credits added for linking WeChat"},
+    {"name": "ui_of_now", "value": "Available now: {0} credits"},
+    {"name": "ui_of_new_number", "value": "You joined an existing account. Your support ID is now {0}."},
+    {"name": "ui_of_delay", "value": "If you’ve paid and your credits haven’t appeared yet, refresh the balance shortly."}
   ]
 }

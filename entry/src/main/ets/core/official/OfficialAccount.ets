@@ -36,6 +36,7 @@ export class OfficialAccount {
   private state: LocalAccount;
   private generation: number = 0;
   private changing: boolean = false;
+  private syncing: boolean = false;
   private catalogNotices: ServiceNotice[] = [];
   private sale: StoreView = emptyStore();
   private shown?: Disclosure;
@@ -280,13 +281,17 @@ export class OfficialAccount {
   }
 
   async resumeBinding(): Promise<Binding | undefined> {
+    if (!this.accepted || this.changing) return undefined;
     const saved = this.box.pending();
-    if (!saved || this.changing) return undefined;
+    if (!saved) return undefined;
+    const epoch = this.generation;
     this.enter();
     try {
       const b = await this.box.status(saved);
-      if (b.status === 'bound') await this.refresh(false, true);
-      if (b.status !== 'pending') this.box.clear();
+      if (epoch !== this.generation || !this.accepted) return undefined;
+      // 同一钱包首次绑定保留本机模型选择。加入其他钱包时由 accept 按支持编号暂停。
+      if (b.status === 'bound') await this.refresh(false, !this.wallet.supportId);
+      if (b.status !== 'pending' && this.consent) this.box.clear();
       return b;
     } catch (e) {
       if (['BIND_EXPIRED', 'BIND_CANCELLED', 'NOT_FOUND'].includes((e as ServiceFailure).code)) this.box.clear();
@@ -334,12 +339,31 @@ export class OfficialAccount {
     }
   }
 
+  /** 普通页面回到前台时只读取已授权设备的余额，绝不新建身份或开启服务。 */
+  async foreground(): Promise<void> {
+    if (this.syncing || this.changing || !this.accepted || !this.api.registered()) return;
+    this.syncing = true;
+    try {
+      if (this.pending) {
+        try {
+          if ((await this.resumeBinding())?.status === 'bound') return;
+        } catch (e) {
+          if (this.pending) throw e as Error;
+        }
+      }
+      if (this.accepted) await this.reconcile();
+    } finally {
+      this.syncing = false;
+    }
+  }
+
   async reconcile(): Promise<void> {
-    if (!this.api.registered() || !this.consent || this.removed || this.moved) return;
+    if (!this.consent || this.removed || this.moved || !this.api.registered()) return;
+    const epoch = this.generation;
     try {
       if (this.accepted) await this.checkout.reconcile();
     } finally {
-      await this.refresh();
+      if (epoch === this.generation && this.consent) await this.refresh();
     }
   }
 }

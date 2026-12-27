@@ -187,3 +187,81 @@ test('new receipts survive stale wallet responses, consent changes, and daily ac
   assert.equal(usage.digest,5)
   assert.throws(()=>h.parseLedger('{"next":"2026-01-02","days":[]}'),/INVALID_REPLY/)
 })
+
+test('foreground is opt-in, reads the shared balance once, and treats a higher revision alone as no new points', async () => {
+  let server = { ...initial }
+  const {account,host,fresh} = fixture(req => req.path === '/v1/wallet' ? { body: server } : undefined)
+  await account.foreground()
+  assert.equal(host.requests.length,0)
+  await ready(account)
+  const next = fresh()
+  const before = host.requests.length
+  server = { ...initial, revision: 8 }
+  await Promise.all([next.foreground(),next.foreground(),next.foreground()])
+  assert.equal(host.requests.length,before+1)
+  assert.equal(host.requests.at(-1).path,'/v1/wallet')
+  assert.equal(next.wallet.remaining,initial.paidMillicredits)
+  server = { ...initial, revision: 9, paidMillicredits: 4100 }
+  await next.foreground()
+  assert.equal(next.wallet.paid,4100)
+  server = { ...initial, revision: 8 }
+  await next.foreground()
+  assert.equal(next.wallet.paid,4100)
+  next.revoke()
+  const count = host.requests.length
+  await next.foreground()
+  assert.equal(host.requests.length,count)
+  assert.equal(host.state.registrations,1)
+})
+
+test('a pending first link survives process death and keeps choices for the same wallet only', async () => {
+  const bindId = 'y'.repeat(30)
+  let removed = false
+  const { account, fresh, host } = fixture(req => {
+    if (req.path === '/v1/bind/status') return {body:{status:'cancelled'}}
+    if (req.path === '/v1/bind/start') return {body:{
+      mime:'image/png', imageBase64:Buffer.from('89504e470d0a1a0a','hex').toString('base64'),
+      checkCode:'0145', bindId, expiresAt:Date.now()+60000
+    }}
+    if (req.path.endsWith('bindId='+bindId)) return {body:{status:'bound',deviceCount:2}}
+    if (req.path === '/v1/wallet' && removed) return {status:403, body:{error:{code:'DEVICE_REMOVED'}}}
+  })
+  await ready(account)
+  account.choose('ask',true)
+  await account.toolbox(true)
+  const next=fresh()
+  const before=host.requests.length
+  await next.foreground()
+  assert.deepEqual(host.requests.slice(before).map(r=>r.path),['/v1/bind/status?bindId='+bindId,'/v1/wallet'])
+  assert.ok(!next.pending && next.selected('ask') && !next.needsReview)
+  removed=true
+  await assert.rejects(next.foreground(),/DEVICE_REMOVED/)
+  assert.ok(next.removed && !next.selected('ask') && next.paused('ask'))
+  assert.equal(next.wallet.revision,-1)
+  const count=host.requests.length
+  await next.foreground()
+  assert.equal(count,host.requests.length)
+})
+
+test('revoking consent mid-refresh discards the reply and never restarts the old identity', async () => {
+  const started=Promise.withResolvers()
+  const resume=Promise.withResolvers()
+  let block=false
+  const {account:s,host}=fixture(async req=>{
+    if (block && req.path==='/v1/wallet') {
+      started.resolve()
+      await resume.promise
+      return {body:{...initial,revision:9,paidMillicredits:6000}}
+    }
+  })
+  await ready(s)
+  block=true
+  const refreshing=s.foreground()
+  await started.promise
+  s.revoke()
+  resume.resolve()
+  await refreshing
+  assert.equal(s.wallet.revision,initial.revision)
+  assert.equal(s.accepted,false)
+  assert.equal(host.state.registrations,1)
+})

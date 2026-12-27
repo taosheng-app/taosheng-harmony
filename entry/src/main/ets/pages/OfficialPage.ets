@@ -29,7 +29,6 @@ struct OfficialPage {
   private account: OfficialAccount = OfficialAccount.get(this.ctx);
   private scroll: Scroller = new Scroller();
   private shown: boolean = false;
-  private returning: boolean = false;
   private redeemRequested: boolean = false;
   @StorageProp('appForeground') @Watch('focusChanged') foreground: boolean = true;
   @State digest: boolean = false;
@@ -61,6 +60,7 @@ struct OfficialPage {
 
   aboutToAppear(): void {
     this.shown = true;
+    AppStorage.setOrCreate<boolean>('officialPageShown', true);
     const params = router.getParams() as Record<string, string>;
     this.redeemRequested = params?.['action'] === 'redeem';
     this.sync();
@@ -68,7 +68,10 @@ struct OfficialPage {
     else if (this.redeemRequested) this.privacy();
   }
 
-  aboutToDisappear(): void { this.shown = false; }
+  aboutToDisappear(): void {
+    this.shown = false;
+    AppStorage.setOrCreate<boolean>('officialPageShown', false);
+  }
 
   onBackPress(): boolean {
     this.back();
@@ -76,10 +79,8 @@ struct OfficialPage {
   }
 
   private focusChanged(): void {
-    if (this.foreground && this.shown && this.returning && !this.page) {
-      this.returning = false;
-      this.reload();
-    }
+    if (!this.foreground || !this.shown || !this.account.consent) return;
+    if (this.page !== 'bind' && this.page !== 'buy' && this.page !== 'privacy') this.reload();
   }
 
   private sync(): void {
@@ -180,9 +181,9 @@ struct OfficialPage {
       } else if (action === 'claim') {
         await this.account.credit();
         this.tip = UiLanguage.text($r('app.string.ui_of_credit_done'));
-      } else {
-        if (this.account.pending) await this.account.resumeBinding();
-        await this.account.reconcile();
+      } else if (action !== 'linked') {
+        const resumed = this.account.pending ? await this.account.resumeBinding() : undefined;
+        if (resumed?.status !== 'bound') await this.account.reconcile();
       }
       this.sync();
       this.offline = false;
@@ -280,7 +281,6 @@ struct OfficialPage {
         this.close(UiLanguage.text($r('app.string.ui_of_credit_done')));
       } else if (this.store.web) {
         const link = this.account.purchaseLink();
-        this.returning = true;
         await this.open(link);
       } else if (this.store.miniProgram) {
         this.show('buy');
@@ -413,6 +413,7 @@ struct OfficialPage {
         SectionCard({ title: $r('app.string.ui_of_bound'), hint: this.binding.maskedOpenid }) {
           Text(UiLanguage.text($r('app.string.ui_of_devices'), [String(this.binding.deviceCount ?? 1)]))
             .fontSize(14).width('100%').fontColor(AppColors.sub)
+          Text($r('app.string.ui_of_shared')).fontSize(13).lineHeight(20).width('100%').fontColor(AppColors.sub)
         }
       }
       this.accountCard()
@@ -462,7 +463,7 @@ struct OfficialPage {
             })
           } else if (this.page === 'bind' || this.page === 'buy') {
             ToolboxCard({ buy: this.page === 'buy', onFinish: () => { this.close(); },
-              onChanged: () => { this.reload(); } })
+              onChanged: () => { this.reload('linked'); } })
           } else if (this.page === 'new') {
             SectionCard({ title: $r('app.string.ui_of_new') }) {
               Text($r('app.string.ui_of_new_note')).fontSize(14).lineHeight(21).fontColor(AppColors.text)

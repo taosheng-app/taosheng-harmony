@@ -126,6 +126,11 @@
     {"name": "ui_of_relay_tip", "value": "地区和处理方信息由服务端提供。"},
     {"name": "ui_of_activate", "value": "选择使用场景"},
     {"name": "ui_of_new_credit", "value": "已更新可用点数"},
-    {"name": "ui_of_tr_credit", "value": "本期可用"}
+    {"name": "ui_of_tr_credit", "value": "本期可用"},
+    {"name": "ui_of_shared", "value": "安卓和鸿蒙在「涛声工具箱」绑定同一个微信后，共用点数。"},
+    {"name": "ui_of_granted", "value": "绑定赠送的 {0} 点已到账"},
+    {"name": "ui_of_now", "value": "当前可用 {0} 点"},
+    {"name": "ui_of_new_number", "value": "已加入原有账户，当前支持编号为 {0}。"},
+    {"name": "ui_of_delay", "value": "如已付款但点数尚未更新，请稍后刷新余额。"}
   ]
 }

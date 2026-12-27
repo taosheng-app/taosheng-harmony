@@ -126,6 +126,11 @@
     {"name": "ui_of_relay_tip", "value": "地區和處理方資訊由服務端提供。"},
     {"name": "ui_of_activate", "value": "選擇使用場景"},
     {"name": "ui_of_new_credit", "value": "已更新可用點數"},
-    {"name": "ui_of_tr_credit", "value": "本期可用"}
+    {"name": "ui_of_tr_credit", "value": "本期可用"},
+    {"name": "ui_of_shared", "value": "Android 和鴻蒙在「濤聲工具箱」綁定同一個微信後，共用點數。"},
+    {"name": "ui_of_granted", "value": "綁定贈送的 {0} 點已入帳"},
+    {"name": "ui_of_now", "value": "目前可用 {0} 點"},
+    {"name": "ui_of_new_number", "value": "已加入原有帳戶，目前支援編號為 {0}。"},
+    {"name": "ui_of_delay", "value": "如已付款但點數尚未更新，請稍後重新整理餘額。"}
   ]
 }

@@ -24,6 +24,7 @@ import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { Settings } from '../core/Settings';
+import { OfficialAccount } from '../core/official/OfficialAccount';
 import { AtomicBatch } from '../core/AtomicBatch';
 import { SharedRecordings } from '../platform/SharedRecordings';
 import { ImportLibrary } from '../core/imports/ImportLibrary';
@@ -503,6 +504,12 @@ export default class EntryAbility extends UIAbility {
     this.restoreReady.then((): void => {
     if (this.recoveryBlocked) {
       return;
+    }
+    // 官方服务页自行处理微信回跳和待确认的绑定，避免两处同时消费同一张绑定单。
+    if (AppStorage.get<boolean>('appForeground') && !AppStorage.get<boolean>('officialPageShown')) {
+      try {
+        OfficialAccount.get(this.context).foreground().catch(() => {});
+      } catch (_) {}
     }
     if (Runtime.calTestMode === '2') {
       PhoneCalendar.remove(this.context, 'selftest|日历自检').then((ok: boolean) => {

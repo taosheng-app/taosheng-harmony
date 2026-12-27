@@ -86,6 +86,7 @@ export class Toolbox {
     const b = JSON.parse(await this.api.request({ path: path })) as Binding;
     if (!b || !['pending', 'bound', 'expired', 'cancelled'].includes(b.status) ||
       (b.maskedOpenid !== undefined && typeof b.maskedOpenid !== 'string') ||
+      (b.deviceCount !== undefined && !validAmount(b.deviceCount)) ||
       !validAmount(b.giftCredits ?? 0) || !validAmount(b.grantedCredits ?? 0)) throw new ServiceFailure('INVALID_REPLY');
     return b;
   }

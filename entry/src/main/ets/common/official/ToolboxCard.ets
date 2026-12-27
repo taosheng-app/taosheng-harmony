@@ -3,6 +3,7 @@ import { AppColors, SectionCard } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { MiniCode, blankCode, Binding } from '../../core/official/Toolbox';
 import { OfficialAccount } from '../../core/official/OfficialAccount';
+import { amount } from '../../core/official/Wallet';
 import { codeCountdown, explain } from '../../core/official/OfficialText';
 import { saveMiniCode } from '../../core/official/ServiceFiles';
 
@@ -17,16 +18,22 @@ export struct ToolboxCard {
   @State error: string = '';
   @State code: MiniCode = blankCode();
   @State bound: boolean = false;
+  @State balance: string = '';
+  @State grant: number = 0;
+  @State joined: string = '';
   @State now: number = 0;
   private ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   private account: OfficialAccount = OfficialAccount.get(this.ctx);
   private interval: number = -1;
+  private retry: number = -1;
+  private previousId: string = '';
   private last: number = 0;
   private active: boolean = false;
   private checking: boolean = false;
 
   aboutToAppear(): void {
     this.active = true;
+    this.previousId = this.account.wallet.supportId;
     this.now = Date.now();
     this.open(false);
     this.interval = setInterval(() => {
@@ -39,26 +46,54 @@ export struct ToolboxCard {
 
   aboutToDisappear(): void {
     this.active = false;
+    this.stopRetry();
     if (this.interval >= 0) clearInterval(this.interval);
     this.interval = -1;
     this.code = blankCode();
   }
 
-  private activity(): void {
-    if (!this.active || !this.foreground) return;
-    if (this.code.expiresAt > 0) this.check();
-    else if (this.code.store || this.bound) this.returned();
+  private stopRetry(): void {
+    if (this.retry >= 0) clearTimeout(this.retry);
+    this.retry = -1;
   }
 
-  private async returned(): Promise<void> {
-    if (this.checking || this.busy) return;
+  private activity(): void {
+    this.stopRetry();
+    if (!this.active || !this.foreground) return;
+    if (this.code.expiresAt > 0) this.check();
+    else if (this.buy && (this.code.store || this.bound)) this.returned(0);
+  }
+
+  private updateBalance(): void {
+    const wallet = this.account.wallet;
+    this.balance = wallet.revision >= 0 ? UiLanguage.text($r('app.string.ui_of_now'), [amount(wallet.remaining)]) : '';
+  }
+
+  private async returned(attempt: number): Promise<void> {
+    if (!this.active || !this.foreground || this.checking || this.busy) return;
     this.checking = true;
-    const previous = this.account.wallet.revision;
+    const before = this.account.wallet;
     try {
       await this.account.reconcile();
-      if (this.active && this.account.wallet.revision !== previous) this.onFinish();
+      if (!this.active) return;
+      this.error = '';
+      this.updateBalance();
+      const current = this.account.wallet;
+      if (this.account.removed || this.account.moved || before.supportId !== current.supportId) {
+        this.onFinish();
+        return;
+      }
+      // 查余额本身也会改变 revision。只展示服务端余额，给延迟到账留两次短暂复查。
+      if (attempt < 2 && this.foreground && current.paid <= before.paid &&
+        current.expiresAt <= before.expiresAt && current.queue.length <= before.queue.length) {
+        this.retry = setTimeout(() => { this.returned(attempt + 1); }, attempt === 0 ? 3000 : 9000);
+      }
     } catch (e) {
-      if (this.active) this.error = explain(e as Error);
+      if (this.active) {
+        this.error = explain(e as Error);
+        this.balance = '';
+        if (this.account.removed || this.account.moved) this.onFinish();
+      }
     } finally {
       this.checking = false;
     }
@@ -66,6 +101,7 @@ export struct ToolboxCard {
 
   private async open(again: boolean): Promise<void> {
     if (this.busy || this.checking) return;
+    this.stopRetry();
     this.busy = true;
     this.error = '';
     this.note = '';
@@ -73,6 +109,8 @@ export struct ToolboxCard {
       const code = await this.account.toolbox(this.buy, again);
       if (this.active) {
         this.bound = false;
+        this.balance = '';
+        if (code.store) this.updateBalance();
         this.code = code;
         this.last = 0;
         this.now = Date.now();
@@ -96,8 +134,16 @@ export struct ToolboxCard {
       this.code = blankCode();
       if (result.status === 'bound') {
         this.bound = true;
+        this.grant = result.grantedCredits ?? 0;
+        const id = this.account.wallet.supportId;
+        this.joined = this.previousId && this.previousId !== id ? id : '';
+        this.updateBalance();
         this.note = '';
         this.onChanged();
+        if (this.buy && this.foreground) {
+          this.stopRetry();
+          this.retry = setTimeout(() => { this.returned(1); }, 3000);
+        }
       } else {
         this.error = result.status === 'expired' ? UiLanguage.text($r('app.string.ui_of_expired')) : UiLanguage.text($r('app.string.ui_of_cancelled'));
       }
@@ -143,6 +189,13 @@ export struct ToolboxCard {
       }
       if (this.bound) {
         Text($r('app.string.ui_of_success')).fontSize(22).fontWeight(600).fontColor(AppColors.primary)
+        if (this.grant) {
+          Text(UiLanguage.text($r('app.string.ui_of_granted'), [String(this.grant)]))
+            .fontSize(16).fontWeight(600).fontColor(AppColors.primary)
+        }
+        if (this.joined) {
+          Text(UiLanguage.text($r('app.string.ui_of_new_number'), [this.joined])).fontSize(14).lineHeight(21).fontColor(AppColors.sub)
+        }
         if (this.buy) {
           Text($r('app.string.ui_of_mini_note')).fontSize(14).fontColor(AppColors.sub).lineHeight(22)
           Button($r('app.string.ui_of_continue')).width('100%').fontColor(AppColors.onAction).backgroundColor(AppColors.action)
@@ -177,6 +230,15 @@ export struct ToolboxCard {
         }
         Button($r('app.string.ui_of_wechat')).width('100%').height(44).backgroundColor(AppColors.fill).fontColor(AppColors.text)
           .onClick(() => { this.wechat(); })
+      }
+      if (this.bound || this.code.store || this.code.expiresAt) {
+        Text($r('app.string.ui_of_shared')).fontSize(13).lineHeight(20).width('100%').fontColor(AppColors.sub)
+      }
+      if (this.balance) {
+        Text(this.balance).fontSize(17).fontWeight(600).fontColor(AppColors.text).width('100%')
+        if (this.buy) {
+          Text($r('app.string.ui_of_delay')).fontSize(13).lineHeight(20).fontColor(AppColors.sub).width('100%')
+        }
       }
       if (!this.busy && (!this.bound || this.buy)) {
         Text(this.bound ? $r('app.string.ui_of_rebuy') : $r('app.string.ui_of_again')).fontSize(14).fontColor(AppColors.primary).padding(8)
