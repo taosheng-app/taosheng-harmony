@@ -64,6 +64,8 @@ const DIRS: DirSpec[] = [
   { key: 'before-restore', label: '安全副本', hint: '恢复前保留的副本及事务记录', purgeable: false },
   { key: 'backups', label: '本地备份包', hint: '整包 zip，保留最近 3 份', purgeable: false },
   { key: 'diary', label: '日回顾', hint: '每日一段自述式回顾', purgeable: false },
+  { key: 'om', label: '麒麟 NPU 通用模型', hint: '可在离线模型中单独移除', purgeable: false },
+  { key: 'om128', label: '麒麟 NPU 短句加速', hint: '可在离线模型中单独移除', purgeable: false },
   { key: 'sleep-model', label: '夜间模型', hint: '鼾声/环境音模型文件，删了要重新下发', purgeable: false },
   { key: 'voiceprint', label: '声纹样本', hint: '注册声纹的特征与样本', purgeable: false },
 ];

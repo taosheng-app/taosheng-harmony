@@ -18,11 +18,16 @@ import check_hap
 class NpuPackage(unittest.TestCase):
     def test_layout(self):
         source = (ROOT / "entry/src/main/ets/workers/LocalAsrWorker.ets").read_text()
+        download = (ROOT / "entry/src/main/ets/core/NpuManifest.ets").read_text()
         for key, sizes in check_hap.OM_LAYOUT.items():
             suffix = "128" if key.endswith("128") else ""
             expr = rf"const NPU_OM{suffix}_SIZES: number\[\] = \[([0-9, ]+)\]"
             values = re.search(expr, source).group(1)
             self.assertEqual(tuple(map(int, values.split(","))), sizes)
+            name = "SHORT" if suffix else "GENERAL"
+            block = download.split(f"const {name}: NpuShard[] = [", 1)[1].split("];", 1)[0]
+            entries = re.findall(r"size: (\d+), sha: '([a-f0-9]{64})'", block)
+            self.assertEqual(tuple(int(size) for size, _ in entries), sizes)
 
     def run_check(self, names, bad=False, manifest=True):
         with tempfile.TemporaryDirectory() as work:

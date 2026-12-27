@@ -46,6 +46,7 @@ export const npuInit: (omDir: string, tokensText: string, flags?: string, shortD
 export const npuTranscribe: (samples: Float32Array) => string;
 
 /** 生产：查询 NPU 引擎加载状态。 */
+export const npuDevice: () => string;
 export const npuStatus: () => string;
 
 /** 生产：释放 NPU 模型与张量（worker 释放前调用）。 */

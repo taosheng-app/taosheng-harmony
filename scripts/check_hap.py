@@ -40,7 +40,7 @@ def check_npu(hap: zipfile.ZipFile, sums: Path | None) -> None:
     entries = [f for f in hap.infolist()
                if f.filename.startswith(RAW) and f.filename.lower().endswith(".om")]
     if not entries and sums is None:
-        print("INFO  未包含麒麟 OM，本包只可验收 CPU 本地转写")
+        print("INFO  未内置麒麟 OM，默认使用 CPU。按需下载与 NPU 推理须另行核实")
         return
     sizes = {f.filename[len(RAW):]: f.file_size for f in entries}
     if len(sizes) != len(entries):

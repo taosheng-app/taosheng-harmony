@@ -58,6 +58,7 @@ void RegisterTaoAccelerators(napi_env env, napi_value exports)
             Bind(env, exports, name, UnavailableAsync);
         }
         Bind(env, exports, "npuInit", Unavailable);
+        Bind(env, exports, "npuDevice", Unavailable);
         Bind(env, exports, "npuStatus", Unavailable);
         Bind(env, exports, "npuTranscribe", Unavailable);
         Bind(env, exports, "npuRelease", Release);

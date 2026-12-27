@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "ui_npu_cpu", "value": "CPU models are included and release memory after 6 minutes of inactivity."},
+    {"name": "ui_npu_title", "value": "Kirin NPU acceleration"},
+    {"name": "ui_npu_hint", "value": "Optional download. Use Wi-Fi if possible. Tested on Kirin 8020A only. CPU recognition remains available if loading fails."},
+    {"name": "ui_npu_both", "value": "Both models are installed. Run the audio test below to check the active engine."},
+    {"name": "ui_npu_one", "value": "General model installed. Run the audio test to confirm NPU use before adding short speech acceleration."},
+    {"name": "ui_npu_stop", "value": "Pause download"},
+    {"name": "ui_npu_auto", "value": "Select automatic language detection to use the NPU."},
+    {"name": "ui_npu_space", "value": "Leave 2 GB free after downloading for app updates and recordings."},
+    {"name": "ui_npu_retry", "value": "Download or verification failed. Retry to resume from verified parts."},
+    {"name": "ui_npu_short", "value": "Add short speech acceleration · 937 MB"},
+    {"name": "ui_npu_base", "value": "Download general model · 938 MB"},
+    {"name": "ui_npu_remove", "value": "Remove NPU models"},
+    {"name": "ui_npu_remove_short", "value": "Remove short speech acceleration only"},
+    {"name": "ui_npu_confirm", "value": "Only downloaded model files and partial downloads will be removed. Recordings and text are kept. The next transcription uses the remaining models."},
+    {"name": "ui_npu_blocked", "value": "Pause the download and retry removal."},
+    {"name": "ui_npu_failed", "value": "Some files could not be removed. Try again later."}
+  ]
+}

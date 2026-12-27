@@ -88,10 +88,13 @@ export class LocalAsr {
     return LocalAsr.ready;
   }
 
+  // Invalidate only the next worker selection. Never interrupt an active recording or decode.
+  static modelRevision: number = 0;
+
   private static optsKey(tier: number | undefined, language: string | undefined): string {
     const useTier: number = tier !== undefined && tier > 0 ? tier : Runtime.tier;
     const useLang: string = LocalAsr.resolveLang(language);
-    return `${useTier}:${Runtime.numThreads}:${Runtime.arenaOff ? 1 : 0}:${useLang}`;
+    return `${useTier}:${Runtime.numThreads}:${Runtime.arenaOff ? 1 : 0}:${useLang}:${LocalAsr.modelRevision}`;
   }
 
   private static resolveTier(tier: number | undefined): number {

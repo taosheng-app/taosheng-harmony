@@ -1,3 +1,4 @@
+import { NpuPacks } from '../core/NpuPacks';
 import { common } from '@kit.AbilityKit';
 import { statfs } from '@kit.CoreFileKit';
 import { AppColors } from '../common/AppUi';
@@ -22,7 +23,7 @@ const KINDS: StorageKind[] = [
   { id: 'audio', title: $r('app.string.ui_store_audio'), hint: $r('app.string.ui_store_audio_hint'),
     tint: '#F07B2E', folders: ['segments', 'sessions'] },
   { id: 'models', title: $r('app.string.ui_store_models'), hint: $r('app.string.ui_store_models_hint'),
-    tint: '#5B5BD6', folders: ['sleep-model'] },
+    tint: '#5B5BD6', folders: ['sleep-model', 'om', 'om128'] },
   { id: 'records', title: $r('app.string.ui_store_records'), hint: $r('app.string.ui_store_records_hint'),
     tint: '#3B82C4', folders: ['transcripts', 'digest', 'diary', 'sleep', 'location'] },
   { id: 'safety', title: $r('app.string.ui_store_safety'), hint: $r('app.string.ui_store_safety_hint'),
@@ -46,6 +47,8 @@ export struct StoragePanel {
   @State message: string = '';
   @State sheetId: string = '';
   @State open: boolean = false;
+  @State npuBytes: number = 0;
+  @State shortBytes: number = 0;
   private seq: number = 0;
 
   aboutToAppear(): void {
@@ -70,6 +73,8 @@ export struct StoragePanel {
       const index: number = KINDS.findIndex((group: StorageKind) => group.folders.includes(row.key));
       sizes[index >= 0 ? index : KINDS.length - 1] += row.bytes;
     }
+    this.shortBytes = rows.find((r: UsageRow) => r.key === 'om128')?.bytes ?? 0;
+    this.npuBytes = this.shortBytes + (rows.find((r: UsageRow) => r.key === 'om')?.bytes ?? 0);
     this.sizes = sizes;
     this.total = total;
   }
@@ -102,6 +107,25 @@ export struct StoragePanel {
   }
 
   @State removable: number = 0;
+
+  private removeNpu(shortOnly: boolean): void {
+    AlertDialog.show({
+      title: UiLanguage.text(shortOnly ? $r('app.string.ui_npu_remove_short') : $r('app.string.ui_npu_remove')),
+      message: UiLanguage.text($r('app.string.ui_npu_confirm')),
+      primaryButton: { value: $r('app.string.ui_cancel'), action: () => {} },
+      secondaryButton: { value: $r('app.string.ui_imp_remove'), fontColor: AppColors.danger, action: () => {
+        this.open = false;
+        if (NpuPacks.busy) {
+          this.message = UiLanguage.text($r('app.string.ui_npu_blocked'));
+          return;
+        }
+        const ctx = getContext(this) as common.UIAbilityContext;
+        this.message = NpuPacks.remove(ctx.filesDir, shortOnly) ? '' : UiLanguage.text($r('app.string.ui_npu_failed'));
+        AppStorage.setOrCreate('npuRemoval', Date.now());
+        this.refresh();
+      } }
+    });
+  }
 
   private removeSafety(): void {
     const ctx = getContext(this) as common.UIAbilityContext;
@@ -158,6 +182,16 @@ export struct StoragePanel {
         this.modelRow($r('app.string.ui_st_asr'), 'SenseVoice · Paraformer')
         this.modelRow($r('app.string.ui_voiceprint'), 'CAMPPlus · pyannote')
         this.modelRow($r('app.string.ui_env'), 'Zipformer Small')
+        if (this.npuBytes > 0) {
+          if (this.shortBytes > 0 && this.shortBytes < this.npuBytes) {
+            Button(UiLanguage.text($r('app.string.ui_npu_remove_short')) + ' · ' + Storage.human(this.shortBytes))
+              .width('100%').height(40).fontColor(AppColors.primary).backgroundColor(AppColors.primarySoft)
+              .onClick(() => this.removeNpu(true))
+          }
+          Button(UiLanguage.text($r('app.string.ui_npu_remove')) + ' · ' + Storage.human(this.npuBytes))
+            .width('100%').height(40).fontColor(AppColors.danger).backgroundColor(AppColors.primarySoft)
+            .onClick(() => this.removeNpu(false))
+        }
         Text($r('app.string.ui_store_models_note')).fontSize(13).fontColor(AppColors.sub).lineHeight(19).width('100%')
         if (this.navigation.embedded) {
           Button($r('app.string.ui_st_change')).width('100%').height(44).fontColor(AppColors.primary)

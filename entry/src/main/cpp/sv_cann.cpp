@@ -2374,6 +2374,12 @@ napi_value NpuTranscribeNapi(napi_env env, napi_callback_info info)
     return MakeString(env, NpuTranscribe(samples.data(), static_cast<int>(samples.size())));
 }
 
+napi_value NpuDeviceNapi(napi_env env, napi_callback_info)
+{
+    std::string names;
+    return MakeString(env, FindHiaiDevice(&names) ? "HIAI_F" : "");
+}
+
 napi_value NpuStatusNapi(napi_env env, napi_callback_info info)
 {
     (void)info;
@@ -2401,6 +2407,7 @@ extern "C" __attribute__((visibility("default"))) void RegisterTaoCann(napi_env 
         {"cannDyn1", nullptr, Dyn1Napi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuInit", nullptr, NpuInitNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuTranscribe", nullptr, NpuTranscribeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"npuDevice", nullptr, NpuDeviceNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuStatus", nullptr, NpuStatusNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuRelease", nullptr, NpuReleaseNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
     };

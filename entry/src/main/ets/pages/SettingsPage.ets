@@ -59,6 +59,7 @@ import { ChannelList } from '../common/push/ChannelList';
 import { AppColors, AppMetrics, SectionCard } from '../common/AppUi';
 import { ThemeManager } from '../common/AppTheme';
 import { AppMotion } from '../common/AppMotion';
+import { NpuCard } from '../features/settings/NpuCard';
 import { SpeechLanguagePicker } from '../i18n/SpeechLanguagePicker';
 import { LanguageRow } from '../i18n/LanguageRow';
 import { UiLanguage } from '../i18n/UiLanguage';
@@ -4328,7 +4329,10 @@ export struct SettingsView {
             Text(this.localBackend !== '' ? `正在使用 ${this.localBackend}` : '可用下方样音测试本机识别').fontSize(10).fontColor(AppColors.success)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%')
-        Text('模型随安装包提供。CPU 模型空闲 6 分钟后释放内存。')
+        if (Runtime.tier === TIER_SENSE_VOICE) {
+          NpuCard({ language: this.localLang })
+        }
+        Text($r('app.string.ui_npu_cpu'))
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
         Button(this.asrTesting ? '测试中…' : '测试连接').height(34).fontSize(12).width('100%')
           .enabled(!this.asrTesting)
