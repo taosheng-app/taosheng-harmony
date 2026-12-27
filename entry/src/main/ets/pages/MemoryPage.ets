@@ -3,6 +3,7 @@
  * 四个页签：整理（事件 + 提取项）/ 待办（完成、撤回、新增、删除）/ 原文（跨天搜索与逐行回放）/ 文档（预览与重推）。
  * 事件读 digest，提取项读 items.json 永久归档；待办状态单独存 todos_state.json。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { TimelineSource } from '../features/timeline/TimelineSource';
 import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
 import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
@@ -33,7 +34,8 @@ import { ManualTodo, ManualTodoDraft, ManualTodoDrafts } from '../core/ManualTod
 import { Reminders, hasClock } from '../core/Reminders';
 import { PhoneCalendar, StrongCalendarSync } from '../core/PhoneCalendar';
 import { Rhythm, DayRhythm, RhythmBaseline } from '../core/Rhythm';
-import { checkMerge, mergeEvents, undoHint, MERGE_MAX_GAP_MS, MergeSpan } from '../core/Merge';
+import { RedoForm } from '../features/redo/RedoForm';
+import { redoDuration, redoResult } from '../features/redo/RedoChoices';
 import { Situation, SituationLine } from '../core/Situation';
 import { Diary, ReviewDoc, ReviewSection, ReviewLine } from '../core/Diary';
 import { DayDiary, DayDiaryGroups, DIARY_NOTE_CATS } from '../core/DayDiary';
@@ -50,10 +52,7 @@ import { Runtime } from '../core/Runtime';
 import { ThingsTab } from './ThingsView';
 import { TopicTab } from './TopicView';
 import { Privacy, PrivacyResult } from '../core/Privacy';
-import { Redo, RedoEstimate, RedoOutcome, RedoUndoInfo, REDO_DIGEST, REDO_TRANS, REDO_TRANS_DIGEST,
-  REDO_MAX_AGE_MS } from '../core/Redo';
-import { Providers, ProviderRec } from '../core/Providers';
-import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO } from '../core/AsrRouter';
+import { Redo, RedoOpts, RedoOutcome, RedoUndoInfo, REDO_MERGE, REDO_MAX_AGE_MS } from '../core/Redo';
 import { EnvSound } from '../core/EnvSound';
 import { EnvFlaggedStore } from '../common/EnvFlaggedSheet';
 import { Skills, SkillCard, SkillValue, SkillFieldDef, CardQuote, SkillDef } from '../core/Skills';
@@ -516,22 +515,14 @@ export struct MemoryView {
   /** D3 合并：选择态 / 已选 key（`from_to`，事件没有 id，用时间范围当身份）/ 撤销快照 */
   @State mergeMode: boolean = false;
   @State mergeSel: string[] = [];
-  @State mergeUndo: DigestEvent[] = [];
-  /** 合并前的重点快照：撤销合并时原样还原，别把重点挂在已经不存在的区间上。 */
-  private mergeStarSnap: StarRec[] = [];
-  @State mergeNote: string = '';
   /** 选择模式用来干什么：'' 没进 'merge' 合并 / 'redo' 重做。两件事共用一套勾选 UI。 */
   @State pickFor: string = '';
   /** 重做面板：范围三档 + 估算 + 进行中的阶段文案。 */
   @State redoSheet: boolean = false;
-  @State redoScope: string = REDO_DIGEST;
-  @State redoEst: RedoEstimate | undefined = undefined;
   @State redoMsg: string = '';
   @State redoBusy: boolean = false;
-  /** 重做时选的转写来源：''=跟随全局当前；custom/doubao 覆盖。 */
-  @State redoAsrSource: string = '';
-  /** 重做时选的整理模型 id：''=主备默认。 */
-  @State redoLlmProviderId: string = '';
+  private redoDay: string = '';
+  private redoEvents: DigestEvent[] = [];
   /** 还能撤销的重做（一天内最近一次）：0 = 没有。 */
   @State undoAt: number = 0;
   @State undoTitle: string = '';
@@ -1310,8 +1301,6 @@ export struct MemoryView {
     this.digestMsg = '';
     this.mergeMode = false;
     this.mergeSel = [];
-    this.mergeUndo = [];
-    this.mergeNote = '';
     this.itemsShown = 20;
     this.exportFrom = d;
     this.exportTo = d;
@@ -1665,8 +1654,6 @@ export struct MemoryView {
     this.digestMsg = '';
     this.mergeMode = false;
     this.mergeSel = [];
-    this.mergeUndo = [];
-    this.mergeNote = '';
     this.itemsShown = 20;
     this.exportFrom = td;
     this.exportTo = td;
@@ -1992,7 +1979,6 @@ export struct MemoryView {
     this.pickFor = 'merge';
     this.mergeSel = [];
     this.eventEditIdx = -1;
-    this.mergeNote = '';
     this.redoSheet = false;
     log('event_merge_mode', `${this.day}:${this.events.length}`);
   }
@@ -2017,134 +2003,56 @@ export struct MemoryView {
     this.pickFor = 'redo';
     this.mergeSel = [];
     this.eventEditIdx = -1;
-    this.mergeNote = '';
     this.redoSheet = false;
     this.redoMsg = '';
     log('redo_pick_mode', `${this.day}:${this.events.length}`);
   }
 
   private openRedoSheet(): void {
-    const picked: DigestEvent[] = this.pickedEvents();
-    if (picked.length === 0) {
-      promptAction.showToast({ message: '先勾选要重做的事' });
+    if (this.redoBusy || this.busy) {
       return;
     }
-    const ctx = getContext() as common.UIAbilityContext;
-    Providers.load(ctx);
+    const picked = this.pickedEvents();
+    if (picked.length === 0) {
+      promptAction.showToast({ message: $r('app.string.ui_redo_pick_toast') });
+      return;
+    }
+    this.redoEvents = picked;
+    this.redoDay = this.day;
     this.redoSheet = true;
-    // 默认「只重新整理」：不动原话，最安全（原版 Sheet 默认也是这一档）
-    this.redoScope = REDO_DIGEST;
-    this.redoAsrSource = '';
-    this.redoLlmProviderId = '';
-    this.refreshRedoEst();
   }
 
-  private refreshRedoEst(): void {
-    if (!this.redoSheet) {
+  private async doRedo(scope: string, options: RedoOpts): Promise<void> {
+    if (this.redoBusy || this.busy) {
       return;
     }
     const ctx = getContext() as common.UIAbilityContext;
-    this.redoEst = Redo.estimate(ctx, this.day, this.pickedEvents(), this.redoScope);
-  }
-
-  private setRedoScope(scope: string): void {
-    if (this.redoBusy) {
-      return;
-    }
-    this.redoScope = scope;
-    this.refreshRedoEst();
-  }
-
-  private durOf(ms: number): string {
-    const sec: number = Math.round(ms / 1000);
-    if (sec < 60) {
-      return `${sec > 0 ? sec : 1} 秒`;
-    }
-    const m: number = Math.floor(sec / 60);
-    const s: number = sec % 60;
-    return s > 0 ? `${m} 分 ${s} 秒` : `${m} 分钟`;
-  }
-
-  /** 面板里的估算与提醒（对齐原版 RedoViews 的 estimate 文案）。 */
-  private redoEstLine(): string {
-    const e: RedoEstimate | undefined = this.redoEst;
-    if (e === undefined) {
-      return '';
-    }
-    const parts: string[] = [];
-    parts.push(`共 ${e.events} 件事 · ${e.lines} 行原话`);
-    if (this.redoScope !== REDO_DIGEST && e.audioMs > 0) {
-      parts.push(`录音 ${this.durOf(e.audioMs)}`);
-    }
-    if (e.etaMs > 0) {
-      parts.push(`预计约 ${this.durOf(e.etaMs)}`);
-    }
-    let line: string = parts.join(' · ');
-    if (this.redoScope !== REDO_DIGEST && e.expiredParts > 0) {
-      line += `\n其中 ${e.expiredParts} 段原声已清，只能保留原来的文字`;
-    }
-    if (this.redoScope !== REDO_DIGEST && e.editedLines > 0) {
-      line += `\n其中 ${e.editedLines} 句原话你手动改过，重新转写会换回机器识别的结果`;
-    }
-    if (this.redoScope !== REDO_TRANS && e.editedEvents > 0) {
-      line += `\n${e.editedEvents} 件事你手动改过，重做会覆盖你的修改`;
-    }
-    return line;
-  }
-
-  private async doRedo(): Promise<void> {
-    if (this.redoBusy) {
-      return;
-    }
-    const ctx = getContext() as common.UIAbilityContext;
-    const picked: DigestEvent[] = this.pickedEvents();
-    if (picked.length === 0) {
-      return;
-    }
     this.redoBusy = true;
-    this.redoMsg = '准备中…';
+    this.redoMsg = UiLanguage.text($r('app.string.ui_redo_prepare'));
     try {
-      const out: RedoOutcome = await Redo.run(ctx, this.day, picked, this.redoScope,
-        (stage: string) => {
-          this.redoMsg = stage;
-        },
-        { asrSource: this.redoAsrSource, llmProviderId: this.redoLlmProviderId });
-      this.redoBusy = false;
-      if (!out.ok) {
-        this.redoMsg = out.error;
-        log('redo_fail', `${this.day}:${out.error}`);
-        promptAction.showToast({ message: out.error });
-        return;
+      const out: RedoOutcome = await Redo.run(ctx, this.redoDay, this.redoEvents, scope,
+        (stage: string): void => { this.redoMsg = stage; }, options);
+      const result = out.ok ? redoResult(out, scope, this.redoEvents.length) : out.error;
+      if (out.ok) {
+        this.redoSheet = false;
+        if (this.day === this.redoDay) {
+          this.cancelMerge();
+          this.loadDay();
+          this.digestMsg = result;
+        }
       }
-      this.redoSheet = false;
-      this.mergeMode = false;
-      this.mergeSel = [];
-      this.pickFor = '';
-      this.redoMsg = '';
-      this.digestMsg = this.redoDoneText(out.events, out.parts, out.expired, out.items, this.redoScope);
-      this.loadDay();
-      promptAction.showToast({ message: `已重做 ${picked.length} 件事` });
-    } catch (e) {
+      promptAction.showToast({ message: result });
+    } catch (_) {
+      promptAction.showToast({ message: $r('app.string.ui_redo_failed_header') });
+    } finally {
       this.redoBusy = false;
-      this.redoMsg = (e as Error).message;
-      log('redo_error', `${this.day}:${e}`);
+      this.redoMsg = '';
     }
-  }
-
-  /** 完成提示。只重转写那档事件不动，不能笼统写「N 个事件」（真机显示过「0 个事件」）。 */
-  private redoDoneText(events: number, parts: number, expired: number, items: number,
-    scope: string): string {
-    const tail: string = (expired > 0 ? ` · ${expired} 段原声已清只保留文字` : '') +
-      (items > 0 ? ` · 新增 ${items} 条提取` : '');
-    if (scope === REDO_TRANS) {
-      return `重做完成：重转写 ${parts} 段，事件没动` + tail;
-    }
-    return `重做完成：${events} 个事件` + (parts > 0 ? ` · 重转写 ${parts} 段` : '') + tail;
   }
 
   private undoRedo(): void {
     const ctx = getContext() as common.UIAbilityContext;
-    const out: RedoOutcome = Redo.undo(ctx);
+    const out: RedoOutcome = Redo.undo(ctx, this.undoAt);
     if (!out.ok) {
       // 撤销窗口只有一次机会：时间过了或这一天又被改过，这张卡再怎么点也不会成功，
       // 留着只会让人反复去点（真机踩过：卡一直挂着，点了必然被拒）。
@@ -2160,87 +2068,9 @@ export struct MemoryView {
     this.undoAt = 0;
     this.undoTitle = '';
     this.undoScope = '';
-    this.digestMsg = `已撤销重做，回到 ${out.events} 个事件`;
+    this.digestMsg = UiLanguage.text($r('app.string.ui_redo_restored'));
     this.loadDay();
-    promptAction.showToast({ message: '已恢复到重做前' });
-  }
-
-  /**
-   * 事件的真实时间区间。`from/to` 是当天转写行号（1 起），必须换成毫秒再算间隙，
-   * 否则「相隔 30 分钟」的判据永远不成立（真机踩过：107 分钟的两件被合并）。
-   * 行数据缺失时给 0，宁可放过也不误拦。
-   */
-  private spanOf(e: DigestEvent): MergeSpan {
-    const rows: TranscriptRow[] = this.rows;
-    if (rows.length === 0) {
-      return { startMs: 0, endMs: 0 };
-    }
-    const ai: number = Math.max(0, Math.min(rows.length - 1, e.from - 1));
-    const bi: number = Math.max(0, Math.min(rows.length - 1, e.to - 1));
-    const a: TranscriptRow = rows[ai];
-    const b: TranscriptRow = rows[bi];
-    return { startMs: a.startMs, endMs: b.startMs + b.durMs };
-  }
-
-  /**
-   * 合并成一件并写回当天 digest。判据走 `checkMerge`（相邻间隙 < 30 分钟，照原版）；
-   * 原事件数组留一份快照，「撤销」就是把这一件拆回原来的几件。
-   */
-  private doMerge(): void {
-    const picked: DigestEvent[] = this.pickedEvents();
-    const spans: MergeSpan[] = [];
-    for (let i = 0; i < picked.length; i++) {
-      spans.push(this.spanOf(picked[i]));
-    }
-    const chk = checkMerge(spans);
-    if (!chk.ok) {
-      log('event_merge_reject', `${this.day}:${picked.length}:gapmin=${Math.round(chk.gapMs / 60000)}`);
-      promptAction.showToast({ message: chk.reason });
-      return;
-    }
-    const merged: DigestEvent | undefined = mergeEvents(picked);
-    if (merged === undefined) {
-      promptAction.showToast({ message: '这几件事没有可合并的内容' });
-      return;
-    }
-    const snapshot: DigestEvent[] = this.events.slice();
-    const kept: DigestEvent[] = [];
-    for (let i = 0; i < this.events.length; i++) {
-      if (picked.indexOf(this.events[i]) < 0) {
-        kept.push(this.events[i]);
-      }
-    }
-    kept.push(merged);
-    kept.sort((a: DigestEvent, b: DigestEvent): number => (a.from - b.from) || (a.to - b.to));
-    const ctx = getContext() as common.UIAbilityContext;
-    this.mergeStarSnap = Stars.listOf(Stars.load(ctx), this.day);
-    // 被合并的几件里只要有一件是重点，合并后这条继续算重点（对齐原版按索引继承）。
-    const inherited: boolean = Stars.inherit(ctx, this.day, picked, merged);
-    MemoryStore.saveEvents(ctx, this.day, kept);
-    this.mergeUndo = snapshot;
-    this.mergeNote = undoHint(picked.length) + (inherited ? ' · 重点已跟着合并保留' : '');
-    this.mergeMode = false;
-    this.mergeSel = [];
-    this.pickFor = '';
-    this.loadDay();
-    log('event_merge_done', `${this.day}:${picked.length}:${merged.from}-${merged.to}:gapmin=${Math.round(chk.gapMs / 60000)}`);
-    promptAction.showToast({ message: `已合并 ${picked.length} 件` });
-  }
-
-  /** 撤销合并 = 拆回原来的几件（原版「撤销合并」同义）。 */
-  private undoMerge(): void {
-    if (this.mergeUndo.length === 0) {
-      return;
-    }
-    const ctx = getContext() as common.UIAbilityContext;
-    MemoryStore.saveEvents(ctx, this.day, this.mergeUndo);
-    Stars.replaceDay(ctx, this.day, this.mergeStarSnap);
-    const back: number = this.mergeUndo.length;
-    this.mergeUndo = [];
-    this.mergeNote = '';
-    this.loadDay();
-    log('event_merge_undo', `${this.day}:${back}`);
-    promptAction.showToast({ message: `已拆回原来的 ${back} 件` });
+    promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_redo_restored')) });
   }
 
   private loadDay(): void {
@@ -4209,129 +4039,25 @@ export struct MemoryView {
   /** 重做面板里的撤销剩余时长（原版 24 小时窗口）。 */
   private undoLeft(): string {
     const left: number = REDO_MAX_AGE_MS - (Date.now() - this.undoAt);
-    if (left <= 0) {
-      return '快到期了';
-    }
-    const h: number = Math.floor(left / 3600000);
-    if (h >= 1) {
-      return `还剩约 ${h} 小时`;
-    }
-    return `还剩约 ${Math.max(1, Math.floor(left / 60000))} 分钟`;
-  }
-
-  private undoWhen(): string {
-    const d: Date = new Date(this.undoAt);
-    const hh: string = (d.getHours() < 10 ? '0' : '') + d.getHours();
-    const mm: string = (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
-  }
-
-  @Builder
-  redoScopeChip(label: string, scope: string) {
-    Text(label).fontSize(11)
-      .fontColor(this.redoScope === scope ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoScope === scope ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        this.setRedoScope(scope);
-      })
-  }
-
-  @Builder
-  redoAsrChip(label: string, value: string) {
-    Text(label).fontSize(10)
-      .fontColor(this.redoAsrSource === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoAsrSource === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        this.redoAsrSource = value;
-      })
-  }
-
-  @Builder
-  redoLlmChip(label: string, value: string) {
-    Text(label).fontSize(10)
-      .fontColor(this.redoLlmProviderId === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoLlmProviderId === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        this.redoLlmProviderId = value;
-      })
+    return UiLanguage.text($r('app.string.ui_redo_undo_left'), [redoDuration(left)]);
   }
 
   @Builder
   redoPanel() {
-    Column({ space: 8 }) {
-      Row({ space: 6 }) {
-        Text(`重做 ${this.mergeSel.length} 件事`).fontSize(13).fontColor(AppColors.text)
-        Blank()
-        if (!this.redoBusy) {
-          Text('收起').fontSize(11).fontColor(AppColors.sub).padding(4)
-            .onClick(() => {
-              this.redoSheet = false;
-            })
-        }
-      }.width('100%')
-      if (this.redoBusy) {
-        Text(this.redoMsg !== '' ? this.redoMsg : '正在重做…').fontSize(11).fontColor(AppColors.blue)
-          .width('100%')
-        Text('可以先去别的地方，做完这里会出结果').fontSize(10).fontColor(AppColors.faint).width('100%')
-      } else {
-        Row({ space: 6 }) {
-          this.redoScopeChip('只重新整理', REDO_DIGEST)
-          this.redoScopeChip('重新转写并整理', REDO_TRANS_DIGEST)
-        }.width('100%')
-        Row({ space: 6 }) {
-          this.redoScopeChip('只重新转写', REDO_TRANS)
-          Text(this.redoScope === REDO_TRANS ? '只换原话，事件不动；转好后可以再去重新整理'
-            : (this.redoScope === REDO_TRANS_DIGEST ? '先按选的方式把录音重新转成文字，再重新整理'
-              : '原话不动，把这段时间重新整理成事件'))
-            .fontSize(10).fontColor(AppColors.faint).layoutWeight(1)
-        }.width('100%').alignItems(VerticalAlign.Center)
-        if (this.redoEst !== undefined) {
-          Text(this.redoEstLine()).fontSize(10).fontColor(AppColors.sub).width('100%').lineHeight(16)
-        }
-        if (this.redoScope !== REDO_DIGEST) {
-          Column({ space: 4 }) {
-            Text('转写方式（换一种识别再试，提高准确度）').fontSize(10).fontColor(AppColors.faint)
-            Row({ space: 6 }) {
-              this.redoAsrChip('默认（跟随）', '')
-              this.redoAsrChip('自建服务', ASR_CUSTOM)
-              this.redoAsrChip('豆包', ASR_DOUBAO)
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }
-        if (this.redoScope !== REDO_TRANS) {
-          Column({ space: 4 }) {
-            Text('整理模型').fontSize(10).fontColor(AppColors.faint)
-            Row({ space: 6 }) {
-              this.redoLlmChip('默认（主备）', '')
-              ForEach(Providers.ordered(), (p: ProviderRec) => {
-                this.redoLlmChip(`${p.name} · ${p.model}`, p.id)
-              }, (p: ProviderRec) => p.id)
-            }.width('100%')
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }
-        Row({ space: 8 }) {
-          Text('重点和已确认、已完成的待办会保留；做完可以撤销')
-            .fontSize(10).fontColor(AppColors.faint).layoutWeight(1)
-          Button('取消').height(30).fontSize(11).padding({ left: 10, right: 10 })
-            .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub).borderRadius(15)
-            .onClick(() => {
-              this.redoSheet = false;
-            })
-          Button('开始').height(30).fontSize(11).padding({ left: 14, right: 14 })
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(15)
-            .onClick(() => {
-              this.doRedo();
-            })
-        }.width('100%')
-      }
+    if (this.redoBusy) {
+      Column({ space: 14 }) {
+        LoadingProgress().width(36).height(36).color(AppColors.primary)
+        Text(this.redoMsg).fontSize(16).fontColor(AppColors.text)
+        Text($r('app.string.ui_redo_background')).fontSize(13).fontColor(AppColors.sub)
+      }.width('100%').padding(24)
+    } else {
+      RedoForm({
+        day: this.redoDay, events: this.redoEvents, merge: this.pickFor === 'merge',
+        allowTextOnly: true, preferLocal: true,
+        onCancel: () => { this.redoSheet = false; },
+        onStart: (scope: string, options: RedoOpts): void => { this.doRedo(scope, options); }
+      })
     }
-    .padding(10).width('100%').borderRadius(10)
-    .backgroundColor(AppColors.card)
-    .border({ width: 1, color: AppColors.line })
-    .alignItems(HorizontalAlign.Start)
   }
 
   /** 做完重做后的撤销卡（原版卡 219：一天内最近一次，关掉页面也还在）。 */
@@ -4339,11 +4065,11 @@ export struct MemoryView {
   redoUndoCard() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
-        Text(`「${this.undoTitle}」${this.undoScope === REDO_TRANS ? '重新转写' : '重做'}还能撤销`)
+        Text(UiLanguage.text($r('app.string.ui_redo_undo_info'), [this.undoTitle]))
           .fontSize(12).fontColor(AppColors.text).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(`${this.undoWhen()} 做的 · ${this.undoLeft()}`).fontSize(10).fontColor(AppColors.faint)
+        Text(this.undoLeft()).fontSize(10).fontColor(AppColors.faint)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Button(this.undoScope === REDO_TRANS ? '撤销转写' : '撤销重做')
+      Button(this.undoScope === REDO_MERGE ? $r('app.string.ui_redo_merge_undo') : $r('app.string.ui_undo'))
         .height(28).fontSize(11).padding({ left: 10, right: 10 })
         .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(14)
         .onClick(() => {
@@ -4364,27 +4090,27 @@ export struct MemoryView {
           Text(`${this.day} · ${this.items.length} 条提取`).fontSize(10).fontColor(AppColors.faint)
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
         if (!this.mergeMode && this.events.length >= 2) {
-          Button('合并').height(34).fontSize(12)
+          Button(UiLanguage.text($r('app.string.ui_redo_scope_merge'))).height(34).fontSize(12)
             .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(17)
             .onClick(() => {
               this.beginMerge();
             })
         }
         if (!this.mergeMode && this.events.length > 0) {
-          Button('重做').height(34).fontSize(12).padding({ left: 10, right: 10 })
+          Button(UiLanguage.text($r('app.string.ui_redo_open'))).height(34).fontSize(12).padding({ left: 10, right: 10 })
             .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(17)
             .onClick(() => {
               this.beginRedo();
             })
         }
         if (this.mergeMode) {
-          Button('取消').height(34).fontSize(12)
+          Button(UiLanguage.text($r('app.string.ui_cancel'))).height(34).fontSize(12)
             .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub).borderRadius(17)
             .onClick(() => {
               this.cancelMerge();
             })
         } else {
-          Button(this.busy ? '整理中…' : '重新整理').height(34).fontSize(12)
+          Button(this.busy ? '整理中…' : UiLanguage.text($r('app.string.ui_redo_scope_digest'))).height(34).fontSize(12)
             .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)
             .enabled(!this.busy)
             .onClick(() => {
@@ -4395,11 +4121,11 @@ export struct MemoryView {
       if (this.mergeMode) {
         Text(this.pickFor === 'redo'
           ? '勾选要重做的事 · 只重做勾选的这几件，别的都不动'
-          : `勾选要合成一件的几件事 · 相隔不超过 ${MERGE_MAX_GAP_MS / 60000} 分钟才能合`)
+          : UiLanguage.text($r('app.string.ui_redo_for_merge')))
           .fontSize(10).fontColor(AppColors.blue).width('100%')
       }
-      if (this.redoSheet) {
-        this.redoPanel()
+      if (this.redoBusy) {
+        Text(this.redoMsg).fontSize(13).fontColor(AppColors.sub).width('100%')
       }
       if (this.digestMsg !== '') {
         Text(this.digestMsg).fontSize(10).fontColor(AppColors.blue).width('100%')
@@ -4447,7 +4173,7 @@ export struct MemoryView {
           Text(`已选 ${this.mergeSel.length} 件`).fontSize(12).fontColor(AppColors.text)
           Blank()
           if (this.pickFor === 'redo') {
-            Button('重做').height(34).fontSize(12).padding({ left: 16, right: 16 })
+            Button(UiLanguage.text($r('app.string.ui_redo_open'))).height(34).fontSize(12).padding({ left: 16, right: 16 })
               .backgroundColor(this.mergeSel.length >= 1 ? AppColors.primary : AppColors.cardSoft)
               .fontColor(this.mergeSel.length >= 1 ? AppColors.onAccent : AppColors.faint)
               .borderRadius(17)
@@ -4456,43 +4182,28 @@ export struct MemoryView {
                 this.openRedoSheet();
               })
           } else {
-            Button('合并成一件').height(34).fontSize(12)
+            Button(UiLanguage.text($r('app.string.ui_redo_merge_go'))).height(34).fontSize(12)
               .backgroundColor(this.mergeSel.length >= 2 ? AppColors.primary : AppColors.cardSoft)
               .fontColor(this.mergeSel.length >= 2 ? AppColors.onAccent : AppColors.faint)
               .borderRadius(17)
               .enabled(this.mergeSel.length >= 2)
               .onClick(() => {
-                this.doMerge();
+                this.openRedoSheet();
               })
           }
         }
         .width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
         .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
         .border({ width: 1, color: AppColors.line })
-      } else if (this.mergeNote !== '' || this.undoAt > 0) {
-        Column({ space: 6 }) {
-          if (this.undoAt > 0) {
-            this.redoUndoCard()
-          }
-          if (this.mergeNote !== '') {
-            Row({ space: 8 }) {
-              Text(this.mergeNote).fontSize(11).fontColor(AppColors.sub)
-              Blank()
-              Button('撤销').height(26).fontSize(11).padding({ left: 10, right: 10 })
-                .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(13)
-                .onClick(() => {
-                  this.undoMerge();
-                })
-            }
-            .width('100%').padding({ left: 12, right: 8, top: 6, bottom: 6 })
-            .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
-            .border({ width: 1, color: AppColors.line })
-          }
-        }.width('100%')
+      } else if (this.undoAt > 0) {
+        this.redoUndoCard()
       }
     }
     .layoutWeight(1)
     .width('100%')
+    .bindSheet($$this.redoSheet, this.redoPanel(), {
+      height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card
+    })
   }
 
   /** 近 N 天的起点（含今天）。 */

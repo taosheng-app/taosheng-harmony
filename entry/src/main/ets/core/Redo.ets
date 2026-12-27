@@ -15,35 +15,31 @@
  * 鸿蒙差异（写进文档）：
  *  - 原版事件靠数据库外键，鸿蒙事件 from/to 是当天行号：重新转写会改变行数，
  *    所以转写完必须把当天所有事件与重点按「旧行 → 新行号」重映射（remap）；
- *  - 原版 undo 恢复整张表；鸿蒙按行号账本恢复 digest + 原话，并把被清掉的条目状态逐条还原；
+ *  - 原版 undo 恢复整张表；鸿蒙保留当天的原话变更、整理、重点和条目快照，不覆盖待办标记；
  *  - 原版选「录音段」按段删；鸿蒙一条原话一行、拆句共用一段 wav，按 base id（去掉 #n）分组处理。
  */
+import { PromptPack } from '../i18n/ContentLanguage';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { RedoEdit, RedoInput, RedoSnapshot } from './RedoEdit';
+import { RedoRows, RedoPart } from './RedoRows';
+import { RedoJournal, REDO_SNAPSHOT, REDO_MAX_AGE_MS } from './RedoJournal';
 import { FileUse } from './FileUse';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AtomicFile } from './AtomicFile';
-import { Digest, DigestEvent, DigestItem, DigestResult, DigestTodo, DigestIgnored, AskReply } from './Digest';
-import { MemoryStore, TodoState, StoredItem } from './MemoryStore';
+import { Digest, DigestEvent, DigestItem, DigestTodo, DigestIgnored, AskReply } from './Digest';
+import { MemoryStore } from './MemoryStore';
 import { SegmentStore, TranscriptRow } from './SegmentStore';
-import { Stars, StarRec } from './Stars';
+import { StarRec } from './Stars';
 import { Topic } from './Topic';
-import { AsrResult, AsrSegment } from './CloudAsr';
 import { AsrRouter } from './AsrRouter';
 import { AppFlags } from './Settings';
-import { checkMerge, MergeCheck, MergeSpan } from './Merge';
+import { checkMerge, mergeEvents, MergeCheck, MergeSpan } from './Merge';
 import { buildMergeInput, parseMergeReply, rowsOfEvents, mergeConflictReason } from './HomeBatch';
 
 function log(k: string, v: string | number): void {
   hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  return AtomicFile.readText(path);
-}
-
-function writeText(path: string, text: string): void {
-  AtomicFile.writeText(path, text);
 }
 
 /** 原版 RedoScope 的三档 + 首页多选「合并」。 */
@@ -53,7 +49,7 @@ export const REDO_TRANS: string = 'transcribe';
 export const REDO_MERGE: string = 'merge';
 
 /** 原版 undo 的时效：一天内最近一次。 */
-export const REDO_MAX_AGE_MS: number = 86400000;
+export { REDO_MAX_AGE_MS } from './RedoJournal';
 
 export interface RedoSpan {
   startMs: number;
@@ -82,6 +78,7 @@ export interface RedoEstimate {
 }
 
 export interface RedoOutcome {
+  undoAt?: number;
   ok: boolean;
   /** 新产出的事件数（撤销时是被还原的事件数）。 */
   events: number;
@@ -94,10 +91,12 @@ export interface RedoOutcome {
 
 /** 单次重做的可选覆盖：重做最重要的价值是换一种转写方式/模型再识别，以提高准确度。 */
 export interface RedoOpts {
-  /** 单次重做指定转写来源：custom/doubao；缺省=全局当前来源。 */
+  /** 单次重做指定转写来源：local/custom/doubao；缺省=全局当前来源。 */
   asrSource?: string;
   /** 单次重做指定整理模型 id（Providers.ProviderRec.id）；缺省=主备默认。 */
   llmProviderId?: string;
+  /** 保留社区版的本地合并，不请求整理模型。 */
+  localMerge?: boolean;
 }
 
 export interface RedoUndoInfo {
@@ -106,56 +105,6 @@ export interface RedoUndoInfo {
   scope: string;
   title: string;
   events: number;
-}
-
-/** 快照里逐条还原的条目状态（只碰被这次重做清掉的那几条）。 */
-export interface RedoStateBack {
-  id: string;
-  done: boolean;
-  hidden: boolean;
-  accepted: boolean;
-  ignored: boolean;
-  edited: boolean;
-  strong: boolean;
-  order: boolean;
-  doneAt: string;
-  doneHint: string;
-}
-
-interface SnapBody {
-  events: DigestEvent[];
-  items: DigestItem[];
-  rows?: TranscriptRow[];
-  stateBack?: RedoStateBack[];
-  /** 合并会继承/清掉当天重点，撤销时按这组还原（仅合并快照写）。 */
-  stars?: StarRec[];
-}
-
-interface SnapFile {
-  day: string;
-  at: number;
-  scope: string;
-  title: string;
-  before: SnapBody;
-  after: SnapBody;
-}
-
-interface DigestFile {
-  events?: DigestEvent[];
-  items?: DigestItem[];
-  promptVer?: Object;
-}
-
-export interface RedoPart {
-  base: string;
-  startMs: number;
-  rows: TranscriptRow[];
-}
-
-interface CommitStat {
-  events: number;
-  items: number;
-  stars: number;
 }
 
 function emptyEstimate(): RedoEstimate {
@@ -178,21 +127,20 @@ function endOf(r: TranscriptRow): number {
 export class Redo {
   static scopeLabel(scope: string): string {
     if (scope === REDO_MERGE) {
-      return '合并';
+      return UiLanguage.text($r('app.string.ui_redo_scope_merge'));
     }
     if (scope === REDO_TRANS) {
-      return '重新转写';
+      return UiLanguage.text($r('app.string.ui_redo_scope_trans'));
     }
     if (scope === REDO_TRANS_DIGEST) {
-      return '重新转写并整理';
+      return UiLanguage.text($r('app.string.ui_redo_scope_both'));
     }
-    return '重新整理';
+    return UiLanguage.text($r('app.string.ui_redo_scope_digest'));
   }
 
   /** 拆句共用一个 wav：`<base>#3` 的 base 是前面那段。 */
   static baseOf(id: string): string {
-    const i: number = id.indexOf('#');
-    return i > 0 ? id.substring(0, i) : id;
+    return RedoRows.baseOf(id);
   }
 
   /** 一件事的真实起止。优先用事件自带的毫秒（整理时就写好了），老数据用行号换算。 */
@@ -329,23 +277,27 @@ export class Redo {
     return true;
   }
 
-  /** 按录音段（base id）分组：一段 wav 可能被拆成好几行原话。 */
-  static partsOf(rows: TranscriptRow[]): RedoPart[] {
-    const out: RedoPart[] = [];
-    const idx: Map<string, number> = new Map<string, number>();
-    for (let i = 0; i < rows.length; i++) {
-      const base: string = Redo.baseOf(rows[i].id);
-      const at: number | undefined = idx.get(base);
-      if (at === undefined) {
-        idx.set(base, out.length);
-        out.push({ base: base, startMs: rows[i].startMs, rows: [rows[i]] });
-      } else {
-        out[at].rows.push(rows[i]);
-        if (rows[i].startMs < out[at].startMs) {
-          out[at].startMs = rows[i].startMs;
+  static estimateSegments(ctx: common.Context, day: string, ids: string[]): RedoEstimate {
+    const out = emptyEstimate();
+    const bases = new Set<string>(ids);
+    const selected = SegmentStore.loadTranscripts(ctx, day).filter((r: TranscriptRow): boolean =>
+      bases.has(RedoRows.baseOf(r.id)));
+    out.lines = selected.length;
+    const parts = RedoRows.partsOf(selected);
+    out.parts = parts.length;
+    for (const part of parts) {
+      if (!SegmentStore.findSegment(ctx, part.rows[0])) {
+        out.expiredParts++;
+        continue;
+      }
+      for (const row of part.rows) {
+        if (row.textManual) {
+          out.editedLines++;
         }
+        out.audioMs += Math.max(row.durMs, 0);
       }
     }
+    out.etaMs = Math.round(out.audioMs * 0.5);
     return out;
   }
 
@@ -356,8 +308,7 @@ export class Redo {
       return out;
     }
     const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    const dg: DigestFile | undefined = Redo.readDigest(ctx, day);
-    const all: DigestEvent[] = dg !== undefined && dg.events !== undefined ? dg.events : [];
+    const all: DigestEvent[] = MemoryStore.loadDay(ctx, day).events;
     if (scope === REDO_MERGE) {
       const mergeSpans: MergeSpan[] = [];
       for (let i = 0; i < picked.length; i++) {
@@ -386,7 +337,8 @@ export class Redo {
     if (spans.length === 0) {
       return out;
     }
-    const sel: TranscriptRow[] = Redo.rowsIn(rows, spans);
+    const selected = Redo.rowsIn(rows, spans);
+    const sel = scope === REDO_DIGEST ? selected : RedoRows.expand(rows, selected);
     out.lines = sel.length;
     for (let i = 0; i < sel.length; i++) {
       out.audioMs += sel[i].durMs > 0 ? sel[i].durMs : 0;
@@ -400,7 +352,7 @@ export class Redo {
         out.editedEvents++;
       }
     }
-    const parts: RedoPart[] = Redo.partsOf(sel);
+    const parts: RedoPart[] = RedoRows.partsOf(sel);
     out.parts = parts.length;
     let alive: number = 0;
     let aliveMs: number = 0;
@@ -415,6 +367,7 @@ export class Redo {
         }
       }
     }
+    out.audioMs = aliveMs;
     // 事件级过期：这件事覆盖的段一个都还在才算能重转写
     for (let i = 0; i < picked.length; i++) {
       const sp: RedoSpan = Redo.spanOf(rows, picked[i]);
@@ -451,245 +404,162 @@ export class Redo {
     return out;
   }
 
-  /**
-   * 执行重做。onStage 只用来刷界面文案（「重新转写 2/5 段」「重新整理」）。
-   * 失败时把快照清掉：没改成任何东西就不该留一个“可撤销”。
-   */
+  /** 所有推理结束且原始记录仍有效时才提交，一次只运行一个重做任务。 */
+  private static active: boolean = false;
+
   static async run(ctx: common.Context, day: string, picked: DigestEvent[], scope: string,
     onStage: (stage: string) => void, opts?: RedoOpts): Promise<RedoOutcome> {
-    return FileUse.during<RedoOutcome>(() => Redo.runWithFiles(ctx, day, picked, scope, onStage, opts));
+    return Redo.execute(ctx, day, picked, scope, onStage, opts);
+  }
+
+  static async retranscribeSegments(ctx: common.Context, day: string, baseIds: string[],
+    onStage: (stage: string) => void, asrSource: string = ''): Promise<RedoOutcome> {
+    return Redo.execute(ctx, day, [], REDO_TRANS, onStage, { asrSource: asrSource }, baseIds);
+  }
+
+  private static async execute(ctx: common.Context, day: string, picked: DigestEvent[], scope: string,
+    onStage: (stage: string) => void, opts?: RedoOpts, baseIds?: string[]): Promise<RedoOutcome> {
+    if (Redo.active) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_busy')));
+    }
+    Redo.active = true;
+    try {
+      const input = RedoEdit.load(ctx, day);
+      if (input.rows.length === 0) {
+        return fail(UiLanguage.text($r('app.string.ui_redo_no_rows')));
+      }
+      const source = AsrRouter.resolve(opts?.asrSource);
+      const llm: string = opts?.llmProviderId ?? '';
+      if (baseIds === undefined) {
+        if (picked.length === 0) {
+          return fail(UiLanguage.text($r('app.string.ui_redo_pick')));
+        }
+        Redo.checkSelection(picked, input.digest?.events ?? []);
+      }
+      if (scope === REDO_MERGE) {
+        return await FileUse.during<RedoOutcome>(() => Redo.runMerge(ctx, day, picked, onStage, llm, input, opts?.localMerge === true));
+      }
+      return await FileUse.during<RedoOutcome>(() =>
+        Redo.runWithFiles(ctx, day, picked, scope, onStage, source, llm, input, baseIds));
+    } catch (e) {
+      const code = (e as Error).message;
+      if (code === 'redo_source_changed') {
+        return fail(UiLanguage.text($r('app.string.ui_redo_changed')));
+      }
+      log('redo_failed', scope);
+      return fail(UiLanguage.text($r('app.string.ui_redo_failed')));
+    } finally {
+      Redo.active = false;
+      onStage('');
+    }
+  }
+
+  /** 防止弹窗打开后发生编辑或删除，又用旧标题去覆盖新记录。 */
+  private static checkSelection(picked: DigestEvent[], all: DigestEvent[]): void {
+    const seen = new Set<string>();
+    for (const pick of picked) {
+      const key = `${pick.from}_${pick.to}`;
+      const match = all.filter((e: DigestEvent): boolean => e.from === pick.from && e.to === pick.to);
+      if (seen.has(key) || match.length !== 1 || match[0].title !== pick.title ||
+        match[0].summary !== pick.summary || (match[0].editedAt ?? 0) !== (pick.editedAt ?? 0) ||
+        (match[0].topicId ?? 0) > 0) {
+        throw new Error('redo_source_changed');
+      }
+      seen.add(key);
+    }
   }
 
   private static async runWithFiles(ctx: common.Context, day: string, picked: DigestEvent[], scope: string,
-    onStage: (stage: string) => void, opts?: RedoOpts): Promise<RedoOutcome> {
-    const asrSource: string = opts !== undefined && opts.asrSource !== undefined ? opts.asrSource : '';
-    const llmProviderId: string = opts !== undefined && opts.llmProviderId !== undefined ? opts.llmProviderId : '';
-    if (scope === REDO_MERGE) {
-      return await Redo.runMerge(ctx, day, picked, onStage, llmProviderId);
+    onStage: (stage: string) => void, source: string, llm: string, input: RedoInput,
+    baseIds?: string[]): Promise<RedoOutcome> {
+    if (scope !== REDO_DIGEST && scope !== REDO_TRANS_DIGEST && scope !== REDO_TRANS) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_pick')));
     }
-    const rows0: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    if (rows0.length === 0) {
-      return fail('这一天还没有原话');
+    const rows0 = input.rows;
+    const spans = Redo.spansOf(rows0, picked, input.digest?.events ?? [], AppFlags.autoDigestIntervalMin * 60000);
+    const ids = new Set<string>(baseIds ?? []);
+    const selected = baseIds !== undefined ?
+      rows0.filter((r: TranscriptRow): boolean => ids.has(RedoRows.baseOf(r.id))) : Redo.rowsIn(rows0, spans);
+    if (selected.length === 0) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_empty')));
     }
-    if (picked.length === 0) {
-      return fail('先选要重做的事');
+    if (scope !== REDO_TRANS && !Digest.load(ctx)) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_no_model')));
     }
-    const dg0: DigestFile | undefined = Redo.readDigest(ctx, day);
-    const all: DigestEvent[] = dg0 !== undefined && dg0.events !== undefined ? dg0.events : [];
-    const gapMs: number = AppFlags.autoDigestIntervalMin * 60000;
-    const spans: RedoSpan[] = Redo.spansOf(rows0, picked, all, gapMs);
-    if (spans.length === 0) {
-      return fail('这几件事在原文里找不到位置');
-    }
-    const sel0: TranscriptRow[] = Redo.rowsIn(rows0, spans);
-    if (sel0.length === 0) {
-      return fail('这段时间没有原话');
-    }
-    const before: SnapBody = {
-      events: all,
-      items: dg0 !== undefined && dg0.items !== undefined ? dg0.items : [],
-      rows: scope !== REDO_DIGEST ? sel0 : [],
-    };
-    const snap: SnapFile = {
-      day: day, at: Date.now(), scope: scope,
-      title: `重做 ${picked.length} 件事`,
-      before: before,
-      after: { events: all, items: before.items },
-    };
-    Redo.writeSnap(ctx, snap);
-    log('redo_start', `${day}:${scope}:${picked.length}件/${sel0.length}行/${spans.length}段`);
-    onStage(scope === REDO_DIGEST ? '重新整理' : '重新转写');
-
+    const sel = scope === REDO_DIGEST ? selected : RedoRows.expand(rows0, selected);
+    const fresh: TranscriptRow[] = [];
     let parts: number = 0;
     let expired: number = 0;
     if (scope !== REDO_DIGEST) {
-      if (!AsrRouter.ready(ctx, asrSource)) {
-        Redo.dropSnap(ctx);
-        return fail('云转写没配置，只能选「只重新整理」');
+      if (source === '' || !AsrRouter.ready(ctx, source)) {
+        return fail(UiLanguage.text($r('app.string.ui_redo_no_asr')));
       }
-      const groups: RedoPart[] = Redo.partsOf(sel0);
+      const groups = RedoRows.partsOf(sel);
       for (let i = 0; i < groups.length; i++) {
-        onStage(`重新转写 ${i + 1}/${groups.length} 段`);
-        const g: RedoPart = groups[i];
+        onStage(UiLanguage.text($r('app.string.ui_redo_progress'), [`${i + 1}`, `${groups.length}`]));
+        const g = groups[i];
         const path: string = SegmentStore.findSegment(ctx, g.rows[0]);
         if (path === '') {
           expired++;
-          log('redo_part_expired', g.base);
           continue;
         }
-        const res: AsrResult = await AsrRouter.transcribe(ctx, path, asrSource);
-        if (!res.ok) {
-          log('redo_part_fail', `${g.base}:chars=${res.err.length}`);
-          Redo.dropSnap(ctx);
-          return fail(`第 ${i + 1} 段转写失败：${res.err.substring(0, 60)}`);
+        const result = await AsrRouter.transcribe(ctx, path, source, g.startMs);
+        if (!result.ok) {
+          return fail(UiLanguage.text($r('app.string.ui_redo_part_failed'), [`${i + 1}`]));
         }
-        const fresh: TranscriptRow[] = Redo.buildRows(day, g.base, g.startMs, g.rows, res);
-        if (fresh.length === 0) {
-          log('redo_part_empty', g.base);
+        const next = RedoRows.build(day, g.base, g.startMs, g.rows, result);
+        if (next.length === 0) {
           expired++;
           continue;
         }
-        const del: string[] = [];
-        for (let k = 0; k < g.rows.length; k++) {
-          del.push(g.rows[k].id);
+        for (const line of next) {
+          fresh.push(line);
         }
-        SegmentStore.spliceRows(ctx, day, del, fresh);
         parts++;
-        log('redo_part_ok', `${g.base}:${g.rows.length}->${fresh.length}`);
       }
       if (parts === 0) {
-        Redo.dropSnap(ctx);
-        return fail('这些录音的原声都没了，只能选「只重新整理」');
+        return fail(UiLanguage.text($r('app.string.ui_redo_all_expired')));
       }
-      // 行数变了：当天所有事件与重点必须按「旧行 → 新行号」重排，否则后面全部指错行
-      const rows1: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-      const moved: number = Redo.remap(ctx, day, rows0, rows1);
-      log('redo_remap', `${rows0.length}->${rows1.length}:${moved}`);
     }
 
-    let events: number = 0;
-    let items: number = 0;
+    const events: DigestEvent[] = [];
+    const items: DigestItem[] = [];
     if (scope !== REDO_TRANS) {
-      onStage('重新整理');
-      if (!Digest.load(ctx)) {
-        Redo.dropSnap(ctx);
-        return fail('整理模型没配好，去设置里填密钥');
-      }
-      const rows2: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-      let sel: TranscriptRow[] = Redo.rowsIn(rows2, spans);
-      sel = Topic.outside(ctx, sel);
-      if (sel.length === 0) {
-        Redo.dropSnap(ctx);
-        return fail('这些时间段没有可整理的原话');
-      }
-      const offset: number = Redo.rowNoOf(rows2, sel[0].id) - 1;
+      onStage(UiLanguage.text($r('app.string.ui_redo_scope_digest')));
+      const projected = RedoRows.replace(rows0, fresh);
       const todos: DigestTodo[] = MemoryStore.digestTodos(ctx);
       const ignored: DigestIgnored[] = MemoryStore.digestIgnored(ctx);
-      const res: DigestResult = await Digest.run(ctx, sel, day, todos, ignored, undefined, false, llmProviderId);
-      const freshEvents: DigestEvent[] = [];
-      for (let i = 0; i < res.events.length; i++) {
-        const e: DigestEvent = res.events[i];
-        const sMs: number = e.startMs !== undefined ? e.startMs : 0;
-        const eMs: number = e.endMs !== undefined ? e.endMs : 0;
-        // 行号以整理结果自带的真实毫秒为准；毫秒缺失的老结果才退回「相对号 + 偏移」
-        let f: number = e.from > 0 ? e.from + offset : 0;
-        let t: number = e.to > 0 ? e.to + offset : 0;
-        if (sMs > 0 && eMs > sMs) {
-          const hit: number[] = Redo.spanRows(rows2, sMs, eMs);
-          if (hit[0] > 0 && hit[1] >= hit[0]) {
-            f = hit[0];
-            t = hit[1];
-          }
+      const pack = new PromptPack(ctx);
+      // 非连续区间分别处理。原话索引始终以预计写回的整天为准，不把中间未选的记录合在一起。
+      for (const span of spans) {
+        const rows = Topic.outside(ctx, Redo.rowsIn(projected, [span]));
+        if (rows.length === 0) {
+          return fail(UiLanguage.text($r('app.string.ui_redo_empty_range')));
         }
-        freshEvents.push({
-          from: f,
-          to: t,
-          scene: e.scene,
-          title: e.title,
-          summary: e.summary,
-          points: e.points,
-          people: e.people,
-          place: e.place !== undefined ? e.place : '',
-          startMs: sMs,
-          endMs: eMs,
-        });
+        const res = await Digest.run(ctx, rows, day, todos, ignored, undefined, false, llm, false, projected, pack);
+        if (res.events.length === 0) {
+          return fail(res.note === 'broadcast' ? UiLanguage.text($r('app.string.ui_redo_broadcast')) : UiLanguage.text($r('app.string.ui_redo_model_empty')));
+        }
+        for (const event of res.events) {
+          if (event.from <= 0 || event.to < event.from || event.to > projected.length) {
+            return fail(UiLanguage.text($r('app.string.ui_redo_model_empty')));
+          }
+          events.push(event);
+        }
+        for (const item of res.items) {
+          items.push(item);
+        }
       }
-      // 继承旧事件的人名改法（对齐原版 withPeopleEdits / correctWho）：重新整理不能把用户改过的名字改回去
-      MemoryStore.applyPeopleEditsToBatch(rows2, picked, freshEvents, res.items);
-      let lineMap: string = '';
-      for (let i = 0; i < freshEvents.length; i++) {
-        lineMap += (i > 0 ? ',' : '') + `${freshEvents[i].from}-${freshEvents[i].to}`;
-      }
-      log('redo_fresh', `${day}:sel=${sel.length}/${rows2.length} off=${offset} 行=${lineMap}`);
-      if (freshEvents.length === 0) {
-        Redo.dropSnap(ctx);
-        const why: string = res.note === 'broadcast'
-          ? '这段时间录到的基本是外放声音，没有能整理成事的对话'
-          : '模型这次没整理出事件，原样保留';
-        return fail(why);
-      }
-      const st: CommitStat = Redo.commit(ctx, day, rows2, spans, freshEvents, res.items, picked, snap);
-      events = st.events;
-      items = st.items;
-      log('redo_commit', `${st.events}e/${st.items}i/${st.stars}s`);
+      MemoryStore.applyPeopleEditsToBatch(projected, picked, events, items);
     }
-
-    const now: number = Date.now();
-    const dgAfter: DigestFile | undefined = Redo.readDigest(ctx, day);
-    snap.after = {
-      events: dgAfter !== undefined && dgAfter.events !== undefined ? dgAfter.events : [],
-      items: dgAfter !== undefined && dgAfter.items !== undefined ? dgAfter.items : [],
-    };
-    snap.at = now;
-    Redo.writeSnap(ctx, snap);
-    log('redo_done', `${day}:${scope}:${events}e/${items}i/${parts}p/${expired}expired`);
-    onStage('');
-    return { ok: true, events: events, lines: sel0.length, parts: parts, items: items,
+    const edit = new RedoEdit(ctx, day, input, fresh);
+    const added: number = scope === REDO_TRANS ? 0 : Redo.replaceEvents(edit, picked, events, items);
+    const title = baseIds !== undefined ? UiLanguage.text($r('app.string.ui_redo_raw_title'), [`${parts}`]) :
+      UiLanguage.text($r('app.string.ui_redo_title'), [`${picked.length}`]);
+    const undoAt = edit.save(scope, title);
+    log('redo_done', `${scope}:${events.length}e/${added}i/${parts}p/${expired}expired`);
+    return { ok: true, undoAt: undoAt, events: events.length, lines: sel.length, parts: parts, items: added,
       expired: expired, error: '' };
-  }
-
-  /**
-   * #316 首页原话多选「重新转写」：只把选中的录音段重新转成原话，事件原样保留。
-   * 对齐原版 TranscribeOnly：转完按「旧行 → 新行号」重排事件与重点，不改事件内容。
-   */
-  static async retranscribeSegments(ctx: common.Context, day: string, baseIds: string[],
-    onStage: (stage: string) => void, asrSource: string = ''): Promise<RedoOutcome> {
-    return FileUse.during<RedoOutcome>(() => Redo.retranscribeSegmentsWithFiles(ctx, day, baseIds, onStage, asrSource));
-  }
-
-  private static async retranscribeSegmentsWithFiles(ctx: common.Context, day: string, baseIds: string[],
-    onStage: (stage: string) => void, asrSource: string = ''): Promise<RedoOutcome> {
-    const rows0: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    const sel: TranscriptRow[] = [];
-    for (let i = 0; i < rows0.length; i++) {
-      if (baseIds.indexOf(Redo.baseOf(rows0[i].id)) >= 0) {
-        sel.push(rows0[i]);
-      }
-    }
-    if (sel.length === 0) {
-      return fail('选中的录音没有原话');
-    }
-    if (!AsrRouter.ready(ctx, asrSource)) {
-      return fail('转写没准备好，去设置里看看');
-    }
-    const groups: RedoPart[] = Redo.partsOf(sel);
-    let parts: number = 0;
-    let expired: number = 0;
-    for (let i = 0; i < groups.length; i++) {
-      onStage(`重新转写 ${i + 1}/${groups.length} 段`);
-      const g: RedoPart = groups[i];
-      const path: string = SegmentStore.findSegment(ctx, g.rows[0]);
-      if (path === '') {
-        expired++;
-        log('raw_redo_expired', g.base);
-        continue;
-      }
-      const res: AsrResult = await AsrRouter.transcribe(ctx, path, asrSource);
-      if (!res.ok) {
-        log('raw_redo_fail', `${g.base}:chars=${res.err.length}`);
-        return fail(`第 ${i + 1} 段转写失败：${res.err.substring(0, 60)}`);
-      }
-      const fresh: TranscriptRow[] = Redo.buildRows(day, g.base, g.startMs, g.rows, res);
-      if (fresh.length === 0) {
-        expired++;
-        continue;
-      }
-      const del: string[] = [];
-      for (let k = 0; k < g.rows.length; k++) {
-        del.push(g.rows[k].id);
-      }
-      SegmentStore.spliceRows(ctx, day, del, fresh);
-      parts++;
-      log('raw_redo_ok', `${g.base}:${g.rows.length}->${fresh.length}`);
-    }
-    if (parts === 0) {
-      return fail('这些录音的原声都没了，只剩文字');
-    }
-    const rows1: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    const moved: number = Redo.remap(ctx, day, rows0, rows1);
-    log('raw_redo_done', `${day}:${parts}p/${expired}expired/moved=${moved}`);
-    onStage('');
-    return { ok: true, events: 0, lines: sel.length, parts: parts, items: 0, expired: expired, error: '' };
   }
 
   /**
@@ -701,13 +571,14 @@ export class Redo {
    * - 快照存整天 events/items 与当天重点，undo 时一并还原。
    */
   private static async runMerge(ctx: common.Context, day: string, picked: DigestEvent[],
-    onStage: (stage: string) => void, llmProviderId: string): Promise<RedoOutcome> {
+    onStage: (stage: string) => void, llmProviderId: string, input: RedoInput,
+    local: boolean): Promise<RedoOutcome> {
     if (picked.length < 2) {
-      return fail('至少选两件事才能合并');
+      return fail(UiLanguage.text($r('app.string.ui_redo_merge_min')));
     }
-    const rows0: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
+    const rows0 = input.rows;
     if (rows0.length === 0) {
-      return fail('这一天还没有原话');
+      return fail(UiLanguage.text($r('app.string.ui_redo_no_rows')));
     }
     const spans: MergeSpan[] = [];
     for (let i = 0; i < picked.length; i++) {
@@ -720,12 +591,12 @@ export class Redo {
     }
     const lines: TranscriptRow[] = rowsOfEvents(picked, rows0);
     if (lines.length === 0) {
-      return fail('这些事没有可合并的原话');
+      return fail(UiLanguage.text($r('app.string.ui_redo_merge_rows')));
     }
     const firstNo: number = Redo.rowNoOf(rows0, lines[0].id);
     const lastNo: number = Redo.rowNoOf(rows0, lines[lines.length - 1].id);
     if (firstNo <= 0 || lastNo < firstNo) {
-      return fail('这些原话在当天原文里找不到位置');
+      return fail(UiLanguage.text($r('app.string.ui_redo_merge_missing')));
     }
     let startMs: number = lines[0].startMs;
     let endMs: number = endOf(lines[lines.length - 1]);
@@ -738,596 +609,195 @@ export class Redo {
         endMs = sp.endMs;
       }
     }
-    const dg0: DigestFile | undefined = Redo.readDigest(ctx, day);
-    const all: DigestEvent[] = dg0 !== undefined && dg0.events !== undefined ? dg0.events : [];
+    const all: DigestEvent[] = input.digest?.events ?? [];
     const conflict: string = mergeConflictReason(picked, all);
     if (conflict !== '') {
       return fail(conflict);
     }
-    const allItems: DigestItem[] = dg0 !== undefined && dg0.items !== undefined ? dg0.items : [];
-    const allStars: StarRec[] = Stars.load(ctx);
-    const dayStars: StarRec[] = [];
-    for (let i = 0; i < allStars.length; i++) {
-      if (allStars[i].day === day) {
-        dayStars.push(allStars[i]);
+    onStage(UiLanguage.text($r('app.string.ui_redo_merging')));
+    let merged: DigestEvent | undefined = undefined;
+    if (local) {
+      merged = mergeEvents(picked);
+      if (merged !== undefined) {
+        merged.from = firstNo;
+        merged.to = lastNo;
+        merged.startMs = startMs;
+        merged.endMs = endMs;
       }
+    } else {
+      if (!Digest.load(ctx)) {
+        return fail(UiLanguage.text($r('app.string.ui_redo_no_model')));
+      }
+      const pack = new PromptPack(ctx);
+      const system: string = Digest.mergePromptFor(ctx, day, pack);
+      const user: string = buildMergeInput(picked, rows0, pack);
+      const reply: AskReply = await Digest.ask(ctx, system, user, '合并', llmProviderId);
+      merged = parseMergeReply(reply.content, firstNo, lastNo, startMs, endMs);
     }
-    const before: SnapBody = { events: all, items: allItems, stars: dayStars };
-    const snap: SnapFile = {
-      day: day, at: Date.now(), scope: REDO_MERGE,
-      title: `合并 ${picked.length} 件事`,
-      before: before,
-      after: { events: all, items: allItems },
-    };
-    Redo.writeSnap(ctx, snap);
-    log('redo_merge_start', `${day}:${picked.length}件/${lines.length}行/gap=${mc.gapMs}`);
-    onStage('合并中');
-    if (!Digest.load(ctx)) {
-      Redo.dropSnap(ctx);
-      return fail('整理模型没配好，去设置里填密钥');
-    }
-    let reply: AskReply = { content: '', provider: '' };
-    try {
-      const system: string = Digest.mergePromptFor(ctx, day);
-      const user: string = buildMergeInput(picked, rows0);
-      reply = await Digest.ask(ctx, system, user, '合并', llmProviderId);
-    } catch (e) {
-      const err = e as Error;
-      Redo.dropSnap(ctx);
-      log('redo_merge_ask_fail', `${day}:${err.message}`);
-      return fail(`合并失败：${err.message.substring(0, 80)}`);
-    }
-    const merged: DigestEvent | undefined = parseMergeReply(reply.content, firstNo, lastNo, startMs, endMs);
     if (merged === undefined) {
-      Redo.dropSnap(ctx);
-      return fail('模型这次没给出合并结果，原来的事件没动');
+      return fail(UiLanguage.text($r('app.string.ui_redo_merge_failed')));
     }
-    // 去掉选中的旧事件，换成合并成的一件；其它事件不动，按时间重排
-    const pickedKeys: string[] = [];
-    for (let i = 0; i < picked.length; i++) {
-      pickedKeys.push(`${picked[i].from}_${picked[i].to}`);
-    }
-    const kept: DigestEvent[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (pickedKeys.indexOf(`${all[i].from}_${all[i].to}`) < 0) {
-        kept.push(all[i]);
-      }
-    }
-    kept.push(merged);
-    kept.sort((a: DigestEvent, b: DigestEvent): number => {
-      const sa: number = a.startMs !== undefined ? a.startMs as number : 0;
-      const sb: number = b.startMs !== undefined ? b.startMs as number : 0;
-      if (sa !== sb) {
-        return sa - sb;
-      }
-      return a.from - b.from;
-    });
-    const out: DigestFile = {
-      events: kept,
-      items: allItems,
-      promptVer: dg0 !== undefined && dg0.promptVer !== undefined ? dg0.promptVer : undefined,
-    };
-    Redo.writeDigest(ctx, day, out);
-    Stars.inherit(ctx, day, picked, merged, Date.now());
-    snap.after = { events: kept, items: allItems };
-    snap.at = Date.now();
-    Redo.writeSnap(ctx, snap);
-    log('redo_merge_done', `${day}:${picked.length}->1/${lines.length}行/${reply.provider}`);
-    onStage('');
-    return { ok: true, events: 1, lines: lines.length, parts: 0, items: 0,
-      expired: 0, error: '' };
+    const edit = new RedoEdit(ctx, day, input, []);
+    MemoryStore.applyPeopleEditsToBatch(rows0, picked, [merged], []);
+    Redo.replaceEvents(edit, picked, [merged], [], true);
+    const undoAt = edit.save(REDO_MERGE, UiLanguage.text($r('app.string.ui_redo_merge_title'), [`${picked.length}`]));
+    return { ok: true, undoAt: undoAt, events: 1, lines: lines.length, parts: 0, items: 0, expired: 0, error: '' };
   }
 
-  /**
-   * 重新转写一段后生成新的原话行。分句沿用录制链路的规矩：一段一句就用 base id，
-   * 多句用 `base#n`。说话人/峰值电平按时间重叠从旧行继承（重转写不该把「谁说的」弄丢）。
-   */
-  private static buildRows(day: string, base: string, partStart: number, oldRows: TranscriptRow[],
-    res: AsrResult): TranscriptRow[] {
-    const out: TranscriptRow[] = [];
-    const n: number = res.segments.length;
-    for (let i = 0; i < n; i++) {
-      const s: AsrSegment = res.segments[i];
-      const raw: string = n === 1 ? res.text : s.text;
-      const text: string = raw !== undefined && raw !== null ? `${raw}`.trim() : '';
-      if (text === '') {
-        continue;
-      }
-      const startMs: number = n === 1 ? partStart : partStart + Math.round(s.start * 1000);
-      const durMs: number = n === 1 ? res.durationMs : Math.round((s.end - s.start) * 1000);
-      const endMs: number = startMs + (durMs > 0 ? durMs : 1000);
-      let speaker: number = s.speaker;
-      let spkName: string = '';
-      let spkScore: number = 0;
-      let spkTag: string = '';
-      let spkProfile: string = '';
-      let overlap: boolean = false;
-      let peakDb: number = 0;
-      let best: TranscriptRow | undefined = undefined;
-      let bestLen: number = 0;
-      for (let k = 0; k < oldRows.length; k++) {
-        const len: number = overlapLen(startMs, endMs, oldRows[k].startMs, endOf(oldRows[k]));
-        if (len > bestLen) {
-          bestLen = len;
-          best = oldRows[k];
-        }
-      }
-      if (best !== undefined) {
-        speaker = best.speaker;
-        spkName = best.spkName;
-        spkScore = best.spkScore;
-        spkTag = best.spkTag !== undefined ? best.spkTag : '';
-        spkProfile = best.spkProfile !== undefined ? best.spkProfile : '';
-        overlap = best.overlap === true;
-        peakDb = best.peakDb !== undefined ? best.peakDb as number : 0;
-      }
-      const id: string = n === 1 ? base : `${base}#${out.length + 1}`;
-      out.push({
-        id: id,
-        day: day,
-        startMs: startMs,
-        durMs: durMs,
-        text: text,
-        speaker: speaker,
-        spkName: spkName,
-        spkScore: spkScore,
-        spkTag: spkTag,
-        spkProfile: spkProfile,
-        at: Date.now(),
-        model: AsrRouter.modelLabel(res),
-        segments: JSON.stringify(n === 1 ? res.segments : [s]),
-        overlap: overlap,
-        peakDb: peakDb,
-      });
+  private static replaceEvents(edit: RedoEdit, picked: DigestEvent[], fresh: DigestEvent[],
+    items: DigestItem[], merge: boolean = false): number {
+    const dg = edit.digest;
+    if (dg === undefined || fresh.length === 0) {
+      throw new Error('redo_source_changed');
     }
-    return out;
-  }
-
-  /**
-   * 行号重排：重转写会把一段拆成 1..n 行，后面所有事件的 from/to 都会错位。
-   * 被替换掉的旧行没有新位置，就落到同一段的第一行新行号上（这件仍指向这段录音）。
-   */
-  private static remap(ctx: common.Context, day: string, rowsOld: TranscriptRow[],
-    rowsNew: TranscriptRow[]): number {
-    const pos: Map<string, number> = new Map<string, number>();
-    const baseFirst: Map<string, number> = new Map<string, number>();
-    for (let i = 0; i < rowsNew.length; i++) {
-      pos.set(rowsNew[i].id, i + 1);
-      const b: string = Redo.baseOf(rowsNew[i].id);
-      if (!baseFirst.has(b)) {
-        baseFirst.set(b, i + 1);
-      }
-    }
-    const dg: DigestFile | undefined = Redo.readDigest(ctx, day);
-    if (dg === undefined || dg.events === undefined) {
-      return 0;
-    }
-    let moved: number = 0;
-    for (let i = 0; i < dg.events.length; i++) {
-      const e: DigestEvent = dg.events[i];
-      const tid: number = e.topicId !== undefined ? e.topicId as number : 0;
-      if (tid > 0 || e.from <= 0) {
-        continue;
-      }
-      const f: number = Redo.posOf(rowsOld, pos, baseFirst, e.from);
-      const t: number = Redo.posOf(rowsOld, pos, baseFirst, e.to);
-      const nf: number = f > 0 ? f : e.from;
-      const nt: number = t > 0 ? (t >= nf ? t : nf) : (nf > 0 ? nf : e.to);
-      if (nf !== e.from || nt !== e.to) {
-        e.from = nf;
-        e.to = nt;
-        moved++;
-      }
-    }
-    Redo.writeDigest(ctx, day, dg);
-    // 重点按同一本行号账
-    const recs: StarRec[] = Stars.load(ctx);
-    let starMoved: boolean = false;
-    for (let i = 0; i < recs.length; i++) {
-      if (recs[i].day !== day) {
-        continue;
-      }
-      const f: number = Redo.posOf(rowsOld, pos, baseFirst, recs[i].from);
-      const t: number = Redo.posOf(rowsOld, pos, baseFirst, recs[i].to);
-      if (f <= 0) {
-        continue;
-      }
-      const nf: number = f;
-      const nt: number = t >= nf ? t : nf;
-      if (nf !== recs[i].from || nt !== recs[i].to) {
-        recs[i].from = nf;
-        recs[i].to = nt;
-        starMoved = true;
-      }
-    }
-    if (starMoved) {
-      Stars.saveAll(ctx, recs);
-    }
-    return moved;
-  }
-
-  private static posOf(rowsOld: TranscriptRow[], pos: Map<string, number>,
-    baseFirst: Map<string, number>, n: number): number {
-    if (n <= 0 || n > rowsOld.length) {
-      return 0;
-    }
-    const id: string = rowsOld[n - 1].id;
-    const v: number | undefined = pos.get(id);
-    if (v !== undefined) {
-      return v;
-    }
-    const bf: number | undefined = baseFirst.get(Redo.baseOf(id));
-    return bf !== undefined ? bf : 0;
-  }
-
-  /** 事件与区间是否相交（优先用事件自带毫秒，老数据用行号换算）。 */
-  private static evHit(rows: TranscriptRow[], e: DigestEvent, spans: RedoSpan[]): boolean {
-    const tid: number = e.topicId !== undefined ? e.topicId as number : 0;
-    if (tid > 0 || e.from <= 0) {
-      return false;
-    }
-    const sp: RedoSpan = Redo.spanOf(rows, e);
-    for (let i = 0; i < spans.length; i++) {
-      if (overlapLen(sp.startMs, sp.endMs, spans[i].startMs, spans[i].endMs) > 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * 用新整理出来的事件替换这一段里的旧事件（原版 commitReplace 的鸿蒙版）：
-   * 旧事件删、重点按重叠继承、条目优先保留「已确认/已完成/改过/删过」的，其余按段清掉。
-   */
-  private static commit(ctx: common.Context, day: string, rows: TranscriptRow[], spans: RedoSpan[],
-    fresh: DigestEvent[], newItems: DigestItem[], picked: DigestEvent[], snap: SnapFile): CommitStat {
-    const dg: DigestFile | undefined = Redo.readDigest(ctx, day);
-    const oldEvents: DigestEvent[] = dg !== undefined && dg.events !== undefined ? dg.events : [];
-    const oldItems: DigestItem[] = dg !== undefined && dg.items !== undefined ? dg.items : [];
-    const kept: DigestEvent[] = [];
     const hit: DigestEvent[] = [];
-    for (let i = 0; i < oldEvents.length; i++) {
-      if (Redo.evHit(rows, oldEvents[i], spans)) {
-        hit.push(oldEvents[i]);
+    const kept: DigestEvent[] = [];
+    for (let i: number = 0; i < dg.events.length; i++) {
+      if (edit.wasSelected(i, picked)) {
+        hit.push(dg.events[i]);
       } else {
-        kept.push(oldEvents[i]);
+        kept.push(dg.events[i]);
       }
     }
-    // 重点：旧事件里标了重点的，转给新事件中与它重叠最多的那件（原版按索引继承）
-    const starsBefore: StarRec[] = Stars.load(ctx);
-    const keepStar: number[] = [];
-    for (let i = 0; i < hit.length; i++) {
-      if (Stars.has(starsBefore, day, hit[i].from, hit[i].to)) {
-        const sp: RedoSpan = Redo.spanOf(rows, hit[i]);
-        let best: number = -1;
-        let bestLen: number = 0;
-        for (let k = 0; k < fresh.length; k++) {
-          const fsp: RedoSpan = Redo.spanOf(rows, fresh[k]);
-          const len: number = overlapLen(sp.startMs, sp.endMs, fsp.startMs, fsp.endMs);
-          if (len > bestLen) {
-            bestLen = len;
-            best = k;
-          }
-        }
-        if (best >= 0) {
-          keepStar.push(best);
-        }
-      }
+    if (hit.length !== picked.length) {
+      throw new Error('redo_source_changed');
     }
-    for (let i = 0; i < hit.length; i++) {
-      Stars.drop(ctx, day, hit[i].from, hit[i].to);
-    }
-    for (let i = 0; i < keepStar.length; i++) {
-      const e: DigestEvent = fresh[keepStar[i]];
-      Stars.add(ctx, day, e.from, e.to, e.title, Date.now());
-    }
-    // 条目：用户处理过的不动；其余属于这段的旧条目清掉，新条目按「类别+内容」去重后补进来
-    const prot: Set<string> = Redo.protectedIds(ctx);
-    const purge: string[] = [];
-    const keptItems: DigestItem[] = [];
-    for (let i = 0; i < oldItems.length; i++) {
-      const it: DigestItem = oldItems[i];
-      if (!Redo.itemHit(rows, it, spans)) {
-        keptItems.push(it);
+    const nextStars: StarRec[] = [];
+    const inherit = new Map<number, StarRec>();
+    for (const star of edit.stars) {
+      const match = hit.find((event: DigestEvent): boolean => event.from === star.from && event.to === star.to);
+      if (match === undefined) {
+        nextStars.push(star);
         continue;
       }
-      if (prot.has(`${day}|${it.content}`)) {
-        keptItems.push(it);
-      } else {
-        purge.push(it.content);
+      const span = Redo.spanOf(edit.rows, match);
+      let best: number = 0;
+      let score: number = -Infinity;
+      for (let i: number = 0; i < fresh.length; i++) {
+        const now = Redo.spanOf(edit.rows, fresh[i]);
+        const overlap = Math.min(span.endMs, now.endMs) - Math.max(span.startMs, now.startMs);
+        if (overlap > score) {
+          best = i;
+          score = overlap;
+        }
+      }
+      const old = inherit.get(best);
+      if (old === undefined || old.at > star.at) {
+        const event = fresh[best];
+        inherit.set(best, { day: edit.day, from: event.from, to: event.to, title: event.title, at: star.at });
       }
     }
-    const seen: Set<string> = new Set<string>();
-    for (let i = 0; i < keptItems.length; i++) {
-      seen.add(`${keptItems[i].category}|${keptItems[i].content}`);
-    }
-    let added: number = 0;
-    for (let i = 0; i < newItems.length; i++) {
-      const k: string = `${newItems[i].category}|${newItems[i].content}`;
-      if (seen.has(k)) {
-        continue;
-      }
-      seen.add(k);
-      keptItems.push(newItems[i]);
-      added++;
-    }
-    const events: DigestEvent[] = kept.concat(fresh);
-    events.sort((a: DigestEvent, b: DigestEvent): number => {
-      const sa: number = a.startMs !== undefined ? a.startMs as number : 0;
-      const sb: number = b.startMs !== undefined ? b.startMs as number : 0;
-      if (sa !== sb) {
-        return sa - sb;
-      }
-      return a.from - b.from;
+    inherit.forEach((star: StarRec) => {
+      nextStars.push(star);
     });
-    const out: DigestFile = {
-      events: events,
-      items: keptItems,
-      promptVer: dg !== undefined && dg.promptVer !== undefined ? dg.promptVer : undefined,
-    };
-    Redo.writeDigest(ctx, day, out);
-    // 快照里记下被清掉的条目状态，撤销时逐条还回去
-    if (purge.length > 0) {
-      const back: RedoStateBack[] = Redo.captureState(ctx, day, purge);
-      if (back.length > 0) {
-        snap.before.stateBack = back;
-      }
-      MemoryStore.purgeItems(ctx, day, purge);
+    edit.stars = nextStars;
+    dg.events = kept.concat(fresh).sort((a: DigestEvent, b: DigestEvent): number =>
+      Redo.spanOf(edit.rows, a).startMs - Redo.spanOf(edit.rows, b).startMs || a.from - b.from);
+    if (merge) {
+      return 0;
     }
-    snap.before.events = oldEvents;
-    log('redo_commit_items', `${purge.length}purge/${added}add/${keptItems.length}left`);
-    return { events: fresh.length, items: added, stars: keepStar.length };
+    // 原记录有明确出处、属于本次选择、且用户尚未处理，才允许用新条目替换。
+    const selected = new Set<string>();
+    const unselected = new Set<string>();
+    for (const event of hit) {
+      for (let i: number = event.from - 1; i >= 0 && i < event.to && i < edit.rows.length; i++) {
+        selected.add(edit.rows[i].id);
+      }
+    }
+    for (const event of kept) {
+      for (let i: number = event.from - 1; i >= 0 && i < event.to && i < edit.rows.length; i++) {
+        unselected.add(edit.rows[i].id);
+      }
+    }
+    const removed: DigestItem[] = [];
+    const next: DigestItem[] = [];
+    const seen = new Set<string>();
+    const protectedRows = new Set<string>();
+    for (const item of dg.items) {
+      const guarded = edit.guarded.has(MemoryStore.todoId(edit.day, item.content));
+      if (item.rowId && selected.has(item.rowId) && !unselected.has(item.rowId) && !guarded) {
+        removed.push(item);
+      } else {
+        next.push(item);
+        seen.add(`${item.category}|${item.content}`);
+        if (guarded && item.rowId) {
+          protectedRows.add(item.rowId);
+        }
+      }
+    }
+    const added: DigestItem[] = [];
+    for (const item of items) {
+      const key = `${item.category}|${item.content}`;
+      if (!seen.has(key) && !edit.guarded.has(MemoryStore.todoId(edit.day, item.content)) &&
+        (!item.rowId || !protectedRows.has(item.rowId))) {
+        next.push(item);
+        added.push(item);
+        seen.add(key);
+      }
+    }
+    dg.items = next;
+    edit.updateItems(removed, added);
+    return added.length;
   }
 
-  /** 条目出处行是否落在区间里；老数据没有 rowId，按「不删」处理（删不准不如不删）。 */
-  private static itemHit(rows: TranscriptRow[], it: DigestItem, spans: RedoSpan[]): boolean {
-    const id: string = it.rowId !== undefined ? it.rowId : '';
-    if (id === '') {
-      return false;
-    }
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i].id === id) {
-        return Redo.rowHit(rows[i], spans);
-      }
-    }
-    return false;
-  }
-
-  /** 用户处理过的条目标记集合（id = day|content），这些重做不覆盖。 */
-  private static protectedIds(ctx: common.Context): Set<string> {
-    const st: TodoState = MemoryStore.loadState(ctx);
-    const out: Set<string> = new Set<string>();
-    for (let i = 0; i < st.done.length; i++) {
-      out.add(st.done[i]);
-    }
-    for (let i = 0; i < st.hidden.length; i++) {
-      out.add(st.hidden[i]);
-    }
-    for (let i = 0; i < st.accepted.length; i++) {
-      out.add(st.accepted[i]);
-    }
-    for (let i = 0; i < st.ignored.length; i++) {
-      out.add(st.ignored[i]);
-    }
-    for (let i = 0; i < st.edited.length; i++) {
-      out.add(st.edited[i]);
-    }
-    for (let i = 0; i < st.strong.length; i++) {
-      out.add(st.strong[i]);
-    }
-    return out;
-  }
-
-  /** 记下这几条条目被清之前的状态，撤销时还原。 */
-  private static captureState(ctx: common.Context, day: string, contents: string[]): RedoStateBack[] {
-    const st: TodoState = MemoryStore.loadState(ctx);
-    const out: RedoStateBack[] = [];
-    for (let i = 0; i < contents.length; i++) {
-      const id: string = `${day}|${contents[i]}`;
-      const rec: RedoStateBack = {
-        id: id,
-        done: st.done.indexOf(id) >= 0,
-        hidden: st.hidden.indexOf(id) >= 0,
-        accepted: st.accepted.indexOf(id) >= 0,
-        ignored: st.ignored.indexOf(id) >= 0,
-        edited: st.edited.indexOf(id) >= 0,
-        strong: st.strong.indexOf(id) >= 0,
-        order: st.order.indexOf(id) >= 0,
-        doneAt: st.doneAt[id] !== undefined ? st.doneAt[id] : '',
-        doneHint: st.doneHints[id] !== undefined ? st.doneHints[id] : '',
-      };
-      if (rec.done || rec.hidden || rec.accepted || rec.ignored || rec.edited || rec.strong || rec.order) {
-        out.push(rec);
-      }
-    }
-    return out;
-  }
-
-  private static restoreState(ctx: common.Context, backs: RedoStateBack[]): void {
-    const st: TodoState = MemoryStore.loadState(ctx);
-    for (let i = 0; i < backs.length; i++) {
-      const b: RedoStateBack = backs[i];
-      if (b.done && st.done.indexOf(b.id) < 0) {
-        st.done.push(b.id);
-      }
-      if (b.hidden && st.hidden.indexOf(b.id) < 0) {
-        st.hidden.push(b.id);
-      }
-      if (b.accepted && st.accepted.indexOf(b.id) < 0) {
-        st.accepted.push(b.id);
-      }
-      if (b.ignored && st.ignored.indexOf(b.id) < 0) {
-        st.ignored.push(b.id);
-      }
-      if (b.edited && st.edited.indexOf(b.id) < 0) {
-        st.edited.push(b.id);
-      }
-      if (b.strong && st.strong.indexOf(b.id) < 0) {
-        st.strong.push(b.id);
-      }
-      if (b.order && st.order.indexOf(b.id) < 0) {
-        st.order.push(b.id);
-      }
-      if (b.doneAt !== '') {
-        st.doneAt[b.id] = b.doneAt;
-      }
-      if (b.doneHint !== '') {
-        st.doneHints[b.id] = b.doneHint;
-      }
-    }
-    MemoryStore.saveState(ctx, st);
-  }
-
-  /** 还能撤销的最近一次重做；超过一天就清掉（原版卡 219）。 */
   static undoInfo(ctx: common.Context): RedoUndoInfo | undefined {
-    const snap: SnapFile | undefined = Redo.readSnap(ctx);
+    const snap = Redo.readSnap(ctx);
     if (snap === undefined) {
-      return undefined;
-    }
-    if (Date.now() - snap.at > REDO_MAX_AGE_MS) {
-      Redo.dropSnap(ctx);
       return undefined;
     }
     return { day: snap.day, at: snap.at, scope: snap.scope, title: snap.title,
-      events: snap.after.events !== undefined ? snap.after.events.length : 0 };
+      events: snap.after.digest?.events.length ?? 0 };
   }
 
-  /** 撤销到重做前（只保留最近一次；重做后又有改动就拒绝，别把人后来的手改一起吞掉）。 */
-  static undo(ctx: common.Context): RedoOutcome {
-    const snap: SnapFile | undefined = Redo.readSnap(ctx);
+  static undo(ctx: common.Context, expectedAt: number = 0): RedoOutcome {
+    if (Redo.active) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_busy')));
+    }
+    const snap = Redo.readSnap(ctx);
     if (snap === undefined) {
-      return fail('没有可撤销的重做');
+      return fail(UiLanguage.text($r('app.string.ui_redo_undo_no')));
     }
-    if (Date.now() - snap.at > REDO_MAX_AGE_MS) {
-      Redo.dropSnap(ctx);
-      return fail('只能撤销一天内最近一次重做');
+    if (expectedAt > 0 && expectedAt !== snap.at) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_unavailable')));
     }
-    const cur: DigestFile | undefined = Redo.readDigest(ctx, snap.day);
-    const curEvents: DigestEvent[] = cur !== undefined && cur.events !== undefined ? cur.events : [];
-    if (!Redo.sameEvents(curEvents, snap.after.events)) {
-      log('redo_undo_reject', `${snap.day}:changed`);
-      // 这一天已经被改过，快照永久作废：不删的话卡片会一直挂着，点一次拒一次
-      Redo.dropSnap(ctx);
-      return fail('这一天在重做后又有变化，无法安全撤销');
-    }
-    let parts: number = 0;
-    const backRows: TranscriptRow[] = snap.before.rows !== undefined ? snap.before.rows : [];
-    if (backRows.length > 0) {
-      const groups: RedoPart[] = Redo.partsOf(backRows);
-      for (let i = 0; i < groups.length; i++) {
-        const nowRows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, snap.day);
-        const del: string[] = [];
-        for (let k = 0; k < nowRows.length; k++) {
-          if (Redo.baseOf(nowRows[k].id) === groups[i].base) {
-            del.push(nowRows[k].id);
-          }
-        }
-        if (del.length === 0) {
-          continue;
-        }
-        SegmentStore.spliceRows(ctx, snap.day, del, groups[i].rows);
-        parts++;
+    try {
+      RedoEdit.undo(ctx, snap);
+      return { ok: true, events: snap.before.digest?.events.length ?? 0, lines: snap.before.rows.length,
+        parts: RedoRows.partsOf(snap.before.rows).length, items: snap.before.digest?.items.length ?? 0,
+        expired: 0, error: '' };
+    } catch (e) {
+      if ((e as Error).message === 'redo_source_changed') {
+        Redo.dropUndo(ctx);
+        return fail(UiLanguage.text($r('app.string.ui_redo_undo_changed')));
       }
+      return fail(UiLanguage.text($r('app.string.ui_redo_undo_failed')));
     }
-    const restored: DigestFile = {
-      events: snap.before.events,
-      items: snap.before.items,
-      promptVer: cur !== undefined && cur.promptVer !== undefined ? cur.promptVer : undefined,
-    };
-    Redo.writeDigest(ctx, snap.day, restored);
-    // 条目回来：先并回当天清单，再还状态
-    MemoryStore.mergeItems(ctx, snap.day, snap.before.items);
-    const backs: RedoStateBack[] = snap.before.stateBack !== undefined ? snap.before.stateBack : [];
-    if (backs.length > 0) {
-      Redo.restoreState(ctx, backs);
-    }
-    if (snap.before.stars !== undefined) {
-      Stars.replaceDay(ctx, snap.day, snap.before.stars);
-    }
-    Redo.dropSnap(ctx);
-    log('redo_undo', `${snap.day}:${parts}p/${snap.before.events.length}e`);
-    return { ok: true, events: snap.before.events.length, lines: 0, parts: parts,
-      items: snap.before.items.length, expired: 0, error: '' };
   }
 
   static dropUndo(ctx: common.Context): void {
-    Redo.dropSnap(ctx);
-  }
-
-  private static sameEvents(a: DigestEvent[], b: DigestEvent[]): boolean {
-    if (a.length !== b.length) {
-      return false;
-    }
-    for (let i = 0; i < a.length; i++) {
-      if (a[i].from !== b[i].from || a[i].to !== b[i].to || a[i].title !== b[i].title) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  private static snapPath(ctx: common.Context): string {
-    return `${ctx.filesDir}/redo_snapshot.json`;
-  }
-
-  private static readSnap(ctx: common.Context): SnapFile | undefined {
-    const path: string = Redo.snapPath(ctx);
-    if (!fileIo.accessSync(path)) {
-      return undefined;
-    }
     try {
-      const rd: SnapFile = JSON.parse(readText(path)) as SnapFile;
-      if (rd === null || rd === undefined || rd.day === undefined) {
+      RedoJournal.discard(ctx);
+    } catch (_) {
+      log('redo_snapshot_discard_failed', 1);
+    }
+  }
+
+  private static readSnap(ctx: common.Context): RedoSnapshot | undefined {
+    try {
+      const path = `${ctx.filesDir}/${REDO_SNAPSHOT}`;
+      if (!fileIo.accessSync(path)) {
         return undefined;
       }
-      return rd;
-    } catch (e) {
-      log('redo_snap_read_error', `${e}`);
-      return undefined;
-    }
-  }
-
-  private static writeSnap(ctx: common.Context, snap: SnapFile): void {
-    try {
-      writeText(Redo.snapPath(ctx), JSON.stringify(snap));
-    } catch (e) {
-      log('redo_snap_write_error', `${e}`);
-    }
-  }
-
-  private static dropSnap(ctx: common.Context): void {
-    try {
-      const path: string = Redo.snapPath(ctx);
-      if (fileIo.accessSync(path)) {
-        fileIo.unlinkSync(path);
+      const snap = JSON.parse(AtomicFile.readText(path)) as RedoSnapshot;
+      if (snap.version !== 2 || !snap.before || !snap.after || !Number.isFinite(snap.at) ||
+        Date.now() - snap.at > REDO_MAX_AGE_MS) {
+        Redo.dropUndo(ctx);
+        return undefined;
       }
-    } catch (e) {
-      log('redo_snap_drop_error', `${e}`);
-    }
-  }
-
-  private static readDigest(ctx: common.Context, day: string): DigestFile | undefined {
-    const path: string = `${ctx.filesDir}/digest/${day}.json`;
-    if (!fileIo.accessSync(path)) {
+      return snap;
+    } catch (_) {
+      log('redo_snapshot_read_failed', 1);
       return undefined;
-    }
-    try {
-      return JSON.parse(readText(path)) as DigestFile;
-    } catch (e) {
-      log('redo_digest_read_error', `${day}:${e}`);
-      return undefined;
-    }
-  }
-
-  private static writeDigest(ctx: common.Context, day: string, dg: DigestFile): void {
-    const dir: string = `${ctx.filesDir}/digest`;
-    if (!fileIo.accessSync(dir)) {
-      fileIo.mkdirSync(dir, true);
-    }
-    try {
-      writeText(`${dir}/${day}.json`, JSON.stringify(dg));
-    } catch (e) {
-      log('redo_digest_write_error', `${day}:${e}`);
     }
   }
 }

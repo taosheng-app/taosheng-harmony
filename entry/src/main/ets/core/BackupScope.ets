@@ -27,6 +27,7 @@ export const SETTINGS_EXPORT_NAME: string = 'settings.json';
 
 /** filesDir 下的一级排除目录（备份产物、暂存、导出、崩溃/用量等）。 */
 const EXCLUDE_TOP_DIRS: Set<string> = new Set<string>([
+  'redo-pending',
   'segments',                // 音频 wav 原件；仅保留合成的 index.jsonl
   'backups',                 // 备份 zip / index.jsonl / delta base.json
   'backup-staging',          // 全量打包暂存

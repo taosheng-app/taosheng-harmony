@@ -24,6 +24,7 @@ import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { Settings } from '../core/Settings';
+import { RedoJournal } from '../core/RedoJournal';
 import { RestorePending } from '../core/RestorePending';
 import { OrigRestore } from '../core/OrigRestore';
 import { OrigTestFlow } from '../core/OrigTestFlow';
@@ -43,6 +44,7 @@ export default class EntryAbility extends UIAbility {
    * D3：启动早期恢复（pending apply / 崩溃事务回滚）完成承诺。
    * Settings.load、首帧加载与前台调度都等它 resolve，避免业务 store/调度在恢复覆盖中途读旧数据或回写。
    */
+  private recoveryBlocked: boolean = false;
   private restoreReady: Promise<void> = Promise.resolve();
   /** #248 系统挂起长时任务后的重建单飞与节流（避免 suspend→重建→suspend 紧循环）。 */
   private bgRecovering: boolean = false;
@@ -220,6 +222,15 @@ export default class EntryAbility extends UIAbility {
     CrashLog.install(this.context);
     // D3：必须先在设置/业务 store 初始化前提交待恢复包（或回滚上次中断事务），
     // 否则运行中的内存态可能把恢复覆盖掉。完成后再走常规启动初始化。
+    try {
+      RedoJournal.recover(this.context);
+      RedoJournal.discard(this.context, '', true);
+    } catch (_) {
+      // 不让恢复包、常驻录音或调度覆盖未能回滚的原数据。
+      this.recoveryBlocked = true;
+      log('redo_recovery_blocked', 1);
+      return;
+    }
     this.restoreReady = RestorePending.applyAtStartup(this.context)
       .then((mode: string): void => {
         if (mode !== '') {
@@ -358,6 +369,10 @@ export default class EntryAbility extends UIAbility {
 
     // D3：恢复提交/回滚完成后再加载页面，避免首页/各 store 在覆盖中途初始化。
     this.restoreReady.then((): void => {
+    if (this.recoveryBlocked) {
+      windowStage.loadContent('pages/RecoveryFailed');
+      return;
+    }
     // 外观主题先定下来（对齐原版 MainActivity 启动先读 theme）：资源色与系统控件才按浅/深模式加载。
     try {
       Settings.load(this.context);
@@ -460,6 +475,9 @@ export default class EntryAbility extends UIAbility {
     log('bg.state', 'foreground');
     // D3：提醒/调度/去重等会读写业务数据的前台任务，统一等启动恢复提交后再跑。
     this.restoreReady.then((): void => {
+    if (this.recoveryBlocked) {
+      return;
+    }
     if (Runtime.calTestMode === '2') {
       PhoneCalendar.remove(this.context, 'selftest|日历自检').then((ok: boolean) => {
         log('cal_test_removed', ok ? 1 : 0);

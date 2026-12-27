@@ -816,7 +816,7 @@ export class MemoryStore {
 
   private static fileSig(path: string): string {
     const st: fileIo.Stat = fileIo.statSync(path);
-    return `${st.mtime}:${st.size}`;
+    return `${st.ino}:${st.mtimeNs ?? st.mtime}:${st.size}`;
   }
 
   static loadState(ctx: common.Context): TodoState {
@@ -893,7 +893,7 @@ export class MemoryStore {
     log('memory_seed_accept', `${ids.length}`);
   }
 
-  /** 落盘待办三态。重做撤销要逐条还状态（Redo.restoreState），所以这里不能再 private。 */
+  /** 落盘待办状态。重做仅保留已有状态，不批量覆盖这张表。 */
   static saveState(ctx: common.Context, st: TodoState): void {
     const path: string = MemoryStore.statePath(ctx);
     try {

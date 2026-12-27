@@ -1,0 +1,43 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { arkts } from './arkts.mjs'
+
+function fixture(current) {
+  const calls = []
+  const AppFlags = { asrSource: current }
+  const driver = source => ({
+    load: () => { calls.push('load:' + source); return true },
+    transcribe: async () => { calls.push(source); return { ok: true, source } },
+  })
+  const { AsrRouter } = arkts('core/AsrRouter', ['AsrRouter'], {
+    AppFlags, LocalAsr: driver('local'), CloudAsr: driver('custom'), DoubaoAsr: driver('doubao'),
+  })
+  return { AsrRouter, AppFlags, calls }
+}
+
+test('未指定或显式「跟随默认」的本机转写均不加载云配置，也不请求云服务', async () => {
+  const { AsrRouter, calls } = fixture('local')
+  for (const choice of ['', undefined, 'local']) {
+    assert.equal(AsrRouter.ready({}, choice), true)
+    assert.equal(AsrRouter.label(choice), '本地离线')
+    assert.equal(AsrRouter.isLocal(choice), true)
+    assert.equal(AsrRouter.isCloud(choice), false)
+    assert.equal((await AsrRouter.transcribe({}, 'speech.wav', choice)).source, 'local')
+  }
+  assert.deepEqual(calls, ['local', 'local', 'local'])
+})
+
+test('转写来源可显式覆盖，未知来源拒绝派发', async () => {
+  const { AsrRouter, AppFlags, calls } = fixture('doubao')
+  assert.equal(AsrRouter.ready({}, ''), true)
+  await AsrRouter.transcribe({}, 'speech.wav', '')
+  await AsrRouter.transcribe({}, 'speech.wav', 'local')
+  await AsrRouter.transcribe({}, 'speech.wav', 'custom')
+  AppFlags.asrSource = 'invalid'
+  for (const source of ['typo', undefined, '']) {
+    assert.equal(AsrRouter.ready({}, source), false)
+    assert.equal(AsrRouter.isCloud(source), false)
+    assert.equal((await AsrRouter.transcribe({}, 'speech.wav', source)).ok, false)
+  }
+  assert.deepEqual(calls, ['load:doubao', 'doubao', 'local', 'custom'])
+})

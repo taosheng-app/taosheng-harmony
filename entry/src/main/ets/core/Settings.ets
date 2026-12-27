@@ -461,7 +461,7 @@ export class Settings {
 
   /** 转写来源：custom / doubao；坏值回落自建。 */
   static saveAsrSource(ctx: common.Context, source: string): void {
-    AppFlags.asrSource = source === 'doubao' ? 'doubao' : (source === 'local' ? 'local' : 'custom');
+    AppFlags.asrSource = source === 'doubao' || source === 'custom' ? source : 'local';
     Settings.put(ctx, KEY_ASR_SOURCE, AppFlags.asrSource);
   }
 

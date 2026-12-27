@@ -654,8 +654,7 @@ export class Digest {
   }
 
   /** 合并几件事的系统提示词（对齐原版 MergePrompt.system）：merge.md + 日历 + 语音输入规则。 */
-  static mergePromptFor(ctx: common.Context, day: string): string {
-    const pack: PromptPack = new PromptPack(ctx);
+  static mergePromptFor(ctx: common.Context, day: string, pack: PromptPack = new PromptPack(ctx)): string {
     const template: string = Prompts.text(ctx, 'merge', pack);
     return PromptPack.fill(template, { 'APP_NAME': pack.text('app_name'), 'CALENDAR': calendarBlock(day) }) +
       '\n\n' + pack.template('speech').trim();

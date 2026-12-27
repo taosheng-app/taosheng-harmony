@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/MainShell",
+    "pages/RecoveryFailed",
     "pages/Record",
     "pages/Sessions",
     "pages/VoiceprintPage",

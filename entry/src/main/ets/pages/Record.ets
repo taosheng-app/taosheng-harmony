@@ -28,7 +28,7 @@ import { SegmentSpoolWriter } from '../core/SegmentSpool';
 import { AtomicFile } from '../core/AtomicFile';
 import { ShortLines } from '../core/ShortLines';
 import { AsrResult, AsrSegment } from '../core/CloudAsr';
-import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO } from '../core/AsrRouter';
+import { AsrRouter } from '../core/AsrRouter';
 import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT } from '../core/AsrSchedule';
@@ -66,7 +66,9 @@ import { Topic, TopicRec, TopicTick, kindTitle, ST_RUNNING, ST_PAUSED } from '..
 import { TopicDigest } from '../core/TopicDigest';
 import { ThingsWatch } from '../core/ThingsWatch';
 import { AudioExport, ExportTitleEvent } from '../core/AudioExport';
-import { Redo, RedoEstimate, RedoOutcome, RedoOpts, RedoSpan, REDO_DIGEST, REDO_TRANS_DIGEST, REDO_TRANS, REDO_MERGE } from '../core/Redo';
+import { RedoForm } from '../features/redo/RedoForm';
+import { redoResult } from '../features/redo/RedoChoices';
+import { Redo, RedoOutcome, RedoOpts, RedoSpan } from '../core/Redo';
 import { Privacy, PrivacyResult, SegmentDeleteResult } from '../core/Privacy';
 import { COPY_POINTS, COPY_BOTH, COPY_LINES, copyModeLabel, loadCopyMode, saveCopyMode,
   eventKeyOf, batchCopyText, exportInfoOf, BatchCopyResult, BatchExportInfo } from '../core/HomeBatch';
@@ -530,23 +532,16 @@ export struct RecordView {
   @State copyMode: string = COPY_POINTS;
   @State copyBusy: boolean = false;
   @State redoMerge: boolean = false;
-  @State redoScope: string = REDO_DIGEST;
   @State redoPhase: string = 'form';
   @State redoBusy: boolean = false;
-  /** 重做/合并时选的转写来源：''=跟随全局当前；custom/doubao 覆盖（对齐原版 RedoSheet）。 */
-  @State redoAsrSource: string = '';
-  /** 重做/合并时选的整理模型 id：''=主备默认（对齐原版 RedoSheet 模型选择）。 */
-  @State redoLlmProviderId: string = '';
   @State redoStage: string = '';
   @State redoErr: string = '';
-  @State redoCount: number = 0;
-  @State redoEstLines: number = 0;
-  @State redoEstEdited: number = 0;
-  @State redoEstEditedLines: number = 0;
-  @State redoEstGapMs: number = 0;
-  @State redoEstReason: string = '';
-  @State redoDoneEvents: number = 0;
+  @State redoSummary: string = '';
   @State redoDoneLines: number = 0;
+  private redoEvents: DigestEvent[] = [];
+  private redoSegments: string[] = [];
+  private redoDay: string = '';
+  private undoAt: number = 0;
   @State redoUndoBusy: boolean = false;
   @State delBusy: boolean = false;
   @State delDone: number = 0;
@@ -2025,90 +2020,74 @@ export struct RecordView {
     }
   }
 
-  private recalcRedoEstimate(): void {
-    const picked: DigestEvent[] = this.selectedEvents();
-    const ctx = getContext() as common.UIAbilityContext;
-    const scope: string = this.redoMerge ? REDO_MERGE : this.redoScope;
-    const est: RedoEstimate = Redo.estimate(ctx, this.homeDay(), picked, scope);
-    this.redoEstLines = est.lines;
-    this.redoEstEdited = est.editedEvents;
-    this.redoEstEditedLines = est.editedLines;
-    this.redoEstGapMs = est.gapMs;
-    this.redoEstReason = est.mergeReason;
-  }
-
-  private openRedoSheet(merge: boolean): void {
-    const picked: DigestEvent[] = this.selectedEvents();
-    if (picked.length === 0) {
+  private openRedoSheet(merge: boolean, raw: boolean = false): void {
+    if (this.redoBusy || this.homeSheetOpen) {
       return;
     }
+    this.redoEvents = raw ? [] : this.selectedEvents();
+    this.redoSegments = raw ? this.rawSelBases.slice() : [];
+    if (this.redoSegments.length === 0 && this.redoEvents.length === 0) {
+      return;
+    }
+    this.redoDay = this.homeDay();
     this.redoMerge = merge;
-    this.redoScope = merge ? REDO_MERGE : REDO_DIGEST;
     this.redoPhase = 'form';
-    this.redoBusy = false;
-    this.redoAsrSource = '';
-    this.redoLlmProviderId = '';
     this.redoStage = '';
     this.redoErr = '';
-    this.redoCount = picked.length;
-    this.redoDoneEvents = 0;
-    this.redoDoneLines = 0;
-    this.redoUndoBusy = false;
-    this.recalcRedoEstimate();
+    this.redoSummary = '';
+    this.undoAt = 0;
     this.homeSheetKind = merge ? 'merge' : 'redo';
     this.homeSheetOpen = true;
   }
 
-  private setRedoScope(scope: string): void {
-    if (this.redoBusy || this.redoPhase === 'running') {
-      return;
-    }
-    this.redoScope = scope;
-    this.recalcRedoEstimate();
-  }
-
-  private async runBatchRedo(): Promise<void> {
+  private async runBatchRedo(scope: string, options: RedoOpts): Promise<void> {
     if (this.redoBusy) {
       return;
     }
-    const picked: DigestEvent[] = this.selectedEvents();
-    if (picked.length === 0) {
-      return;
-    }
     const ctx = getContext() as common.UIAbilityContext;
-    const day: string = this.homeDay();
-    const scope: string = this.redoMerge ? REDO_MERGE : this.redoScope;
+    const raw = this.redoSegments.length > 0;
     this.redoBusy = true;
+    this.rawBusy = raw;
     this.redoPhase = 'running';
     this.redoErr = '';
-    this.redoStage = this.redoMerge ? '合并中' : (scope === REDO_DIGEST ? '重新整理' : '重新转写');
+    const stage = (label: string): void => {
+      this.redoStage = label;
+      if (raw) {
+        this.rawBusyText = label;
+      }
+    };
+    stage(UiLanguage.text($r('app.string.ui_redo_prepare')));
     try {
-      const opts: RedoOpts = this.redoMerge ? { llmProviderId: this.redoLlmProviderId }
-        : { asrSource: this.redoAsrSource, llmProviderId: this.redoLlmProviderId };
-      const out: RedoOutcome = await Redo.run(ctx, day, picked, scope, (stage: string): void => {
-        if (stage !== '') {
-          this.redoStage = stage;
-        }
-      }, opts);
-      this.redoBusy = false;
+      const out: RedoOutcome = raw ?
+        await Redo.retranscribeSegments(ctx, this.redoDay, this.redoSegments, stage, options.asrSource) :
+        await Redo.run(ctx, this.redoDay, this.redoEvents, scope, stage, options);
       if (out.ok) {
         this.redoPhase = 'done';
-        this.redoDoneEvents = out.events;
+        this.redoSummary = redoResult(out, scope, this.redoEvents.length);
         this.redoDoneLines = out.lines;
-        this.redoStage = '';
-        this.selExit();
-        this.refreshToday();
+        this.undoAt = out.undoAt ?? 0;
+        if (this.redoDay === this.homeDay()) {
+          if (raw) {
+            this.rawSelExit();
+          } else {
+            this.selExit();
+          }
+          this.refreshToday();
+        }
       } else {
         this.redoPhase = 'failed';
         this.redoErr = out.error;
-        this.redoStage = '';
       }
-    } catch (e) {
-      const err = e as Error;
-      this.redoBusy = false;
+      if (!this.homeSheetOpen || (this.homeSheetKind !== 'redo' && this.homeSheetKind !== 'merge')) {
+        promptAction.showToast({ message: out.ok ? this.redoSummary : out.error });
+      }
+    } catch (_) {
       this.redoPhase = 'failed';
-      this.redoErr = err.message !== undefined ? err.message : '处理失败';
-      this.redoStage = '';
+      this.redoErr = UiLanguage.text($r('app.string.ui_redo_failed_header'));
+    } finally {
+      this.redoBusy = false;
+      this.rawBusy = false;
+      stage('');
     }
   }
 
@@ -2118,13 +2097,13 @@ export struct RecordView {
     }
     const ctx = getContext() as common.UIAbilityContext;
     this.redoUndoBusy = true;
-    const out: RedoOutcome = Redo.undo(ctx);
+    const out: RedoOutcome = Redo.undo(ctx, this.undoAt);
     this.redoUndoBusy = false;
     if (out.ok) {
       this.homeSheetOpen = false;
       this.selExit();
       this.refreshToday();
-      promptAction.showToast({ message: this.redoMerge ? '已撤销合并' : '已撤销重做' });
+      promptAction.showToast({ message: this.redoMerge ? UiLanguage.text($r('app.string.ui_redo_merge_undone')) : UiLanguage.text($r('app.string.ui_redo_undone')) });
     } else {
       promptAction.showToast({ message: out.error });
     }
@@ -3661,36 +3640,6 @@ export struct RecordView {
     }
     const bases: string[] = this.rawSelBases.slice();
     this.rawPlayBases(bases);
-  }
-
-  private async doRawRetranscribe(): Promise<void> {
-    if (this.rawSelBases.length === 0 || this.rawBusy) {
-      return;
-    }
-    const bases: string[] = this.rawSelBases.slice();
-    const ctx = getContext(this) as common.UIAbilityContext;
-    this.rawBusy = true;
-    this.rawBusyText = '准备重新转写…';
-    try {
-      const res: RedoOutcome = await Redo.retranscribeSegments(ctx, this.homeDay(), bases,
-        (stage: string): void => {
-          this.rawBusyText = stage;
-        }, '');
-      this.rawBusy = false;
-      this.rawBusyText = '';
-      if (!res.ok) {
-        promptAction.showToast({ message: res.error });
-        return;
-      }
-      this.rawSelExit();
-      this.refreshToday();
-      const tail: string = res.expired > 0 ? `，${res.expired} 段原声已清跳过` : '';
-      promptAction.showToast({ message: `已重新转写 ${res.parts} 段${tail}` });
-    } catch (e) {
-      this.rawBusy = false;
-      this.rawBusyText = '';
-      promptAction.showToast({ message: `重新转写失败：${e}` });
-    }
   }
 
   private rawAskDelete(): void {
@@ -9935,7 +9884,7 @@ export struct RecordView {
             .opacity(this.rawSelBases.length > 0 && !this.rawBusy ? 1 : 0.4)
             .onClick(() => {
               if (this.rawSelBases.length > 0 && !this.rawBusy) {
-                this.doRawRetranscribe();
+                this.openRedoSheet(false, true);
               }
             })
           Text('删除').fontSize(13).fontWeight(FontWeight.Bold)
@@ -10076,130 +10025,24 @@ export struct RecordView {
   }
 
   @Builder
-  redoScopeChip(scope: string, label: string) {
-    Text(label).fontSize(12).fontWeight(FontWeight.Medium)
-      .fontColor(this.redoScope === scope ? AppColors.onAccent : AppColors.text)
-      .backgroundColor(this.redoScope === scope ? AppColors.primary : AppColors.cardSoft)
-      .textAlign(TextAlign.Center).height(36).padding({ left: 8, right: 8 }).borderRadius(18)
-      .layoutWeight(1)
-      .onClick(() => {
-        this.setRedoScope(scope);
-      })
-  }
-
-  @Builder
-  redoAsrChip(label: string, value: string) {
-    Text(label).fontSize(11)
-      .fontColor(this.redoAsrSource === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoAsrSource === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        if (!this.redoBusy) {
-          this.redoAsrSource = value;
-        }
-      })
-  }
-
-  @Builder
-  redoLlmChip(label: string, value: string) {
-    Text(label).fontSize(11)
-      .fontColor(this.redoLlmProviderId === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoLlmProviderId === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        if (!this.redoBusy) {
-          this.redoLlmProviderId = value;
-        }
-      })
-  }
-
-  @Builder
   redoFormView() {
-    Column({ space: 10 }) {
-      Text(this.redoMerge ? `合并 ${this.redoCount} 件事` : `重做 ${this.redoCount} 件事`)
-        .fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
-      if (this.redoMerge) {
-        Text('原话不动，把这几件事合起来重新整理成一件；只能合并连续选中的事件，中间夹着别的事时请一并选中')
-          .fontSize(13).lineHeight(19).fontColor(AppColors.sub).width('100%')
-        if (this.redoEstReason !== '') {
-          Text(this.redoEstReason).fontSize(12).lineHeight(18).fontColor(AppColors.danger).width('100%')
-        } else if (this.redoEstGapMs > 0) {
-          Text(`相邻两件事最多相隔 ${Math.round(this.redoEstGapMs / 60000)} 分钟（30 分钟内才能合并）`)
-            .fontSize(11).fontColor(AppColors.faint).width('100%')
-        }
-      } else {
-        // 原版 RedoSheet：首页选事件只有两档“只重新整理 / 重新转写并整理”，说明在分段下面
-        Row({ space: 6 }) {
-          this.redoScopeChip(REDO_DIGEST, '只重新整理')
-          this.redoScopeChip(REDO_TRANS_DIGEST, '重新转写并整理')
-        }.width('100%')
-        Text(this.redoScope === REDO_TRANS_DIGEST
-          ? '先用选的方式把录音重新转成文字，再重新整理'
-          : '原话不动，用选的模型把这段时间重新整理成事件')
-          .fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
-        if (this.redoScope !== REDO_DIGEST && this.redoEstEditedLines > 0) {
-          Text(`其中 ${this.redoEstEditedLines} 句原话你手动改过，重新转写会换回机器识别的结果`)
-            .fontSize(11).lineHeight(16).fontColor(AppColors.amber).width('100%')
-        }
-        if (this.redoEstEdited > 0) {
-          Text(`${this.redoEstEdited} 件事你手动改过，重做会覆盖你的修改`)
-            .fontSize(11).lineHeight(16).fontColor(AppColors.amber).width('100%')
-        }
-      }
-      if (!this.redoMerge && this.redoScope !== REDO_DIGEST) {
-        Column({ space: 6 }) {
-          Text('用哪个转写').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 8 }) {
-            this.redoAsrChip('默认（跟随）', '')
-            this.redoAsrChip('自建服务', ASR_CUSTOM)
-            this.redoAsrChip('豆包', ASR_DOUBAO)
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      if (this.redoMerge || this.redoScope !== REDO_TRANS) {
-        Column({ space: 6 }) {
-          Text(this.redoMerge ? '用哪个模型合并' : '用哪个模型整理').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 8 }) {
-            this.redoLlmChip('默认（主备）', '')
-            ForEach(Providers.ordered(), (p: ProviderRec) => {
-              this.redoLlmChip(`${p.name} · ${p.model}`, p.id)
-            }, (p: ProviderRec) => p.id)
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      Row({ space: 10 }) {
-        Text('取消').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.cardSoft)
-          .onClick(() => {
-            this.homeSheetOpen = false;
-          })
-        Text(this.redoMerge ? '合并成一件' : '开始').fontSize(15).fontWeight(FontWeight.Medium)
-          .fontColor(AppColors.onAccent)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.primary)
-          .opacity(this.redoMerge && this.redoEstReason !== '' ? 0.4 : 1)
-          .onClick(() => {
-            if (this.redoMerge && this.redoEstReason !== '') {
-              return;
-            }
-            this.runBatchRedo();
-          })
-      }.width('100%').padding({ top: 4 })
-    }
-    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    RedoForm({
+      day: this.redoDay, events: this.redoEvents, segments: this.redoSegments, merge: this.redoMerge,
+      onCancel: () => { this.homeSheetOpen = false; },
+      onStart: (scope: string, options: RedoOpts): void => { this.runBatchRedo(scope, options); }
+    })
   }
 
   @Builder
   redoRunningView() {
     Column({ space: 14 }) {
-      Text(this.redoMerge ? '合并中' : '重做中').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
+      Text(this.redoMerge ? UiLanguage.text($r('app.string.ui_redo_merging')) : UiLanguage.text($r('app.string.ui_redo_running'))).fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
       Row({ space: 12 }) {
         LoadingProgress().width(30).height(30).color(AppColors.primary)
-        Text(this.redoStage !== '' ? this.redoStage : '正在处理…')
+        Text(this.redoStage !== '' ? this.redoStage : UiLanguage.text($r('app.string.ui_redo_progress_plain')))
           .fontSize(14).fontColor(AppColors.text).layoutWeight(1)
       }.width('100%').alignItems(VerticalAlign.Center)
-      Text('处理期间可以返回首页，完成后今日事件会自动刷新')
+      Text($r('app.string.ui_redo_background'))
         .fontSize(12).fontColor(AppColors.sub).width('100%')
     }
     .width('100%').padding({ left: 20, right: 20, top: 12, bottom: 30 })
@@ -10208,15 +10051,14 @@ export struct RecordView {
   @Builder
   redoDoneView() {
     Column({ space: 12 }) {
-      Text('做好了').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
-      Text(this.redoMerge ? `已把 ${this.redoCount} 件事合并成 1 件`
-        : `已完成重做，产出 ${this.redoDoneEvents} 件事`)
+      Text(UiLanguage.text($r('app.string.ui_redo_finished'))).fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
+      Text(this.redoSummary)
         .fontSize(14).lineHeight(20).fontColor(AppColors.text).width('100%')
       if (this.redoDoneLines > 0) {
-        Text(`处理了 ${this.redoDoneLines} 行原话`).fontSize(11).fontColor(AppColors.faint).width('100%')
+        Text(UiLanguage.text($r('app.string.ui_redo_done_lines'), [`${this.redoDoneLines}`])).fontSize(11).fontColor(AppColors.faint).width('100%')
       }
       Row({ space: 10 }) {
-        Text(this.redoMerge ? '撤销合并' : '撤销重做').fontSize(15).fontWeight(FontWeight.Medium)
+        Text(this.redoMerge ? UiLanguage.text($r('app.string.ui_redo_merge_undo')) : UiLanguage.text($r('app.string.ui_redo_done_undo'))).fontSize(15).fontWeight(FontWeight.Medium)
           .fontColor(AppColors.text).textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
           .backgroundColor(AppColors.cardSoft)
           .opacity(this.redoUndoBusy ? 0.4 : 1)
@@ -10225,7 +10067,7 @@ export struct RecordView {
               this.undoBatchRedo();
             }
           })
-        Text('好').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
+        Text(UiLanguage.text($r('app.string.ui_redo_ok'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
           .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
           .backgroundColor(AppColors.primary)
           .onClick(() => {
@@ -10239,23 +10081,23 @@ export struct RecordView {
   @Builder
   redoFailedView() {
     Column({ space: 12 }) {
-      Text('没做成').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
-      Text('原来的事件和原话都没动').fontSize(14).fontColor(AppColors.text).width('100%')
+      Text($r('app.string.ui_redo_failed_header')).fontSize(20).fontWeight(FontWeight.Bold)
+        .fontColor(AppColors.text).width('100%')
       if (this.redoErr !== '') {
         Text(this.redoErr).fontSize(12).lineHeight(18).fontColor(AppColors.danger).width('100%')
       }
       Row({ space: 10 }) {
-        Text('好').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
+        Text(UiLanguage.text($r('app.string.ui_redo_ok'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
           .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
           .backgroundColor(AppColors.cardSoft)
           .onClick(() => {
             this.homeSheetOpen = false;
           })
-        Text('再试一次').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
+        Text(UiLanguage.text($r('app.string.ui_retry'))).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
           .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
           .backgroundColor(AppColors.primary)
           .onClick(() => {
-            this.runBatchRedo();
+            this.redoPhase = 'form';
           })
       }.width('100%').padding({ top: 4 })
     }
@@ -10457,7 +10299,7 @@ List({ space: 0, scroller: this.homeScroller }) {
     .width('100%')
     .height('100%')
     .bindSheet($$this.homeSheetOpen, this.homeSheet(), {
-      height: SheetSize.MEDIUM,
+      height: this.homeSheetKind === 'redo' || this.homeSheetKind === 'merge' ? SheetSize.LARGE : SheetSize.MEDIUM,
       dragBar: true,
       showClose: false,
       backgroundColor: AppColors.bg,

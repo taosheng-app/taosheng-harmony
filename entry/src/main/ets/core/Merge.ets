@@ -12,6 +12,7 @@
  *   本地合并即时、免费、不会失败；语义改写留给"重新整理"。
  * - 要点超过 `POINTS_MAX` 条只留前 N 条并注明还有几条：卡片塞 30 条要点**等于没整理**。
  */
+import { UiLanguage } from '../i18n/UiLanguage';
 import { DigestEvent } from './Digest';
 
 /** 原版 RedoContract.MERGE_MAX_GAP_MS：相邻两件事间隔超过 30 分钟就不许合并。 */
@@ -70,12 +71,13 @@ export function maxGap(spans: MergeSpan[]): number {
  */
 export function checkMerge(spans: MergeSpan[]): MergeCheck {
   if (spans.length < 2) {
-    return { ok: false, reason: '至少选两件事才能合并', gapMs: 0 };
+    return { ok: false, reason: UiLanguage.text($r('app.string.ui_redo_merge_min')), gapMs: 0 };
   }
   const gap: number = maxGap(spans);
   if (gap >= MERGE_MAX_GAP_MS) {
     const min: number = Math.round(gap / 60000);
-    return { ok: false, reason: `有两件事相隔 ${min} 分钟，超过 ${MERGE_MAX_GAP_MS / 60000} 分钟，只能合并前后挨着的`, gapMs: gap };
+    return { ok: false, reason: UiLanguage.text($r('app.string.ui_redo_merge_gap'),
+      [`${min}`, `${MERGE_MAX_GAP_MS / 60000}`]), gapMs: gap };
   }
   return { ok: true, reason: '', gapMs: gap };
 }
@@ -120,7 +122,7 @@ export function mergedTitle(titles: string[], count: number): string {
     }
   }
   if (best === '') {
-    return count > 0 ? `合并 ${count} 件` : '';
+    return count > 0 ? UiLanguage.text($r('app.string.ui_redo_merge_title'), [`${count}`]) : '';
   }
   return best.length > TITLE_MAX ? best.substring(0, TITLE_MAX) : best;
 }
@@ -168,7 +170,7 @@ export function mergeEvents(events: DigestEvent[]): DigestEvent | undefined {
   const title: string = mergedTitle(titles, s.length);
   const kept: string[] = points.slice(0, POINTS_MAX);
   if (points.length > POINTS_MAX) {
-    kept.push(`另有 ${points.length - POINTS_MAX} 条要点，看原话或重新整理`);
+    kept.push(UiLanguage.text($r('app.string.ui_redo_extra_points'), [`${points.length - POINTS_MAX}`]));
   }
   // 中间段剥掉句尾标点再接「；」，最后一段原样收尾（否则整段摘要没有句号）
   const parts: string[] = [];
@@ -180,7 +182,7 @@ export function mergeEvents(events: DigestEvent[]): DigestEvent | undefined {
     to: to,
     scene: s[0].scene,
     title: title,
-    summary: parts.join('；'),
+    summary: parts.join(UiLanguage.locale.startsWith('en') ? '; ' : '；'),
     points: kept,
     people: people
   };

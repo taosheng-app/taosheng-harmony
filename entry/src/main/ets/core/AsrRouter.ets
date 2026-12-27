@@ -20,27 +20,22 @@ export const ASR_CUSTOM: string = 'custom';
 export const ASR_DOUBAO: string = 'doubao';
 export const ASR_LOCAL: string = 'local';
 
-/** 保留原版归一化语义（非 doubao 归 custom）；local 由 resolve 单独处理。 */
-function normalize(source: string): string {
-  return source === ASR_DOUBAO ? ASR_DOUBAO : ASR_CUSTOM;
-}
-
-function resolve(source: string): string {
-  if (source === ASR_LOCAL) {
-    return ASR_LOCAL;
-  }
-  return normalize(source);
-}
-
 export class AsrRouter {
-  /** 全局当前来源。 */
+  /** 留空表示沿用当前设置。未知来源一律拒绝，不能把本机录音误送到自建端点。 */
+  static resolve(source?: string): string {
+    const value: string = source === undefined || source === '' ? AppFlags.asrSource : source;
+    return value === ASR_LOCAL || value === ASR_DOUBAO || value === ASR_CUSTOM ? value : '';
+  }
+
   static current(): string {
-    return normalize(AppFlags.asrSource) === ASR_DOUBAO ? ASR_DOUBAO
-      : (AppFlags.asrSource === ASR_LOCAL ? ASR_LOCAL : ASR_CUSTOM);
+    return AsrRouter.resolve();
   }
 
   static label(source: string): string {
-    const s: string = resolve(source);
+    const s: string = AsrRouter.resolve(source);
+    if (s === '') {
+      return '';
+    }
     if (s === ASR_DOUBAO) {
       return '豆包';
     }
@@ -51,12 +46,13 @@ export class AsrRouter {
   }
 
   static isLocal(source?: string): boolean {
-    const s: string = resolve(source !== undefined ? source : AppFlags.asrSource);
+    const s: string = AsrRouter.resolve(source);
     return s === ASR_LOCAL;
   }
 
   static isCloud(source?: string): boolean {
-    return !AsrRouter.isLocal(source);
+    const s: string = AsrRouter.resolve(source);
+    return s === ASR_DOUBAO || s === ASR_CUSTOM;
   }
 
   /** 结果落库时的模型标识：豆包标豆包，本地标离线档位，自建沿用配置模型。 */
@@ -76,6 +72,9 @@ export class AsrRouter {
   /** 首页显示：当前语音模型短串（来源 + 模型标识）。 */
   static voiceSummary(): string {
     const cur: string = AsrRouter.current();
+    if (cur === '') {
+      return '';
+    }
     if (cur === ASR_DOUBAO) {
       return '豆包·bigmodel';
     }
@@ -90,14 +89,14 @@ export class AsrRouter {
 
   /** 该来源是否就绪（Key / 配置齐全；本地模型随包，按就绪处理，真正解码失败会返回错误）。 */
   static ready(ctx: common.Context, source?: string): boolean {
-    const src: string = resolve(source !== undefined ? source : AppFlags.asrSource);
+    const src: string = AsrRouter.resolve(source);
     if (src === ASR_DOUBAO) {
       return DoubaoAsr.load(ctx);
     }
     if (src === ASR_LOCAL) {
       return true;
     }
-    return CloudAsr.load(ctx);
+    return src === ASR_CUSTOM && CloudAsr.load(ctx);
   }
 
   /** 当前是否真的区分说话人（总开关开 + 不在课堂模式/临时不分人期间）。 */
@@ -111,7 +110,7 @@ export class AsrRouter {
    * 其他来源或 CPU 档不预热：CPU 档模型按 6 分钟空闲释放的语义，首次用到再起。
    */
   static warmLocal(ctx: common.Context): void {
-    if (resolve(AppFlags.asrSource) !== ASR_LOCAL) {
+    if (AsrRouter.current() !== ASR_LOCAL) {
       return;
     }
     if (Runtime.tier !== TIER_SENSE_VOICE || AppFlags.localLang !== 'auto') {
@@ -131,9 +130,12 @@ export class AsrRouter {
    */
   static async transcribe(ctx: common.Context, path: string, source?: string,
     at: number = Date.now()): Promise<AsrResult> {
-    const src: string = resolve(source !== undefined ? source : AppFlags.asrSource);
+    const src: string = AsrRouter.resolve(source);
     if (src === ASR_LOCAL) {
       return await LocalAsr.transcribe(ctx, path);
+    }
+    if (src === '') {
+      return { ok: false, text: '', segments: [], durationMs: 0, elapsedMs: 0, httpCode: 0, err: 'unsupported_asr_source' };
     }
     const sep: boolean = AsrRouter.separateAt(ctx, at);
     if (src === ASR_DOUBAO) {

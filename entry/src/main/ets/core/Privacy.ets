@@ -12,6 +12,7 @@
  *  - 已推到坚果云 / 邮箱的旧文档、旧备份在远端，涛声不删远端文件，要用户自己去删（原版卡 214 同口径）；
  *    本地备份是整包重打的，下一次备份自然不再包含被删内容。
  */
+import { RedoJournal } from './RedoJournal';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { AtomicFile } from './AtomicFile';
@@ -229,6 +230,7 @@ export class Privacy {
       out.error = '选中的录音已经不在了';
       return out;
     }
+    RedoJournal.discard(ctx, day);
     const spliced: boolean = SegmentStore.spliceRows(ctx, day, delIds, []);
     if (!spliced) {
       out.error = '删除原话失败';
@@ -395,6 +397,7 @@ export class Privacy {
         out.lines++;
       }
     }
+    RedoJournal.discard(ctx, day);
     // 1) 录音段文件：拆句带 # 后缀的行共用一个段 wav；只要还有没删的行用它，文件就不能删
     const keptPaths: Set<string> = new Set<string>();
     for (let i = 0; i < rows.length; i++) {

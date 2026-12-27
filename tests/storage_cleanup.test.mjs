@@ -215,7 +215,8 @@ test('转写落盘失败时保留原始录音和人工标记', () => {
   const SegmentStore = { ...env.SegmentStore, findSegment: () => first.path,
     spliceRows: () => false, markPrivacyDeleted: () => assert.fail('No tombstone on failed write') }
   const { Privacy } = arkts('core/Privacy', ['Privacy'], {
-    ...env, SegmentStore, MemoryStore: { allDays: () => [day] }, hilog: { info() {} }
+    ...env, ...arkts('core/RedoJournal', ['RedoJournal'], env),
+    SegmentStore, MemoryStore: { allDays: () => [day] }, hilog: { info() {} }
   })
   const result = Privacy.deleteRange(ctx, old, now, false)
   assert.equal(result.lines, 0)

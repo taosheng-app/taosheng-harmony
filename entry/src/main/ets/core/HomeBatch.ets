@@ -4,6 +4,8 @@
  * 只放可单测、无 UI 依赖的逻辑：事件键/行区间、批量复制文本、导出标题与录音段基名、合并提示词输入/解析。
  * UI 状态机在 Record.ets；批量重做/合并执行在 Redo.ets。
  */
+import { PromptPack } from '../i18n/ContentLanguage';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { DigestEvent, DigestItem } from './Digest';
@@ -402,7 +404,7 @@ export function mergeConflictReason(picked: DigestEvent[], all: DigestEvent[]): 
       continue;
     }
     if (e.from > 0 && e.to >= e.from && e.from <= hi && e.to >= lo) {
-      return '选中的事中间还夹着别的事，请把中间那件也一起选上，或只选连续的几件';
+      return UiLanguage.text($r('app.string.ui_redo_merge_between'));
     }
   }
   return '';
@@ -411,7 +413,7 @@ export function mergeConflictReason(picked: DigestEvent[], all: DigestEvent[]): 
 /**
  * 合并输入（对齐 MergePrompt.input）：按时间先后列出每件事已整理好的标题、摘要、要点、人、地点。
  */
-export function buildMergeInput(events: DigestEvent[], rows: TranscriptRow[]): string {
+export function buildMergeInput(events: DigestEvent[], rows: TranscriptRow[], pack: PromptPack): string {
   const sorted: DigestEvent[] = events.slice();
   sorted.sort((a: DigestEvent, b: DigestEvent): number => {
     const sa: EventSpan = spanOfEvent(a, rows);
@@ -423,20 +425,19 @@ export function buildMergeInput(events: DigestEvent[], rows: TranscriptRow[]): s
     const e: DigestEvent = sorted[i];
     const sp: EventSpan = spanOfEvent(e, rows);
     const lines: string[] = [];
-    lines.push(`【记录 ${i + 1}】${clockOf(sp.startMs)}–${clockOf(sp.endMs)} · ${e.scene !== '' ? e.scene : '其他'}`);
-    lines.push(`标题：${e.title}`);
-    const sm: string = e.summary.trim();
-    if (sm !== '') {
-      lines.push(`摘要：${sm}`);
+    lines.push(pack.text('merge_record', [`${i + 1}`, clockOf(sp.startMs), clockOf(sp.endMs), e.scene || '其他']));
+    lines.push(pack.text('merge_title', [e.title]));
+    if (e.summary.trim() !== '') {
+      lines.push(pack.text('merge_summary', [e.summary.trim()]));
     }
     if (e.points.length > 0) {
-      lines.push(`要点：${e.points.join('；')}`);
+      lines.push(pack.text('merge_points', [e.points.join(pack.text('merge_point_sep'))]));
     }
     if (e.people.length > 0) {
-      lines.push(`提到的人：${e.people.join('、')}`);
+      lines.push(pack.text('merge_people', [e.people.join(pack.text('merge_name_sep'))]));
     }
-    if (e.place !== undefined && e.place !== '') {
-      lines.push(`地点：${e.place}`);
+    if (e.place) {
+      lines.push(pack.text('merge_place', [e.place]));
     }
     sections.push(lines.join('\n'));
   }
@@ -445,7 +446,7 @@ export function buildMergeInput(events: DigestEvent[], rows: TranscriptRow[]): s
 
 /**
  * 解析合并回复（对齐 MergePrompt.parse 的 merged 部分）：
- * 缺 merged / JSON 不合法返回 undefined；标题空兜底“未命名”、截 30 字；people 去掉“说话人…”匿名项。
+ * 缺 merged / JSON 不合法返回 undefined；拒绝无标题或无内容的结果，标题截 30 字；people 去掉“说话人…”匿名项。
  */
 export function parseMergeReply(content: string, from: number, to: number,
   startMs: number, endMs: number): DigestEvent | undefined {
@@ -476,11 +477,12 @@ export function parseMergeReply(content: string, from: number, to: number,
     return undefined;
   }
   const m: RawMerged | undefined = resp.merged;
-  if (m === undefined || m === null) {
+  if (m === undefined || m === null || (typeof m.title !== 'string' || m.title.trim() === '') ||
+    (!(typeof m.summary === 'string' && m.summary.trim()) && !(Array.isArray(m.points) && m.points.length > 0))) {
     return undefined;
   }
   const scene: string = m.scene !== undefined && m.scene !== null && m.scene.trim() !== '' ? m.scene.trim() : '其他';
-  let title: string = m.title !== undefined && m.title !== null && m.title.trim() !== '' ? m.title.trim() : '未命名';
+  let title: string = m.title.trim();
   if (title.length > 30) {
     title = title.substring(0, 30);
   }
@@ -500,7 +502,7 @@ export function parseMergeReply(content: string, from: number, to: number,
   if (rawPeople !== undefined && rawPeople !== null) {
     for (let i = 0; i < rawPeople.length; i++) {
       const p: string = `${rawPeople[i]}`.trim();
-      if (p !== '' && !p.startsWith('说话人') && people.indexOf(p) < 0) {
+      if (p !== '' && !/^(说话人|說話人|speaker\s*\d)/i.test(p) && people.indexOf(p) < 0) {
         people.push(p);
       }
     }
