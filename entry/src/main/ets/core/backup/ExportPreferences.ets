@@ -115,6 +115,8 @@ function exportFlags(settings: Values, src: Values): void {
   }
   if (src['asrSource'] === 'local') setValue(settings, 'transcribe', 'source', 'string', 'Local');
   setValue(settings, 'transcribe', 'wifi', 'boolean', src['asrWifiOnly']);
+  setValue(settings, 'transcribe', 'useLocal.Custom', 'boolean', src['customUseLocal']);
+  setValue(settings, 'transcribe', 'useLocal.Doubao', 'boolean', src['doubaoUseLocal']);
   setValue(settings, 'transcribe', 'realtime', 'boolean', src['asrRealtime']);
   setValue(settings, 'transcribe', 'interval', 'int', src['asrIntervalMin']);
   if (typeof src['autoPushAt'] === 'string') {

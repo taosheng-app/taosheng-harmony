@@ -145,7 +145,7 @@ export class AsrRouter {
     if (src === ASR_DOUBAO) {
       const r: AsrResult = await DoubaoAsr.transcribe(ctx, path);
       // #247 豆包没听出字时用自定义服务补（对齐原版 doubaoFallback 开关）。
-      if (!r.ok && AppFlags.doubaoFallback && CloudAsr.load(ctx)) {
+      if (r.emptySpeech === true && AppFlags.doubaoFallback && CloudAsr.load(ctx)) {
         const fb: AsrResult = await CloudAsr.transcribe(path, at, sep);
         if (fb.ok) {
           return fb;

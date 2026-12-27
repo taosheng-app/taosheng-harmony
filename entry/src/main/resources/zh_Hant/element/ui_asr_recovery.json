@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "ui_ar_advanced", "value": "高級設定"},
+    {"name": "ui_ar_changed", "value": "已調整"},
+    {"name": "ui_ar_unavailable", "value": "雲端轉寫不可用時"},
+    {"name": "ui_ar_local", "value": "自動使用本機轉寫（推薦）"},
+    {"name": "ui_ar_wait", "value": "等待雲端恢復"},
+    {"name": "ui_ar_local_info", "value": "斷網或不允許上傳時也能轉寫，可能增加耗電。恢復後新錄音切回雲端。"},
+    {"name": "ui_ar_wait_info", "value": "只用指定服務。連接恢復後自動補轉仍保留的錄音。"},
+    {"name": "ui_ar_deferred", "value": "連接尚未建立，錄音已儲存，恢復後自動補轉。"},
+    {"name": "ui_ar_wifi", "value": "等待允許上傳的網路"},
+    {"name": "ui_ar_schedule", "value": "還沒到轉寫時間（每 {0} 分鐘一次）"},
+    {"name": "ui_ar_batch", "value": "已儲存錄音，鎖定螢幕時本機將分批轉寫。"},
+    {"name": "ui_ar_using", "value": "雲端暫不可用，已由本機轉寫。"},
+    {"name": "ui_ar_policy", "value": "查看斷連設定"},
+    {"name": "ui_ar_more", "value": "展開"},
+    {"name": "ui_ar_silent", "value": "豆包沒聽出字時用自訂服務補"},
+    {"name": "ui_ar_silent_off", "value": "關閉後，豆包沒有辨識出文字的錄音不會交給其他雲端。"},
+    {"name": "ui_ar_silent_on", "value": "僅在豆包返回空結果時，將這段音訊再發給自訂服務，可能另行收費。"},
+    {"name": "ui_ar_silent_need", "value": "請先儲存自訂服務的位址和金鑰。"}
+  ]
+}

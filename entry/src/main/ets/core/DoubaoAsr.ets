@@ -305,30 +305,28 @@ export class DoubaoAsr {
     const done: Promise<AsrResult> = new Promise<AsrResult>((resolve: (r: AsrResult) => void) => {
       settle = resolve;
     });
-    let opened: boolean = false;
-    let rejected: boolean = false;
-
-    const fail = (msg: string): void => {
-      if (rejected) {
-        return;
-      }
-      rejected = true;
+    let opened = false;
+    let finished = false;
+    const fail = (msg: string, config: boolean = false): void => {
+      if (finished) return;
+      finished = true;
+      out.unsent = !opened && !config;
+      out.protocolError = config;
       out.err = msg;
       out.elapsedMs = Date.now() - t0;
       settle(out);
     };
 
-    ws.on('error', (err: BusinessError) => {
-      fail(`net:${err.code}:${err.message}`);
-    });
-    ws.on('close', () => {
-      if (!rejected && opened) {
-        fail('连接被关闭');
-      }
-    });
+    const socketError = (err: BusinessError): void => {
+      const code = err?.code ?? 0;
+      fail(`net:${code}`, [201, 401, 2302001, 2302002, 2302998].includes(code));
+    };
+    ws.on('error', socketError);
+    ws.on('close', () => { fail('连接被关闭'); });
     ws.on('message', (err: BusinessError, data: string | ArrayBuffer) => {
+      if (finished) return;
       if (err) {
-        fail(`net:${err.code}:${err.message}`);
+        socketError(err);
         return;
       }
       let bytes: Uint8Array;
@@ -354,57 +352,56 @@ export class DoubaoAsr {
           }
           out.text = text;
           out.segments = segs;
-          out.ok = segs.length > 0;
+          out.emptySpeech = segs.length === 0;
+          out.ok = true;
+          finished = true;
           out.elapsedMs = Date.now() - t0;
           settle(out);
         }, (msg: string) => {
           fail(msg);
         });
-      } catch (e) {
-        const err = e as BusinessError;
-        fail(`parse:${err.message}`);
+      } catch (_) {
+        fail('响应格式不正确', true);
       }
     });
 
-    const connected: Promise<void> = new Promise<void>((resolve: () => void, reject: (e: Error) => void) => {
-      ws.on('open', () => {
-        opened = true;
-        resolve();
-      });
-      ws.on('error', (err: BusinessError) => {
-        reject(err as Error);
-      });
-    });
-
-    try {
-      await ws.connect(DoubaoAsr.url(), { header: headers });
-      await connected;
+    // 覆盖握手阶段。连接失败只完成一次，关闭事件不能改写已经返回的结果。
+    let timer = setTimeout(() => { fail('连接超时'); }, 30000);
+    const upload = async (): Promise<void> => {
       // 发配置帧。
       const cfgFrame: Uint8Array = configFrame(sendHotwords ? Hotwords.all().slice(0, 500) : []);
-      await ws.send(cfgFrame.buffer as ArrayBuffer);
+      if (!await ws.send(cfgFrame.buffer as ArrayBuffer)) { fail('发送配置失败'); return; }
       // PCM 分块上传：一块 3200 字节 ≈ 100ms。
       const chunkSize: number = 3200;
       const total: number = pcm.length;
       let off: number = 0;
-      while (off < total) {
+      while (!finished && off < total) {
         const end: number = Math.min(total, off + chunkSize);
         const last: boolean = end >= total;
         const block: Uint8Array = pcm.slice(off, end);
         const audioFrame: Uint8Array = frame(KIND_AUDIO, last ? FLAG_FINAL : 0, block, false);
-        await ws.send(audioFrame.buffer as ArrayBuffer);
+        if (!await ws.send(audioFrame.buffer as ArrayBuffer)) { fail('发送音频失败'); return; }
         off = end;
       }
-      log('doubao_upload', `${total}B`);
+      if (!finished) log('doubao_upload', `${total}B`);
+    };
+    ws.on('open', () => {
+      if (finished || opened) return;
+      opened = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (!finished) out.timedOut = true;
+        fail('超时，服务端未返回结果');
+      }, Math.min(120000, Math.max(15000, durationMs * 2)));
+      upload().catch((e: BusinessError) => { socketError(e); });
+    });
+    try {
+      ws.connect(DoubaoAsr.url(), { header: headers }).then((ok: boolean) => {
+        if (!ok) fail('连接未建立');
+      }).catch((e: BusinessError) => { socketError(e); });
     } catch (e) {
-      const err = e as BusinessError;
-      fail(`connect:${err.code}:${err.message}`);
+      socketError(e as BusinessError);
     }
-
-    // 总超时兜底：按音频时长放大，最长 120s。
-    const timeoutMs: number = Math.min(120000, Math.max(15000, durationMs * 2));
-    const timer: number = setTimeout(() => {
-      fail('超时：服务端未返回结果');
-    }, timeoutMs);
     const result: AsrResult = await done;
     clearTimeout(timer);
     try {

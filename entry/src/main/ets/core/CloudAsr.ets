@@ -81,6 +81,10 @@ export interface AsrResult {
   err: string;
   elapsedMs: number;
   source?: string;
+  unsent?: boolean;
+  timedOut?: boolean;
+  protocolError?: boolean;
+  emptySpeech?: boolean;
   /** #250 本地档位对应模型标签（结果落库时不受后续设置切换影响）。 */
   modelTag?: string;
   /** 本地 worker 实际使用的计算设备，只有完成解码时才有值。 */
@@ -349,6 +353,7 @@ export class CloudAsr {
       log('asr_retry_5xx', first.httpCode);
       await CloudAsr.sleep(5000);
       const second: AsrResult = await CloudAsr.onceQwen(path, t0, sep, sendHotwords);
+      second.unsent = false;
       second.elapsedMs = Date.now() - t0;
       return second;
     }
@@ -366,6 +371,7 @@ export class CloudAsr {
       if (r.ok) {
         return r;
       }
+      if (i > 0) r.unsent = false;
       last = r;
       if (r.httpCode === 404 || r.httpCode === 405) {
         log('asr_url_try_next', r.httpCode);
@@ -377,6 +383,7 @@ export class CloudAsr {
         if (r2.ok) {
           return r2;
         }
+        r2.unsent = false;
         last = r2;
         if (last.httpCode === 404 || last.httpCode === 405) {
           continue;
@@ -386,6 +393,7 @@ export class CloudAsr {
         log('asr_retry_5xx', r.httpCode);
         await CloudAsr.sleep(5000);
         const r3: AsrResult = await CloudAsr.once(path, urls[i], format, sendHotwords);
+        r3.unsent = false;
         r3.elapsedMs = Date.now() - t0;
         return r3;
       }
@@ -538,7 +546,10 @@ export class CloudAsr {
       return out;
     } catch (e) {
       const err = e as BusinessError;
-      out.err = `net:${err.code}:${err.message}`;
+      out.unsent = out.httpCode === 0 && [2300005, 2300006, 2300007].includes(err.code);
+      out.timedOut = err.code === 2300028;
+      out.protocolError = out.httpCode === 200;
+      out.err = out.protocolError ? '响应格式不正确' : `net:${err.code ?? 0}`;
       out.elapsedMs = Date.now() - t0;
       log('asr_net_error', out.err);
       return out;
@@ -761,7 +772,10 @@ export class CloudAsr {
       return out;
     } catch (e) {
       const err = e as BusinessError;
-      out.err = `net:${err.code}:${err.message}`;
+      out.unsent = out.httpCode === 0 && [2300005, 2300006, 2300007].includes(err.code);
+      out.timedOut = err.code === 2300028;
+      out.protocolError = out.httpCode === 200;
+      out.err = out.protocolError ? '响应格式不正确' : `net:${err.code ?? 0}`;
       out.elapsedMs = Date.now() - t0;
       log('asr_net_error', out.err);
       return out;

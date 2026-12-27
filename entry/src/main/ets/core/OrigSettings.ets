@@ -228,6 +228,10 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
   if (trt !== undefined) {
     out['asrRealtime'] = trt;
   }
+  const useCustom = sBool(tr, 'useLocal.Custom');
+  if (useCustom !== undefined) out['customUseLocal'] = useCustom;
+  const useDoubao = sBool(tr, 'useLocal.Doubao');
+  if (useDoubao !== undefined) out['doubaoUseLocal'] = useDoubao;
   const twifi: boolean | undefined = sBool(tr, 'wifi');
   if (twifi !== undefined) {
     out['asrWifiOnly'] = twifi;

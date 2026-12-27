@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "ui_ar_advanced", "value": "Advanced"},
+    {"name": "ui_ar_changed", "value": "Customized"},
+    {"name": "ui_ar_unavailable", "value": "When cloud transcription is unavailable"},
+    {"name": "ui_ar_local", "value": "Use on-device transcription (recommended)"},
+    {"name": "ui_ar_wait", "value": "Wait for cloud service"},
+    {"name": "ui_ar_local_info", "value": "Transcribe offline or when uploads are restricted. This may use more battery. New recordings return to the cloud once available."},
+    {"name": "ui_ar_wait_info", "value": "Only use the selected service. Saved recordings resume automatically after reconnection."},
+    {"name": "ui_ar_deferred", "value": "Could not connect. Saved recordings will resume when the service returns."},
+    {"name": "ui_ar_wifi", "value": "Waiting for an allowed network"},
+    {"name": "ui_ar_schedule", "value": "Waiting for the next batch (every {0} minutes)"},
+    {"name": "ui_ar_batch", "value": "Audio saved. On-device transcription runs in batches while the screen is off."},
+    {"name": "ui_ar_using", "value": "Cloud unavailable. Transcribed on this device."},
+    {"name": "ui_ar_policy", "value": "View connection settings"},
+    {"name": "ui_ar_more", "value": "Expand"},
+    {"name": "ui_ar_silent", "value": "Use my custom service when Doubao returns no words"},
+    {"name": "ui_ar_silent_off", "value": "When off, recordings with no recognized words stay out of other cloud services."},
+    {"name": "ui_ar_silent_on", "value": "Only when Doubao returns no words, send that recording to the custom service. Extra charges may apply."},
+    {"name": "ui_ar_silent_need", "value": "Save the URL and key for the custom service first."}
+  ]
+}

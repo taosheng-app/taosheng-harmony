@@ -1,0 +1,22 @@
+{
+  "string": [
+    {"name": "ui_ar_advanced", "value": "高级设置"},
+    {"name": "ui_ar_changed", "value": "已调整"},
+    {"name": "ui_ar_unavailable", "value": "云端转写不可用时"},
+    {"name": "ui_ar_local", "value": "自动使用本机转写（推荐）"},
+    {"name": "ui_ar_wait", "value": "等待云端恢复"},
+    {"name": "ui_ar_local_info", "value": "断网或不允许上传时也能转写，可能增加耗电。恢复后新录音切回云端。"},
+    {"name": "ui_ar_wait_info", "value": "只用指定服务。连接恢复后自动补转仍保留的录音。"},
+    {"name": "ui_ar_deferred", "value": "连接尚未建立，录音已保存，恢复后自动补转。"},
+    {"name": "ui_ar_wifi", "value": "等待允许上传的网络"},
+    {"name": "ui_ar_schedule", "value": "还没到转写时间（每 {0} 分钟一次）"},
+    {"name": "ui_ar_batch", "value": "已保存录音，锁屏时本机将分批转写。"},
+    {"name": "ui_ar_using", "value": "云端暂不可用，已由本机转写。"},
+    {"name": "ui_ar_policy", "value": "查看断连设置"},
+    {"name": "ui_ar_more", "value": "展开"},
+    {"name": "ui_ar_silent", "value": "豆包没听出字时用自定义服务补"},
+    {"name": "ui_ar_silent_off", "value": "关闭后，豆包没有识别出文字的录音不会交给其他云端。"},
+    {"name": "ui_ar_silent_on", "value": "仅在豆包返回空结果时，将这段音频再发给自定义服务，可能另行收费。"},
+    {"name": "ui_ar_silent_need", "value": "请先保存自定义服务的地址和密钥。"}
+  ]
+}

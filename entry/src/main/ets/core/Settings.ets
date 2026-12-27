@@ -103,6 +103,8 @@ export class AppFlags {
   static doubaoPlan: boolean = true;
   /** #244 P1 对齐原版转写设置：只在 WiFi 下转写（默认关）。 */
   static asrWifiOnly: boolean = false;
+  static customUseLocal: boolean = true;
+  static doubaoUseLocal: boolean = true;
   /** 实时转写（录完一段就转）；关掉后按 asrIntervalMin 分钟一批转写。 */
   static asrRealtime: boolean = true;
   /** 非实时转写间隔（15..720 分钟），对齐原版「15 / 30 / 自定义」。 */
@@ -367,6 +369,8 @@ export class Settings {
       AppFlags.asrSource = src === 'doubao' ? 'doubao' : (src === 'custom' ? 'custom' : 'local');
       AppFlags.doubaoPlan = p.getSync(KEY_DOUBAO_PLAN, true) as boolean;
       AppFlags.asrWifiOnly = p.getSync(KEY_ASR_WIFI_ONLY, false) as boolean;
+      AppFlags.customUseLocal = p.getSync('customUseLocal', true) !== false;
+      AppFlags.doubaoUseLocal = p.getSync('doubaoUseLocal', true) !== false;
       AppFlags.asrRealtime = p.getSync(KEY_ASR_REALTIME, true) as boolean;
       AppFlags.asrIntervalMin = Settings.cleanAsrInterval(p.getSync(KEY_ASR_INTERVAL, 15) as number);
       const nf: number = p.getSync(KEY_ASR_NEXT_FLUSH, 0) as number;
@@ -465,7 +469,17 @@ export class Settings {
     Settings.put(ctx, KEY_PLAYER_SPEED, v);
   }
 
-  /** 转写来源：custom / doubao；坏值回落自建。 */
+  static saveLocalPolicy(ctx: common.Context, source: string, enabled: boolean): void {
+    if (source === 'custom') {
+      Settings.put(ctx, 'customUseLocal', enabled);
+      AppFlags.customUseLocal = enabled;
+    } else if (source === 'doubao') {
+      Settings.put(ctx, 'doubaoUseLocal', enabled);
+      AppFlags.doubaoUseLocal = enabled;
+    }
+  }
+
+  /** 转写来源：custom / doubao / local，无法识别时保持离线。 */
   static saveAsrSource(ctx: common.Context, source: string): void {
     AppFlags.asrSource = source === 'doubao' || source === 'custom' ? source : 'local';
     Settings.put(ctx, KEY_ASR_SOURCE, AppFlags.asrSource);

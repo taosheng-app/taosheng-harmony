@@ -34,6 +34,7 @@ import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT, ASR_GATE_WIFI } from '../core/AsrSchedule';
 import { AsrUsage } from '../core/AsrUsage';
 import { AsrQueue } from '../core/AsrQueue';
+import { AsrRecovery, localPolicy, automaticJob } from '../core/AsrRecovery';
 import { Digest, DigestEvent, DigestItem, DigestResult } from '../core/Digest';
 import { DigestRun } from '../core/DigestRun';
 import { DigestReadiness } from '../core/DigestReadiness';
@@ -788,6 +789,7 @@ export struct RecordView {
   /** 当前是否在转写（pumpUploads 生命周期），供首页主卡显示真实「正在转写录音…」。 */
   @State uploading: boolean = false;
   private pumpTimer: number = -1;
+  private recovery: AsrRecovery = new AsrRecovery();
   /** 今日节奏折叠钮（原版 FoldButton：24vp 淡橙圆 + 10vp 细箭头，Canvas 绘制）。 */
   private foldCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   /** 主卡状态胶囊右侧 12vp 箭头（原版 Chevron：无专题向下，专题中向右）。 */
@@ -4528,13 +4530,6 @@ export struct RecordView {
     }
   }
 
-  private isNetError(err: string): boolean {
-    const e: string = err === undefined || err === null ? '' : err.toLowerCase();
-    return e.indexOf('2300006') >= 0 || e.indexOf('2300007') >= 0 || e.indexOf('2300028') >= 0 ||
-      e.indexOf('resolve the host') >= 0 || e.indexOf('timeout') >= 0 || e.indexOf('network') >= 0 ||
-      e.indexOf('unreachable') >= 0 || e.indexOf('offline') >= 0;
-  }
-
   /** #247 转写队列手动动作：设置页状态卡按钮与首页快捷入口都走这里（与自动链路同一队列）。 */
   private handleAsrHook(action: string): boolean {
     const ctx = getContext() as common.UIAbilityContext;
@@ -4546,6 +4541,11 @@ export struct RecordView {
       Runtime.asrLastErr = '';
       this.asrStatus = '已忽略没转成功的录音';
       Runtime.asrStatusText = this.asrStatus;
+      return true;
+    }
+    if (action !== 'import') this.recovery.window.reset();
+    if (action === 'settings') {
+      this.pumpUploads();
       return true;
     }
     const retryId: string = /^retry-import-\d{13,15}$/.test(action) ? action.slice(13) : '';
@@ -4582,6 +4582,7 @@ export struct RecordView {
       return;
     }
     if (this.pending.length === 0) {
+      this.recovery.window.drained();
       Runtime.asrRunning = false;
       Runtime.asrStatusText = this.asrStatus;
       return;
@@ -4617,11 +4618,18 @@ export struct RecordView {
   }
 
   private async transcribeNext(ctx: common.UIAbilityContext, ignoreIntervalWait: boolean): Promise<void> {
+    this.recovery.updateNetwork();
+    const now = Date.now();
+    const manual = Runtime.asrForceRunOnce;
+    const eligible = (provider: string, item: PendingJob): boolean => this.recovery.canSelect(provider, item, now);
     // #239 环境声音：转写前逐段判定（不影响正常说话；只有开关打开且模型就绪才分析）。
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
       if (!AsrQueue.selectReady(this.pending, AsrRouter.current(),
-        (provider: string): boolean => AsrRouter.ready(ctx, provider))) {
+        (provider: string): boolean => AsrRouter.ready(ctx, provider), false, eligible)) {
+        if (this.pending.some((item: PendingJob) => !eligible(AsrRouter.resolve(item.source), item))) {
+          this.asrStatus = UiLanguage.text($r('app.string.ui_ar_deferred'));
+        }
         Runtime.asrRunning = false;
         return;
       }
@@ -4656,11 +4664,12 @@ export struct RecordView {
     }
     // #244 P1「什么时候转」：只在 WiFi 下转写 / 非实时按间隔成批转写。暂停时录音段留在 pending 队列。
     const gate: string = AsrSchedule.gate(Date.now(), ignoreIntervalWait || !!job.importId, source, !!job.importId);
-    if (gate !== ASR_GATE_OK) {
+    const useLocal = gate === ASR_GATE_WIFI && automaticJob(job) && localPolicy(source);
+    if (gate !== ASR_GATE_OK && !useLocal) {
       // 普通录音尚未到批次时间，用户选中的文件可以先转。仅挑当前网络允许的导入，避免两头来回调度。
       if (gate === ASR_GATE_WAIT && AsrQueue.selectReady(this.pending, AsrRouter.current(),
         (provider: string): boolean => AsrRouter.ready(ctx, provider) &&
-          AsrSchedule.gate(Date.now(), true, provider, true) === ASR_GATE_OK, true)) {
+          AsrSchedule.gate(Date.now(), true, provider, true) === ASR_GATE_OK, true, eligible)) {
         return this.transcribeNext(ctx, ignoreIntervalWait);
       }
       // 仅云端需要等 Wi-Fi，不能让其它已选本机的导入跟着等。
@@ -4668,25 +4677,28 @@ export struct RecordView {
         (provider: string): boolean => AsrRouter.isLocal(provider))) {
         return this.transcribeNext(ctx, ignoreIntervalWait);
       }
-      if (gate === ASR_GATE_WAIT) {
-        this.asrStatus = `还没到转写时间（每 ${AppFlags.asrIntervalMin} 分钟一次）`;
-        const left: number = Math.max(1000, AppFlags.asrNextFlushAt - Date.now());
-        setTimeout(() => {
-          this.pumpUploads();
-        }, Math.min(left, 60 * 1000));
-      } else {
-        this.asrStatus = '只在 WiFi 下转写：等连上 WiFi 后自动补转（音频已保存）';
-        setTimeout(() => {
-          this.pumpUploads();
-        }, 30 * 1000);
-      }
+      this.asrStatus = gate === ASR_GATE_WAIT ?
+        UiLanguage.text($r('app.string.ui_ar_schedule'), [String(AppFlags.asrIntervalMin)]) : UiLanguage.text($r('app.string.ui_ar_wifi'));
       log('asr_gate_hold', `${gate}:${this.pending.length}`);
       Runtime.asrRunning = false;
       return;
     }
     this.asrStatus = `转写中：${job.id}`;
     log('asr_upload_start', job.id);
-    const res: AsrResult = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind);
+    const idle = !manual && !ignoreIntervalWait && !power.isActive() && !this.isCharging();
+    const outcome = await this.recovery.run(ctx, job, source, gate === ASR_GATE_WIFI, idle,
+      (): boolean => AsrQueue.indexOf(this.pending, job) >= 0 && this.pumpTimer !== -1);
+    if (!outcome.result) {
+      this.asrStatus = outcome.waiting ?? UiLanguage.text($r('app.string.ui_ar_deferred'));
+      Runtime.asrRunning = false;
+      // 已指定为本机的导入不能被等待云端或等待锁屏批次的自动任务挡住。
+      if (AsrQueue.selectReady(this.pending, AsrRouter.current(),
+        (provider: string): boolean => AsrRouter.isLocal(provider), true)) {
+        return this.transcribeNext(ctx, ignoreIntervalWait);
+      }
+      return;
+    }
+    const res: AsrResult = outcome.result;
     log('asr_done_src', `${job.id}:${res.source}:${res.ok ? 1 : 0}:${res.elapsedMs}ms:${res.segments.length}seg`);
     const index: number = AsrQueue.indexOf(this.pending, job);
     if (index < 0) {
@@ -4703,6 +4715,7 @@ export struct RecordView {
       const speed: number = audioSec > 0 && res.elapsedMs > 0 ? audioSec / (res.elapsedMs / 1000) : 0;
       this.asrStatus = `已转写 ${res.segments.length} 句 / ${res.elapsedMs}ms` +
         (speed > 0 ? ` · ${speed.toFixed(1)}x 音频/耗时` : '');
+      if (outcome.fallback) this.asrStatus = UiLanguage.text($r('app.string.ui_ar_using'));
       Runtime.asrRunDone += 1;
       Runtime.asrLastDoneAt = Date.now();
       // #247 只记云端成功转写（本地离线不花钱，不计入）；千问等带 token 一并落盘。
@@ -4721,20 +4734,6 @@ export struct RecordView {
       failed.attempts += 1;
       Runtime.asrLastErr = res.err.length > 60 ? res.err.substring(0, 60) : res.err;
       log('asr_upload_fail', `${job.id}:${failed.attempts}:chars=${res.err.length}`);
-      if (this.isNetError(res.err)) {
-        // 没网（飞行模式/断网/DNS 失败）不是“这段坏了”：音频已经落盘，段留在队列首位
-        // 退避重试，等网络回来按顺序补转。以前这种错误累计 5 次就写进 asr_failed 丢弃，
-        // 整夜开飞行模式等于整夜转写全丢。
-        this.asrStatus = '当前离线：转写排队稍后补（音频已保存）';
-        this.asrLastErr = '当前离线';
-        Runtime.asrLastErr = '当前离线';
-        this.saveAsrQueue(ctx);
-        Runtime.asrRunning = false;
-        setTimeout(() => {
-          this.pumpUploads();
-        }, 60 * 1000);
-        return;
-      }
       this.asrStatus = `转写失败(${failed.attempts})：${res.err.substring(0, 60)}`;
       this.asrLastErr = res.err.length > 40 ? res.err.substring(0, 40) : res.err;
       if (failed.attempts >= 5) {
@@ -4761,6 +4760,7 @@ export struct RecordView {
       }, 1000);
     } else {
       // 非实时模式：这一批转完，排下一批（保持原版 15/30/自定义分钟节奏）。
+      this.recovery.window.drained();
       AsrSchedule.markBatchDone(ctx, Date.now());
       Runtime.asrRunning = false;
       Runtime.asrRunDone = 0;

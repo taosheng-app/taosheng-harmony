@@ -19,7 +19,7 @@ export const ASR_GATE_WIFI: string = 'wifi';
 export const ASR_GATE_WAIT: string = 'wait';
 
 export class AsrSchedule {
-  /** 当前网络是否 WiFi / 以太网（拿不到网络信息时放行，避免误卡转写）。 */
+  /** 当前网络是否 WiFi / 以太网（拿不到网络信息时保持仅 Wi-Fi 约束）。 */
   static onWifi(): boolean {
     try {
       const h: connection.NetHandle = connection.getDefaultNetSync();
@@ -36,8 +36,8 @@ export class AsrSchedule {
       }
       return false;
     } catch (e) {
-      log('asr_wifi_probe_err', `${e}`);
-      return true;
+      log('asr_wifi_probe_err', 1);
+      return false;
     }
   }
 
@@ -48,12 +48,10 @@ export class AsrSchedule {
    */
   static gate(now: number, ignoreIntervalWait?: boolean, source: string = AppFlags.asrSource,
     imported: boolean = false): string {
-    // #247 手动「现在转写 / 重试」一次性跳过定时和 WiFi 门控（用户主动动作不静默排队）。
+    // 手动重试可以提前到本批，但不能改变用户选择的上传网络。
     if (Runtime.asrForceRunOnce) {
       Runtime.asrForceRunOnce = false;
-      if (!imported) {
-        return ASR_GATE_OK;
-      }
+      if (!imported) ignoreIntervalWait = true;
     }
     if (!AppFlags.asrRealtime && ignoreIntervalWait !== true) {
       if (AppFlags.asrNextFlushAt <= 0) {

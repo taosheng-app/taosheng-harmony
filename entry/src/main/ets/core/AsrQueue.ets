@@ -38,7 +38,7 @@ export class AsrQueue {
 
   /** 已失效的单次云来源不能堵住其它可用来源，更不能自动改投另一家服务。 */
   static selectReady(pending: PendingJob[], current: string, ready: (source: string) => boolean,
-    importsOnly: boolean = false): boolean {
+    importsOnly: boolean = false, eligible?: (source: string, job: PendingJob) => boolean): boolean {
     const checked = new Set<string>();
     for (let i = 0; i < pending.length; i++) {
       const job = pending[i];
@@ -46,7 +46,7 @@ export class AsrQueue {
         continue;
       }
       const source = job.source ?? (job.importId ? '' : current);
-      if (!source || checked.has(source)) {
+      if (!source || checked.has(source) || (eligible && !eligible(source, job))) {
         continue;
       }
       checked.add(source);
@@ -195,6 +195,7 @@ export class AsrQueue {
     if (q.lastErr !== '') {
       return q.lastErr;
     }
+    if (q.pending > 0 && q.status) return q.status;
     const parts: string[] = [];
     if (realtime) {
       parts.push('录完就转');

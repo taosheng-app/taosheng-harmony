@@ -15,6 +15,7 @@ import { LocalSecrets, LocalSecretsData, AsrLocal, HeaderPair } from '../core/Lo
 import { LocationFootprintView } from './LocationFootprintView';
 import { LocationStore } from '../core/LocationStore';
 import { BackupHistory, BackupEntry } from '../core/BackupHistory';
+import { AsrPolicy } from '../common/AsrPolicy';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../core/AsrRouter';
 import { AsrQueue, QueueState } from '../core/AsrQueue';
 import { AsrUsage, AsrUsageStats, AsrPrice } from '../core/AsrUsage';
@@ -361,6 +362,7 @@ export struct SettingsView {
   @State usageDaily30: number[] = [];
   @State asrSummary: string = '';
   @State asrSource: string = AppFlags.asrSource;
+  @State asrAdvanced: boolean = false;
   /** #247 转写页 UI 镜像（timer 刷新：运行态只在值变化时才 set，避免无谓重绘）。 */
   @State asrUiTitle: string = '都转完了';
   @State asrUiDetail: string = '';
@@ -1346,6 +1348,7 @@ export struct SettingsView {
       const ok: boolean = LocalSecrets.saveArk(ctx, newKey);
       if (ok) {
         DoubaoAsr.reload(ctx);
+        Runtime.asrHook?.('settings');
         this.arkKeyInput = '';
         this.refreshSecretForm(ctx);
         this.refreshAsrSummary(ctx);
@@ -1385,6 +1388,7 @@ export struct SettingsView {
     const ok: boolean = LocalSecrets.saveAsr(ctx, endpoint, model, key);
     if (ok) {
       CloudAsr.reload(ctx);
+      Runtime.asrHook?.('settings');
       this.refreshSecretForm(ctx);
       this.refreshAsrSummary(ctx);
       this.refreshMenuSummaries(ctx);
@@ -1401,7 +1405,9 @@ export struct SettingsView {
 
   private pickAsrSource(ctx: common.UIAbilityContext, src: string): void {
     this.asrSource = src;
+    this.asrAdvanced = false;
     Settings.saveAsrSource(ctx, src);
+    Runtime.asrHook?.('settings');
     this.clearAsrCheck();
     this.refreshAsrSummary(ctx);
     this.refreshMenuSummaries(ctx);
@@ -1623,6 +1629,7 @@ export struct SettingsView {
     const old: string = AppFlags.asrApi;
     this.asrApi = api;
     Settings.saveAsrApi(ctx, api);
+    this.asrAdvanced = false;
     if (api === 'qwen' && old !== 'qwen') {
       this.asrEndpointInput = QWEN_ENDPOINT;
       this.asrModelInput = QWEN_MODEL;
@@ -4171,6 +4178,19 @@ export struct SettingsView {
         }
       }.width('100%')
       Text(this.asrUiDetail).fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(18)
+      if ((this.asrSource === ASR_CUSTOM || this.asrSource === ASR_DOUBAO) && this.asrUiPending > 0) {
+        Text($r('app.string.ui_ar_policy')).width('100%').fontColor(AppColors.primary).fontSize(13).padding({ top: 5, bottom: 5 })
+          .onClick(() => {
+            this.asrAdvanced = true;
+            setTimeout(() => {
+              try {
+                const ui = this.getUIContext();
+                const frame = ui.getComponentUtils().getRectangleById('asrAdvanced');
+                this.subScroller.scrollBy(0, ui.px2vp(frame.windowOffset.y) - 108);
+              } catch (_) {}
+            }, 50);
+          })
+      }
       if (this.asrUiRunning && this.asrUiPending > 0) {
         Row({ space: 6 }) {
           LoadingProgress().width(14).height(14).color(AppColors.primary)
@@ -4397,22 +4417,18 @@ export struct SettingsView {
             .fontColor(this.asrTestState === 'ok' ? AppColors.success
               : (this.asrTestState === 'fail' ? AppColors.danger : AppColors.sub))
         }
-        Divider().color(AppColors.line)
-        Row({ space: 8 }) {
-          Text('豆包没听出字时用自定义服务补').fontSize(12).fontColor(AppColors.text).layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.doubaoFallback })
-            .selectedColor(AppColors.primary)
-            .width(50).height(30)
-            .onChange((on: boolean) => {
-              this.toggleDoubaoFallback(on);
-            })
-        }.width('100%')
-        Text(!this.doubaoFallback ? '关闭：豆包没听出字就留空，不再请求其他服务。'
-          : (AsrRouter.ready(getContext() as common.UIAbilityContext, ASR_CUSTOM)
-            ? '开启且自建服务已配置：豆包没听出字时会再发给自建服务识别，结果仍记在豆包通道。'
-            : '开启但自建服务还没配置：请先在「自建」里保存地址和密钥，否则补发会失败。'))
-          .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-        this.transcribeHeadersCard()
+        AsrPolicy({ source: this.asrSource, expanded: $asrAdvanced,
+          changed: this.doubaoFallback || this.hdrRows.length > 0 }) {
+          Row({ space: 8 }) {
+            Text($r('app.string.ui_ar_silent')).fontSize(13).fontColor(AppColors.text).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.doubaoFallback }).selectedColor(AppColors.primary)
+              .width(50).height(30).onChange((on: boolean) => { this.toggleDoubaoFallback(on); })
+          }.width('100%')
+          Text(!this.doubaoFallback ? $r('app.string.ui_ar_silent_off') :
+            (AsrRouter.ready(getContext() as common.UIAbilityContext, ASR_CUSTOM) ? $r('app.string.ui_ar_silent_on') : $r('app.string.ui_ar_silent_need')))
+            .fontSize(12).fontColor(AppColors.faint).width('100%').lineHeight(18)
+          this.transcribeHeadersCard()
+        }
       }
 
       if (this.asrSource === ASR_CUSTOM) {
@@ -4518,29 +4534,6 @@ export struct SettingsView {
             }.width('100%')
           }
         }
-        if (this.asrApi !== 'qwen') {
-          Text('说话人').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 6 }) {
-            Text('自动').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.asrSpeakerMode === 'auto' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.asrSpeakerMode === 'auto' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickSpeakerMode('auto');
-              })
-            Text('分说话人').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-              .fontColor(this.asrSpeakerMode === 'diarized' ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.asrSpeakerMode === 'diarized' ? AppColors.primary : AppColors.cardSoft)
-              .padding({ top: 6, bottom: 6 }).borderRadius(12)
-              .onClick(() => {
-                this.pickSpeakerMode('diarized');
-              })
-          }.width('100%')
-          Text(this.asrSpeakerMode === 'diarized'
-            ? '要 diarized_json 格式，需模型支持（如 OpenAI 的 gpt-4o-transcribe-diarize），不支持时会提示改回自动。热词另放在 definition 字段，服务不认会自动不带。'
-            : '按服务默认格式返回；多数模型只出文字，带逐句时间。')
-            .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-        }
         if (this.asrUrlMode === 'full' || this.asrApi === 'qwen') {
           Row({ space: 8 }) {
             Text('附带热词').fontSize(12).fontColor(AppColors.text).layoutWeight(1)
@@ -4582,7 +4575,33 @@ export struct SettingsView {
         }
         Text('密钥仅保存在本机应用私有目录，不回显。模型列表不代表服务已通过测试。')
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-        this.transcribeHeadersCard()
+        AsrPolicy({ source: this.asrSource, expanded: $asrAdvanced,
+          changed: (this.asrApi !== 'qwen' && this.asrSpeakerMode === 'diarized') || this.hdrRows.length > 0 }) {
+          if (this.asrApi !== 'qwen') {
+            Text('说话人').fontSize(11).fontColor(AppColors.faint).width('100%')
+            Row({ space: 6 }) {
+              Text('自动').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+                .fontColor(this.asrSpeakerMode === 'auto' ? AppColors.onAccent : AppColors.sub)
+                .backgroundColor(this.asrSpeakerMode === 'auto' ? AppColors.primary : AppColors.cardSoft)
+                .padding({ top: 6, bottom: 6 }).borderRadius(12)
+                .onClick(() => {
+                  this.pickSpeakerMode('auto');
+                })
+              Text('分说话人').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+                .fontColor(this.asrSpeakerMode === 'diarized' ? AppColors.onAccent : AppColors.sub)
+                .backgroundColor(this.asrSpeakerMode === 'diarized' ? AppColors.primary : AppColors.cardSoft)
+                .padding({ top: 6, bottom: 6 }).borderRadius(12)
+                .onClick(() => {
+                  this.pickSpeakerMode('diarized');
+                })
+            }.width('100%')
+            Text(this.asrSpeakerMode === 'diarized'
+              ? '要 diarized_json 格式，需模型支持（如 OpenAI 的 gpt-4o-transcribe-diarize），不支持时会提示改回自动。热词另放在 definition 字段，服务不认会自动不带。'
+              : '按服务默认格式返回；多数模型只出文字，带逐句时间。')
+              .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
+          }
+          this.transcribeHeadersCard()
+        }
       }
     }
 
@@ -4668,6 +4687,7 @@ export struct SettingsView {
               this.asrWifiOnly = on;
               const ctx = getContext() as common.UIAbilityContext;
               Settings.saveAsrWifiOnly(ctx, on);
+              Runtime.asrHook?.('settings');
               this.msg = on ? '已开启：只在 WiFi 下转写，流量下录音先排队' : '已关闭：用流量也会上传转写';
             })
         }.width('100%')
