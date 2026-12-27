@@ -44,12 +44,12 @@ export class AsrRouter {
     }
     if (s === ASR_OFFICIAL) return UiLanguage.text($r('app.string.ui_oc_asr'));
     if (s === ASR_DOUBAO) {
-      return '豆包';
+      return UiLanguage.text($r('app.string.ui_redo_doubao'));
     }
     if (s === ASR_LOCAL) {
-      return '本地离线';
+      return UiLanguage.text($r('app.string.ui_redo_offline'));
     }
-    return AppFlags.asrApi === 'qwen' ? '阿里百炼' : '自建服务';
+    return AppFlags.asrApi === 'qwen' ? UiLanguage.text($r('app.string.ui_redo_bailian')) : UiLanguage.text($r('app.string.ui_asr_cloud'));
   }
 
   static isLocal(source?: string): boolean {

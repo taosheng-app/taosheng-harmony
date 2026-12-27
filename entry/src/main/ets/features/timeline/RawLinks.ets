@@ -111,7 +111,7 @@ export function speechSpans(rows: TranscriptRow[]): SpeechSpan[] {
     const held = head?.playbackDigest === 1 || row.playbackDigest === 1;
     const split = held && head && (head.playbackDigest !== row.playbackDigest ||
       (head.sourceSegment ?? head.id.split('#')[0]) !== (row.sourceSegment ?? row.id.split('#')[0]));
-    if (!span || split || (!file && (!begin || !span.end || begin - span.end > 300000))) {
+    if (!span || split || head?.cardKind !== row.cardKind || (!file && (!begin || !span.end || begin - span.end > 300000))) {
       span = { start: begin, end: end, rows: [] };
       if (file) imports.set(file, span);
       else live = span;

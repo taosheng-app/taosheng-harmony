@@ -51,8 +51,10 @@ export class AudioInputs {
 
   static start(ctx: common.Context): void {
     if (AudioInputs.initialized) return;
-    AudioInputs.path = ctx.filesDir + '/audio-inputs.json';
+    const root = ctx.filesDir + '/device-private';
+    AudioInputs.path = root + '/audio-inputs.json';
     try {
+      if (!fileIo.accessSync(root)) fileIo.mkdirSync(root, true);
       const text = AtomicFile.readText(AudioInputs.path);
       if (text || fileIo.accessSync(AudioInputs.path) || fileIo.accessSync(AudioInputs.path + '.bak')) {
         AudioInputs.plan = readPlan(text);

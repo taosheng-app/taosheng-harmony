@@ -112,7 +112,7 @@ export class ShortLines {
       }
       const lastEnd: number = last.startMs + last.durMs;
       const gap: number = line.startMs - lastEnd;
-      const join: boolean = sameSpeaker(last, line) && !finished(last.text) &&
+      const join: boolean = last.cardKind === line.cardKind && sameSpeaker(last, line) && !finished(last.text) &&
         gap <= MAX_GAP_MS &&
         letters(last.text) + letters(line.text) <= MAX_CHARS &&
         (gap < PAUSE_MS || letters(last.text) < SHORT || letters(line.text) < SHORT);
@@ -133,6 +133,7 @@ export class ShortLines {
         sourceStart: last.sourceStart,
         sourceEnd: last.sourceEnd,
         playbackMillis: last.playbackMillis,
+        cardKind: last.cardKind,
         playbackDigest: last.playbackDigest,
         startMs: last.startMs,
         durMs: endMs - last.startMs,

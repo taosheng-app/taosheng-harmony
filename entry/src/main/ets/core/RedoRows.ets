@@ -100,6 +100,7 @@ export class RedoRows {
         importId: oldRows[0].importId,
         importKind: oldRows[0].importKind,
         playbackMillis: oldRows[0].playbackMillis,
+        cardKind: oldRows[0].cardKind,
         playbackDigest: oldRows[0].playbackDigest,
         sourceStart: oldRows[0].sourceStart,
         sourceEnd: oldRows[0].sourceEnd,

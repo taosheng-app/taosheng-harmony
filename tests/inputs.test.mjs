@@ -60,7 +60,7 @@ function platform(initial) {
   const audio = { DeviceType:{MIC:15,BLUETOOTH_SCO:7}, DeviceUsage:{MEDIA_INPUT_DEVICES:2},
     getAudioManager:()=>({getSessionManager:()=>service}) }
   const { AudioInputs: inputs }=arkts('platform/AudioInputs',['AudioInputs'],{
-    ...api,audio,util:{generateRandomUUID:()=> 'port'},fileIo:{accessSync:()=>persisted!==undefined},
+    ...api,audio,util:{generateRandomUUID:()=> 'port'},fileIo:{accessSync:()=>persisted!==undefined,mkdirSync(){}},
     AtomicFile:{readText:()=>persisted || '',writeText:(_,s)=>{persisted=s}},
     AppStorage:{setOrCreate(){}}
   })

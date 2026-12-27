@@ -2,6 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
+import { readFileSync } from 'node:fs'
+
+const labels = JSON.parse(readFileSync(new URL('../entry/src/main/resources/base/element/ui_redo_form.json', import.meta.url))).string
+
 function fixture(current) {
   const calls = []
   const AppFlags = { asrSource: current }
@@ -10,6 +14,7 @@ function fixture(current) {
     transcribe: async () => { calls.push(source); return { ok: true, source } },
   })
   const { AsrRouter } = arkts('core/AsrRouter', ['AsrRouter'], {
+    $r: key => key.split('.').pop(), UiLanguage: { text: key => labels.find(x => x.name === key).value },
     AppFlags, LocalAsr: driver('local'), CloudAsr: driver('custom'), DoubaoAsr: driver('doubao'),
   })
   return { AsrRouter, AppFlags, calls }

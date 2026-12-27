@@ -22,6 +22,9 @@ import { SpeakerResult } from '../capture/SpeakerMessages';
 import { SpeakerAnalysis } from '../capture/SpeakerAnalysis';
 import { Recorder, PcmSink, SAMPLE_RATE_HZ } from '../core/Recorder';
 import { SessionStore } from '../core/SessionStore';
+import { RecorderHub } from '../core/devices/RecorderHub';
+import { recoverCard } from '../core/devices/CardQueue';
+import { recorderLabel } from '../core/devices/Discovery';
 import { SegmentStore, PendingJob, SegFile, TranscriptRow } from '../core/SegmentStore';
 import { LineActions } from '../core/LineActions';
 import { SegmentSpoolWriter } from '../core/SegmentSpool';
@@ -887,6 +890,11 @@ export struct RecordView {
         log('spooltest_error', `${eSpoolTest}`);
       }
     }
+    try {
+      recoverCard(ctx);
+    } catch (_) {
+      log('card_recovery_pending', 1);
+    }
     // #313 先回收上次被系统杀/闪退时留在 segment-spool 里的已确认片段，再载入待上传队列。
     try {
       const recovered: number = SegmentStore.recoverSpool(ctx);
@@ -1101,6 +1109,7 @@ export struct RecordView {
 
   private handleShellShow(): void {
     const ctx: common.UIAbilityContext = getContext() as common.UIAbilityContext;
+    if (AppFlags.onboarded) RecorderHub.use(ctx).foreground().catch(() => {});
     // #190：从设置页改完自动/手动档，或过夜后新样本落盘，回前台立即重算生效窗口。
     NightAuto.refresh(ctx);
     this.nightWindowLabel = NightAuto.currentLabel();
@@ -3249,7 +3258,10 @@ export struct RecordView {
       return '';
     }
     if (sp.rows[0].playbackDigest === 1) return UiLanguage.text($r('app.string.ui_pl_wait'));
-    return this.rawSpanHasAudio(sp) ? '' : UiLanguage.text($r('app.string.ui_pl_audio_gone'));
+    const kind = sp.rows[0].cardKind;
+    const origin = kind ? recorderLabel(kind) || UiLanguage.text($r('app.string.ui_card_generic')) : '';
+    if (this.rawSpanHasAudio(sp)) return origin;
+    return (origin ? origin + ' · ' : '') + UiLanguage.text($r('app.string.ui_pl_audio_gone'));
   }
 
   /** 原版 RawTimeline 的按钮映射：首页首行 ⋯ 直接挂原生菜单。 */
@@ -4628,7 +4640,7 @@ export struct RecordView {
         return;
       }
       const checking: PendingJob = this.pending[0];
-      if (checking.importId) {
+      if (checking.importId || checking.cardKind) {
         break;
       }
       const pre = await EnvSound.beforeTranscribe(ctx, checking);
@@ -4848,14 +4860,18 @@ export struct RecordView {
     }
     // 卡 228：同人相邻短句出口兜底并回（对齐原版 ShortLines），再落盘。
     const joined: TranscriptRow[] = ShortLines.merge(rows);
-    applyPlayback(job, joined, res.durationMs);
+    if (job.cardKind) {
+      for (const row of joined) row.cardKind = job.cardKind;
+    } else {
+      applyPlayback(job, joined, res.durationMs);
+    }
     if (persist && job.importId) {
       SegmentStore.appendImported(ctx, job, joined);
     } else if (persist) {
       for (let i = 0; i < joined.length; i++) {
         SegmentStore.appendTranscript(ctx, joined[i]);
       }
-      this.pushCloudLines(job.startMs, res.segments, whos);
+      if (!job.cardKind) this.pushCloudLines(job.startMs, res.segments, whos);
     }
     log('asr_diar_ok', `${job.id}:${n}:${sr.speakers}:${sr.hasTurns ? 1 : 0}:${sr.ms}ms`);
   }
@@ -4994,7 +5010,11 @@ export struct RecordView {
       return false;
     }
     const joined: TranscriptRow[] = ShortLines.merge(rows);
-    applyPlayback(job, joined, res.durationMs);
+    if (job.cardKind) {
+      for (const row of joined) row.cardKind = job.cardKind;
+    } else {
+      applyPlayback(job, joined, res.durationMs);
+    }
     for (let i = 0; i < joined.length; i++) {
       if (this.textLen(joined[i].text) === 0) {
         continue;
@@ -5007,7 +5027,7 @@ export struct RecordView {
     if (persist && job.importId) {
       SegmentStore.appendImported(ctx, job, joined);
     } else if (persist) {
-      this.pushCloudLines(job.startMs, segs, whos);
+      if (!job.cardKind) this.pushCloudLines(job.startMs, segs, whos);
     }
     log('diar_turn_ok', `${job.id}:${use.length}:${joinN}/${origN}:${Date.now() - t0}ms`);
     return true;

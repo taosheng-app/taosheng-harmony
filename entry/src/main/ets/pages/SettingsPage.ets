@@ -20,6 +20,7 @@ import { OfficialAccount } from '../core/official/OfficialAccount';
 import { PlaybackPolicyCard, playbackTitle } from '../features/settings/PlaybackPolicyCard';
 import { PlaybackReviewCard } from '../features/settings/PlaybackReviewCard';
 import { ReviewSettings } from '../features/settings/ReviewSettings';
+import { RecorderSection } from '../features/settings/RecorderSection';
 import { InputSection } from '../features/settings/InputSection';
 import { OfficialAudio } from '../core/official/OfficialAudio';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../core/AsrRouter';
@@ -3928,6 +3929,7 @@ export struct SettingsView {
       })
 
       InputSection()
+      RecorderSection()
 
       CaptureStoreSection()
 

@@ -72,9 +72,11 @@ function exportLine(row: TranscriptRow, day: string, index: number, writer: Volu
   let seg = writer.lookup('segments', group);
   if (!seg) {
     seg = writer.id('segments', group);
+    const fromRecorder = row.cardKind && ['sonicloud', 'dayotag', 'd3200', 'recorder'].includes(row.cardKind) ?
+      'CardDevice:' + row.cardKind : 'mic';
     const segment: Record<string, Object> = {
       'id': seg, 'startAt': row.sourceStart ?? row.startMs, 'endAt': row.sourceEnd ?? end,
-      'sourceId': imported ? 'import' : 'mic', 'path': 'harmony-' + seg + '.wav',
+      'sourceId': imported ? 'import' : fromRecorder, 'path': 'harmony-' + seg + '.wav',
       'sizeBytes': 0, 'status': 'Done', 'completedAt': row.at || end, 'voiceprintProcessedAt': row.at || end
     };
     if (row.playbackMillis) segment['playbackMillis'] = row.playbackMillis;

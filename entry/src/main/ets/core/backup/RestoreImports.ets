@@ -72,6 +72,12 @@ export class RestoreImports {
     if (!segment) return;
     row['model'] = String(segment['asrSource'] || '');
     row['sourceSegment'] = Number(segment['id']);
+    const source = String(segment['sourceId'] ?? '');
+    if (source.startsWith('CardDevice:')) {
+      // 安卓的旧来源可能含有设备地址，仅保留设备类别。
+      const kind = source.substring('CardDevice:'.length);
+      row['cardKind'] = ['sonicloud', 'dayotag', 'd3200'].includes(kind) ? kind : 'recorder';
+    }
     const playback = Number(segment['playbackMillis']);
     const decision = Number(segment['playbackDigest']);
     if (Number.isSafeInteger(playback) && playback > 0) row['playbackMillis'] = playback;

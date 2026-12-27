@@ -8,7 +8,7 @@ import { StringDecoder } from 'node:string_decoder'
 import os from 'node:os'
 import path from 'node:path'
 
-const io = {
+export const io = {
   OpenMode: { CREATE: fs.constants.O_CREAT, TRUNC: fs.constants.O_TRUNC, READ_ONLY: 0,
     WRITE_ONLY: fs.constants.O_WRONLY, APPEND: fs.constants.O_APPEND, READ_WRITE: fs.constants.O_RDWR },
   mkdirSync: (name, recursive) => fs.mkdirSync(name, {recursive}),

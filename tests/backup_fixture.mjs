@@ -32,7 +32,7 @@ export function fixture(h,dir) {
 
   const rows = [
     { id:'line-1', day, startMs:time, durMs:710, text:'Check the prototype.', speaker:0, spkTag:'S0',
-      playbackMillis:1200, playbackDigest:2, spkName:'A', spkManual:true, spkScore:0.7, at:time, model:'local', segments:'[]' },
+      cardKind:'sonicloud', playbackMillis:1200, playbackDigest:2, spkName:'A', spkManual:true, spkScore:0.7, at:time, model:'local', segments:'[]' },
     { id:lineId, importId:fileId, importKind:'meeting', day, startMs:time+1000, durMs:1210, text:'明天核对电池。',
       speaker:1, spkName:'B', spkTag:'S1', spkScore:0, at:time+2220, model:'local', segments:'[]' }
   ]
@@ -102,6 +102,10 @@ export function fixture(h,dir) {
 }
 
 export function verifyCollections(dir,row,includeProvider=false,encrypted=includeProvider) {
+  const regular=fs.readFileSync(dir+'/transcripts/'+day+'.jsonl','utf8').trim().split('\n').map(s=>JSON.parse(s))
+    .find(r=>r.startMs===time)
+  assert.equal(regular.cardKind,'sonicloud')
+  assert.equal(row.cardKind,undefined)
   assert.equal(fs.existsSync(dir+'/voiceprint/speakers.json'),encrypted)
   if(encrypted) {
     const speakers=read(dir,'voiceprint/speakers.json')

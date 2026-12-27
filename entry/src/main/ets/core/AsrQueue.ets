@@ -146,7 +146,7 @@ export class AsrQueue {
         overlap: r.overlap === true,
         peakDb: r.peakDb !== undefined ? r.peakDb : 0,
         night: r.night === true,
-        source: r.source, importId: r.importId, importKind: r.importKind,
+        source: r.source, importId: r.importId, importKind: r.importKind, cardKind: r.cardKind,
       });
     }
     if (unavailable.length === rows.length) {

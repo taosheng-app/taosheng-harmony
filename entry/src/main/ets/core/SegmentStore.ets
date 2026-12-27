@@ -35,6 +35,7 @@ export interface PendingJob {
   source?: string;
   importId?: string;
   importKind?: string;
+  cardKind?: string;
   id: string;
   path: string;
   day: string;
@@ -66,6 +67,7 @@ export interface TranscriptRow {
   originalText?: string;
   importId?: string;
   importKind?: string;
+  cardKind?: string;
   id: string;
   day: string;
   startMs: number;
@@ -553,7 +555,7 @@ export class SegmentStore {
     }
     // 涛声自己扬声器在放试听/会话回放：麦克风把同一段声音又录了一遍。
     // 这种行直接不入原文，避免用户看到重复转写；不是简单改标“外放”。
-    const playbackKind: string = PlaybackStore.kindAt(row.startMs, row.durMs);
+    const playbackKind: string = row.cardKind ? '' : PlaybackStore.kindAt(row.startMs, row.durMs);
     if (playbackKind === 'local') {
       log('transcript_drop_self_playback', `${row.id}:${row.text.length}`);
       return;
@@ -564,7 +566,7 @@ export class SegmentStore {
       row.spkName = '外放';
       row.spkScore = 0;
       row.overlap = true;
-    } else if (row.spkName !== '' && row.spkName !== '我' && row.spkScore < 0.68 &&
+    } else if (!row.cardKind && row.spkName !== '' && row.spkName !== '我' && row.spkScore < 0.68 &&
       SegmentStore.looksAssistant(row.text)) {
       // 外放监测偶尔抓不到（例如助手走通话/私有通道）时，用助手固定应答兜底；
       // 只拦低置信度且句式高度像助手的话，避免误伤正常说话。
@@ -770,7 +772,7 @@ export class SegmentStore {
     // #247 写全任务字段，失败重试才能找回原音频；旧行只有 id/attempts/err/at，读取方自动忽略无 path 的。
     const rec: FailedRecord = {
       id: job.id, attempts: job.attempts, err: err, at: Date.now(),
-      source: job.source, importId: job.importId, importKind: job.importKind,
+      source: job.source, importId: job.importId, importKind: job.importKind, cardKind: job.cardKind,
       path: job.path, day: job.day, startMs: job.startMs, spkName: job.spkName, night: job.night,
       spkScore: job.spkScore, overlap: job.overlap === true, peakDb: job.peakDb !== undefined ? job.peakDb : 0,
     };
