@@ -377,16 +377,18 @@ export class MemoryStore {
     return seen;
   }
 
-  static loadDay(ctx: common.Context, day: string): DigestResult {
+  static loadDay(ctx: common.Context, day: string, strict: boolean = false): DigestResult {
     const empty: DigestResult = { events: [], items: [], doneIds: [] };
     const path: string = `${ctx.filesDir}/digest/${day}.json`;
     AtomicFile.recover(path);
     if (!fileIo.accessSync(path)) {
+      if (strict && fileIo.accessSync(path + '.bak')) throw new Error('unreadable');
       return empty;
     }
     try {
       const raw: string = AtomicFile.readText(path);
       const rd: DigestResult = JSON.parse(raw) as DigestResult;
+      if (strict && !Array.isArray(rd.events)) throw new Error('unreadable');
       const out: DigestResult = { events: [], items: [], doneIds: [] };
       if (rd.events) {
         for (let i = 0; i < rd.events.length; i++) {
@@ -432,6 +434,7 @@ export class MemoryStore {
       }
       return out;
     } catch (e) {
+      if (strict) throw new Error('unreadable');
       log('memory_day_error', `${day}:${e}`);
       return empty;
     }
@@ -931,8 +934,12 @@ export class MemoryStore {
   }
 
   /** 所有整理出的提取项永久归档；重新整理只增不减，避免旧待办被覆盖丢。 */
-  static loadItems(ctx: common.Context): StoredItem[] {
+  static loadItems(ctx: common.Context, strict: boolean = false): StoredItem[] {
     const path: string = MemoryStore.itemsPath(ctx);
+    if (strict) {
+      AtomicFile.recover(path);
+      if (!fileIo.accessSync(path) && fileIo.accessSync(path + '.bak')) throw new Error('unreadable');
+    }
     if (fileIo.accessSync(path)) {
       try {
         const sig: string = MemoryStore.fileSig(path);
@@ -948,15 +955,17 @@ export class MemoryStore {
           out = parsed as StoredItem[];
         } else if (parsed !== null && parsed !== undefined) {
           const inner: Object | undefined = (parsed as Record<string, Object>)['items'];
-          if (Array.isArray(inner)) {
-            out = inner as StoredItem[];
-          }
+          if (!Array.isArray(inner)) throw new Error('unreadable');
+          out = inner as StoredItem[];
+        } else {
+          throw new Error('unreadable');
         }
         MemoryStore.itemsCache = out.slice();
         MemoryStore.itemsCachePath = path;
         MemoryStore.itemsCacheSig = sig;
         return out;
       } catch (e) {
+        if (strict) throw new Error('unreadable');
         log('memory_items_error', `${e}`);
         return [];
       }
@@ -2090,8 +2099,8 @@ export class MemoryStore {
     return gone;
   }
 
-  static itemsOfDay(ctx: common.Context, day: string): DigestItem[] {
-    return MemoryStore.itemsOfDayFrom(MemoryStore.loadItems(ctx), day);
+  static itemsOfDay(ctx: common.Context, day: string, strict: boolean = false): DigestItem[] {
+    return MemoryStore.itemsOfDayFrom(MemoryStore.loadItems(ctx, strict), day);
   }
 
   /** #232 性能：用已加载的全量条目筛出当天提取项。 */

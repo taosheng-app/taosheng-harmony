@@ -314,7 +314,7 @@ export class SmtpClient {
     });
     t.on('error', (err: Error) => {
       this.closed = true;
-      log('smtp_socket_error', err.message);
+      log('smtp_socket_error', 1);
     });
   }
 
@@ -337,7 +337,7 @@ export class SmtpClient {
         }, 20000);
       });
       await Promise.race<void>([conn, connGuard]);
-      log('smtp_tls_connected', `${this.cfg.host}:${this.cfg.port}`);
+      log('smtp_tls_connected', 1);
     } else {
       // 587：先明文连，STARTTLS 之后把这条连接升级成 TLS
       const c: socket.TCPSocket = socket.constructTCPSocketInstance();
@@ -418,7 +418,7 @@ export class SmtpClient {
         }, 20000);
       });
       await Promise.race<void>([upConn, upGuard]);
-      log('smtp_starttls_ok', `${this.cfg.host}:${this.cfg.port}`);
+      log('smtp_starttls_ok', 1);
       this.closed = false;
       this.pending = '';
     }
@@ -428,7 +428,7 @@ export class SmtpClient {
     await this.command('EHLO resound.local', 250, 'EHLO');
     if (!login) {
       this.lastCode = 250;
-      log('smtp_ehlo_only', `${this.cfg.host}:${this.cfg.port}:${Date.now() - started}ms`);
+      log('smtp_ehlo_only', Date.now() - started);
       return;
     }
     const enc: util.Base64Helper = new util.Base64Helper();
@@ -439,7 +439,7 @@ export class SmtpClient {
     await this.command('AUTH LOGIN', 334, 'AUTH LOGIN');
     await this.command(account64, 334, '发送账号');
     await this.command(pass64, 235, '发送授权码');
-    log('smtp_login_ok', `${this.cfg.host}:${this.cfg.port}:${Date.now() - started}ms`);
+    log('smtp_login_ok', Date.now() - started);
   }
 
   /** 登录之后发一封；连接必须是已 open 的。mime 由调用方构造一次传入（boundary 每次不同，不能构造两遍）。 */
@@ -457,7 +457,7 @@ export class SmtpClient {
     }
     await this.write('\r\n.\r\n');
     await this.expect(250, '投递');
-    log('smtp_mail_ok', `${this.cfg.to}:${payload.length}b`);
+    log('smtp_mail_ok', `${payload.length}b`);
   }
 
   async quit(): Promise<void> {
@@ -466,7 +466,7 @@ export class SmtpClient {
         await this.write('QUIT\r\n');
       }
     } catch (e) {
-      log('smtp_quit_error', `${e}`);
+      log('smtp_quit_error', 1);
     }
     this.closeQuietly();
   }
@@ -479,7 +479,7 @@ export class SmtpClient {
       try {
         t.close();
       } catch (e) {
-        log('smtp_close_error', `${e}`);
+        log('smtp_close_error', 1);
       }
     }
     const c: socket.TCPSocket | null = this.tcp;
@@ -489,7 +489,7 @@ export class SmtpClient {
         c.off('message');
         c.close();
       } catch (e) {
-        log('smtp_tcp_close_error', `${e}`);
+        log('smtp_tcp_close_error', 1);
       }
     }
     this.closed = true;
@@ -519,7 +519,7 @@ export async function probeSmtp(cfg: SmtpConfig): Promise<MailResult> {
       settled = true;
       client.closeQuietly();
       const msg: string = (e as Error).message ? (e as Error).message : `${e}`;
-      log('smtp_probe_error', msg);
+      log('smtp_probe_error', 1);
       return { ok: false, code: 0, err: msg };
     }
   })();
@@ -554,7 +554,7 @@ export async function sendMailOnce(cfg: SmtpConfig, body: MailBody): Promise<Mai
       settled = true;
       client.closeQuietly();
       const msg: string = (e as Error).message ? (e as Error).message : `${e}`;
-      log('smtp_send_error', msg);
+      log('smtp_send_error', 1);
       return { ok: false, code: 0, err: msg, eml: eml };
     }
   })();

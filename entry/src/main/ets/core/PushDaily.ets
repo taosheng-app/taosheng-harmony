@@ -507,7 +507,7 @@ export class PushDaily {
     return sub.records !== undefined && sub.records !== null && sub.records.indexOf(key) >= 0;
   }
 
-  private static itemOn(sub: PushSub, category: string, kind: string): boolean {
+  static itemOn(sub: PushSub, category: string, kind: string): boolean {
     if (category === '待办' || category === '约定' || category === '备忘') {
       return PushDaily.recordOn(sub, 'todos');
     }
@@ -524,7 +524,7 @@ export class PushDaily {
       sub.topics || sub.things || sub.sleep;
   }
 
-  private static cardsMarkdown(ctx: common.Context, day: string, sub: PushSub): string {
+  static cardsMarkdown(ctx: common.Context, day: string, sub: PushSub, category: string = ''): string {
     let s: string = '';
     try {
       const all: SkillCard[] = Skills.allCards(ctx, false);
@@ -533,6 +533,8 @@ export class PushDaily {
         if (c.date !== day || c.deletedAt > 0) {
           continue;
         }
+        if (category === 'weeklyReview' && c.skillId !== 'weekly') continue;
+        if (category === 'skillCards' && c.skillId === 'weekly') continue;
         const take: boolean = sub.skillCards || (sub.weeklyReview && c.skillId === 'weekly');
         if (!take) {
           continue;
@@ -676,7 +678,7 @@ export class PushDaily {
     return out;
   }
 
-  private static topicsMarkdown(ctx: common.Context, day: string): string {
+  static topicsMarkdown(ctx: common.Context, day: string): string {
     let s: string = '';
     try {
       const all: TopicRec[] = Topic.load(ctx);
@@ -714,7 +716,7 @@ export class PushDaily {
     return s;
   }
 
-  private static thingsMarkdown(ctx: common.Context, day: string): string {
+  static thingsMarkdown(ctx: common.Context, day: string): string {
     let s: string = '';
     try {
       const f: ThingsFile = Things.load(ctx);

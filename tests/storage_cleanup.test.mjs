@@ -57,7 +57,7 @@ function sandbox() {
   const { FileUse } = arkts('core/FileUse', ['FileUse'], { AppStorage: { get: () => state.reviewing } })
   const env = { AtomicFile, fileIo, FileUse, SegmentStore, Stars }
   const audio = arkts('core/AudioProtection', ['AudioProtection', 'calendarDay', 'beforeCutoff'], env)
-  const { StorageCleanup } = arkts('core/StorageCleanup', ['StorageCleanup'], { ...env, ...audio })
+  const { StorageCleanup } = arkts('core/StorageCleanup', ['StorageCleanup'], { ...env, ...audio, AudioHold: class {pending(){return new Set()}} })
   const { Retention } = arkts('core/Retention', ['Retention'], { ...env, StorageCleanup })
   const preview = (kind = 'audio', days = 0, protect = true) => StorageCleanup.plan(ctx, kind, days, protect, now)
   const apply = plan => StorageCleanup.apply(ctx, plan, now)

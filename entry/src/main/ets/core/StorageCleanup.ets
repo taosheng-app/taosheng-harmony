@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from './AtomicFile';
+import { AudioHold } from './push/AudioHold';
 import { AudioProtection, beforeCutoff, ProtectedDay } from './AudioProtection';
 import { FileUse } from './FileUse';
 import { SegmentStore } from './SegmentStore';
@@ -116,6 +117,7 @@ export class StorageCleanup {
 
   private static segments(ctx: common.Context, guard: AudioProtection, out: CleanupPlan, now: number): void {
     const root: string = ctx.filesDir + '/segments';
+    const hold = new AudioHold(ctx, now);
     let pending: number = 0;
     let unconfirmed: number = 0;
     for (const day of names(root)) {
@@ -132,6 +134,8 @@ export class StorageCleanup {
         continue;
       }
       const dir = root + '/' + day;
+      const waiting = hold.pending(day);
+      if (waiting.size) pending++;
       const count: CleanupDay = { day: day, bytes: 0, segs: 0 };
       for (const name of names(dir)) {
         if (!name.endsWith('.wav') || name.includes('/')) {
@@ -146,6 +150,7 @@ export class StorageCleanup {
         if (!entry) {
           continue;
         }
+        if (waiting.has(entry.path)) continue;
         const verdict = guard.eligible(info, entry.path, day, name, entry.size);
         if (verdict === 2) {
           out.starBytes += entry.size;

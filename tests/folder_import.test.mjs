@@ -13,7 +13,7 @@ function audio(name, at) {
     firstSeen: at, state: '', existing: false, linkedId: '' }
 }
 
-function source() {
+function source(targets=[]) {
   const h = harness(), seen = [], store = [], filePath = '/recordings'
   let permission = false
   const adapter = {
@@ -30,6 +30,7 @@ function source() {
   }
   const { FolderWatch: watch } = arkts('core/imports/FolderWatch', ['FolderWatch'], {
     ...h, ...folderRules, RecordingFolders: adapter,
+    ChannelStore: class { usesFolder(uri) { return targets.includes(uri) } },
     setTimeout: () => 1, clearTimeout: () => {}
   })
   return { ...h, watch, adapter, store, seen, folder: () => watch.all(ctx)[0],
@@ -100,4 +101,10 @@ test('新文件写完两分钟才入队，元数据失真时改从发现时间�
   const changed = folderRules.refreshedAudio({...fresh,size:2,modified:0},fresh,added,'new',at+day,false)
   assert.equal(folderRules.stable(changed, at+day), false)
   assert.equal(folderRules.stable(changed, at+day+120000), true)
+})
+
+test('已用于写入的推送目录不会再次作为导入来源申请长期授权', async()=>{
+  const h = source([uri])
+  await assert.rejects(h.watch.preview(ctx,uri), /same_folder/)
+  assert.deepEqual(h.seen, [])
 })

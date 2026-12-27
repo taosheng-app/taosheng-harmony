@@ -97,6 +97,7 @@ export interface TranscriptRow {
 
 /** 原文按天缓存项：mtime:size 签名 + 解析后的行（调用方拿浅拷贝）。 */
 interface TrCacheEntry {
+  complete: boolean;
   sig: string;
   rows: TranscriptRow[];
 }
@@ -462,16 +463,22 @@ export class SegmentStore {
     return `${ctx.filesDir}/privacy_tombstones.json`;
   }
 
-  static loadTombstones(ctx: common.Context): string[] {
+  static loadTombstones(ctx: common.Context, strict: boolean = false): string[] {
     const path: string = SegmentStore.tombPath(ctx);
+    if (strict) {
+      AtomicFile.recover(path);
+      if (!fileIo.accessSync(path) && fileIo.accessSync(path + '.bak')) throw new Error('unreadable');
+    }
     if (!fileIo.accessSync(path)) {
       return [];
     }
     try {
       const raw: string = AtomicFile.readText(path);
       const arr: string[] = JSON.parse(raw) as string[];
+      if (strict && (!Array.isArray(arr) || !arr.every(s => typeof s === 'string'))) throw new Error('unreadable');
       return arr ? arr : [];
     } catch (e) {
+      if (strict) throw new Error('unreadable');
       log('privacy_tomb_load_error', `${e}`);
       return [];
     }
@@ -576,7 +583,7 @@ export class SegmentStore {
   private static trCacheDays: string[] = [];
   private static readonly TR_CACHE_MAX: number = 4;
 
-  static loadTranscripts(ctx: common.Context, day: string): TranscriptRow[] {
+  static loadTranscripts(ctx: common.Context, day: string, strict: boolean = false): TranscriptRow[] {
     const path: string = `${ctx.filesDir}/transcripts/${day}.jsonl`;
     const rows: TranscriptRow[] = [];
     try {
@@ -586,6 +593,7 @@ export class SegmentStore {
     }
     if (!fileIo.accessSync(path)) {
       SegmentStore.dropTranscriptCache(day);
+      if (strict && fileIo.accessSync(path + '.bak')) throw new Error('unreadable');
       return rows;
     }
     try {
@@ -593,9 +601,11 @@ export class SegmentStore {
       const sig: string = `${st.ino}:${st.mtimeNs ?? st.mtime}:${st.size}`;
       const hit: TrCacheEntry | undefined = SegmentStore.trCache.get(day);
       if (hit !== undefined && hit.sig === sig) {
+        if (strict && !hit.complete) throw new Error('unreadable');
         return hit.rows.slice();
       }
       const text: string = AtomicFile.readText(path);
+      let complete = !!text || st.size === 0;
       const lines: string[] = text.split('\n');
       for (let i = 0; i < lines.length; i++) {
         const s: string = lines[i].trim();
@@ -603,6 +613,8 @@ export class SegmentStore {
           // 单行损坏（旧版半截行/闪退残行）只跳过该行，不能拖累后面全部有效原文。
           try {
             const o: TranscriptRow = JSON.parse(s) as TranscriptRow;
+            if (!o.id || o.day !== day || !Number.isFinite(o.startMs) || !Number.isFinite(o.durMs) ||
+              typeof o.text !== 'string') complete = false;
             if (!o.text) {
               o.text = '';
             }
@@ -614,11 +626,13 @@ export class SegmentStore {
             }
             rows.push(o);
           } catch (eLine) {
+            complete = false;
             log('transcript_bad_line', `${day}:${i}`);
           }
         }
       }
-      SegmentStore.trCache.set(day, { sig: sig, rows: rows.slice() });
+      if (strict && !complete) throw new Error('unreadable');
+      SegmentStore.trCache.set(day, { sig: sig, rows: rows.slice(), complete: complete });
       const oldIdx: number = SegmentStore.trCacheDays.indexOf(day);
       if (oldIdx >= 0) {
         SegmentStore.trCacheDays.splice(oldIdx, 1);
@@ -631,6 +645,7 @@ export class SegmentStore {
         }
       }
     } catch (e) {
+      if (strict) throw new Error('unreadable');
       log('transcript_load_error', `${e}`);
     }
     log('transcript_rows_loaded', rows.length);

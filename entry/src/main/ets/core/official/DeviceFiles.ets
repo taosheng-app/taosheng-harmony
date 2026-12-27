@@ -25,6 +25,15 @@ export class DeviceFiles {
     return raw;
   }
 
+  removeDeliveryState(id: string): void {
+    if (!/^[0-9a-f-]{36}$/.test(id) || !fileIo.accessSync(this.root)) return;
+    const names = new RegExp('^(?:history-' + id + '|sync-' + id + '(?:-[0-9]{6,8})?|push-' + id +
+      '-[0-9]{8})[.]json(?:[.](?:bak|tmp))?$');
+    for (const file of fileIo.listFileSync(this.root)) {
+      if (names.test(file)) fileIo.unlinkSync(this.root + '/' + file);
+    }
+  }
+
   write(name: string, value: string): void {
     const path = this.file(name);
     if (value.length === 0) throw new ServiceFailure('LOCAL_STATE_INVALID');

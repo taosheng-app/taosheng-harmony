@@ -82,7 +82,7 @@ export class Wav {
   }
 
   /** 写 44 字节标准头；数据部分由调用方按 offset=44 起追加。 */
-  static writeHead(fd: number, dataBytes: number): void {
+  static header(dataBytes: number): ArrayBuffer {
     const buf: ArrayBuffer = new ArrayBuffer(44);
     const dv: DataView = new DataView(buf);
     const put = (off: number, s: string): void => {
@@ -103,7 +103,11 @@ export class Wav {
     dv.setUint16(34, 16, true);
     put(36, 'data');
     dv.setUint32(40, dataBytes, true);
-    fileIo.writeSync(fd, buf, { offset: 0, length: 44 });
+    return buf;
+  }
+
+  static writeHead(fd: number, dataBytes: number): void {
+    fileIo.writeSync(fd, Wav.header(dataBytes), { offset: 0, length: 44 });
   }
 
   /**

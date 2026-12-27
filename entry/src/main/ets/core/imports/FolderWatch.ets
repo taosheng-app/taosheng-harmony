@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { RecordingFolders } from '../../platform/RecordingFolders';
+import { ChannelStore } from '../push/ChannelStore';
 import { AtomicFile } from '../AtomicFile';
 import { FileUse } from '../FileUse';
 import { AsrRouter } from '../AsrRouter';
@@ -75,7 +76,8 @@ export class FolderWatch {
   }
 
   static async preview(ctx: common.Context, uri: string): Promise<WatchedFolder> {
-    if (FolderWatch.all(ctx).some((folder: WatchedFolder): boolean => folder.uri === uri)) {
+    if (new ChannelStore(ctx).usesFolder(uri) ||
+      FolderWatch.all(ctx).some((folder: WatchedFolder): boolean => folder.uri === uri)) {
       throw new Error('import_same_folder');
     }
     const path = await RecordingFolders.path(uri);
@@ -94,7 +96,8 @@ export class FolderWatch {
     if (!AsrRouter.ready(ctx, choice.source)) {
       throw new Error('import_no_service');
     }
-    if (FolderWatch.all(ctx).some((f: WatchedFolder): boolean => f.uri === folder.uri)) {
+    if (new ChannelStore(ctx).usesFolder(folder.uri) ||
+      FolderWatch.all(ctx).some((f: WatchedFolder): boolean => f.uri === folder.uri)) {
       throw new Error('import_same_folder');
     }
     await RecordingFolders.persist(folder.uri);

@@ -22,7 +22,7 @@ interface SentBox {
   keys: string[];
 }
 
-function parseDue(s: string): number {
+export function parseDue(s: string): number {
   const t: string = s.trim();
   if (t.length >= 16 && t.charAt(4) === '-' && t.charAt(10) === ' ') {
     const y: number = Number(t.substring(0, 4));

@@ -36,6 +36,7 @@ import { NightSchedule, NightCustomWindow } from '../core/NightSchedule';
 import { NightAuto } from '../core/NightAuto';
 import { Runtime } from '../core/Runtime';
 import { DEFAULT_TIER, TIER_SMALL_ZH, TIER_SENSE_VOICE, tierMeta } from '../core/ModelTier';
+import { ChannelList } from '../common/push/ChannelList';
 import { AppColors, AppMetrics, SectionCard } from '../common/AppUi';
 import { ThemeManager } from '../common/AppTheme';
 import { AppMotion } from '../common/AppMotion';
@@ -235,6 +236,7 @@ export struct SettingsView {
   @State digestMaxWait: number = 30;
   @State autoDiary: boolean = true;
   @State autoDiaryAt: string = '23:00';
+  @State legacyPush: boolean = false;
   @State autoPush: boolean = false;
   @State autoPushAt: string = '23:00';
   @State pushChannel: string = 'nutstore';
@@ -6019,6 +6021,22 @@ export struct SettingsView {
     if (this.psTimingDetail !== '') {
       this.timingDetailPage()
     } else {
+      ChannelList()
+      if (this.autoPush) {
+        Text($r('app.string.ui_ch_legacy_on')).fontColor(AppColors.amber).fontSize(13).width('100%')
+      }
+      Row({ space: 8 }) {
+        Text($r('app.string.ui_ch_legacy')).fontSize(14).fontColor(AppColors.sub).layoutWeight(1)
+        Text(this.legacyPush ? '⌃' : '›').fontSize(18).fontColor(AppColors.faint)
+      }.width('100%').padding(12).onClick(() => { this.legacyPush = !this.legacyPush; })
+      if (this.legacyPush) {
+        this.originalPushPage()
+      }
+    }
+  }
+
+  @Builder
+  originalPushPage() {
     SectionCard({ title: '每日推送', hint: '总开关与渠道；各类内容具体几点推见下方「什么时候推」' }) {
       Row({ space: 10 }) {
         this.settingLabel('每天自动推送', '按下方「什么时候推」执行；推过一次不重复，失败下一轮补')
@@ -6336,7 +6354,6 @@ export struct SettingsView {
           }
         }.width('100%')
       }, (rec: PushRecord) => `${rec.day}|${rec.at}`)
-    }
     }
   }
 
