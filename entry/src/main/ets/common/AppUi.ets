@@ -10,6 +10,12 @@
  */
 export class AppColors {
   static readonly bg: Resource = $r('app.color.ts_bg');
+  /** 弹出面板底色（原版 elevated：日间白，夜间比卡片亮一级）。 */
+  static readonly elevated: Resource = $r('app.color.ts_elevated');
+  /** 按钮/输入框/选项卡填充（原版 fill：日间页面底色，夜间半透明白）。 */
+  static readonly fill: Resource = $r('app.color.ts_fill');
+  /** 提醒文字色（原版 warning）。 */
+  static readonly warning: Resource = $r('app.color.ts_warning');
   static readonly card: Resource = $r('app.color.ts_card');
   /** 卡片按压/次级浮层（原版 cardPressed）。 */
   static readonly cardPressed: Resource = $r('app.color.ts_card_pressed');

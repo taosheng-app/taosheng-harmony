@@ -19,11 +19,11 @@ import { SegmentSpoolWriter } from '../core/SegmentSpool';
 import { AtomicFile } from '../core/AtomicFile';
 import { ShortLines } from '../core/ShortLines';
 import { AsrResult, AsrSegment } from '../core/CloudAsr';
-import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO } from '../core/AsrRouter';
+import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../core/AsrRouter';
 import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT } from '../core/AsrSchedule';
-import { AsrUsage } from '../core/AsrUsage';
+import { AsrUsage, AsrPrice } from '../core/AsrUsage';
 import { AsrQueue, FailedRow } from '../core/AsrQueue';
 import { Digest, DigestEvent, DigestItem, DigestResult } from '../core/Digest';
 import { DigestRun } from '../core/DigestRun';
@@ -764,14 +764,20 @@ export struct RecordView {
   @State redoScope: string = REDO_DIGEST;
   @State redoPhase: string = 'form';
   @State redoBusy: boolean = false;
-  /** 重做/合并时选的转写来源：''=跟随全局当前；custom/doubao 覆盖（对齐原版 RedoSheet）。 */
-  @State redoAsrSource: string = '';
-  /** 重做/合并时选的整理模型 id：''=主备默认（对齐原版 RedoSheet 模型选择）。 */
+  /** 重做/合并时选的转写来源：local/doubao/custom（对齐原版 RedoSheet：默认取当前全局来源）。 */
+  @State redoAsrSource: string = ASR_LOCAL;
+  /** 重做/合并时选的整理模型 id（对齐原版 RedoSheet：默认取首个可用模型）。 */
   @State redoLlmProviderId: string = '';
+  @State redoAsrReadyCustom: boolean = false;
+  @State redoAsrReadyDoubao: boolean = false;
   @State redoStage: string = '';
   @State redoErr: string = '';
   @State redoCount: number = 0;
   @State redoEstLines: number = 0;
+  @State redoEstAudioMs: number = 0;
+  @State redoEstEtaMs: number = 0;
+  @State redoEstExpiredEvents: number = 0;
+  @State redoEstExpiredParts: number = 0;
   @State redoEstEdited: number = 0;
   @State redoEstEditedLines: number = 0;
   @State redoEstGapMs: number = 0;
@@ -2267,6 +2273,10 @@ export struct RecordView {
     const scope: string = this.redoMerge ? REDO_MERGE : this.redoScope;
     const est: RedoEstimate = Redo.estimate(ctx, this.homeDay(), picked, scope);
     this.redoEstLines = est.lines;
+    this.redoEstAudioMs = est.audioMs;
+    this.redoEstEtaMs = est.etaMs;
+    this.redoEstExpiredEvents = est.expiredEvents;
+    this.redoEstExpiredParts = est.expiredParts;
     this.redoEstEdited = est.editedEvents;
     this.redoEstEditedLines = est.editedLines;
     this.redoEstGapMs = est.gapMs;
@@ -2278,12 +2288,17 @@ export struct RecordView {
     if (picked.length === 0) {
       return;
     }
+    const ctx = getContext() as common.UIAbilityContext;
+    Providers.load(ctx);
     this.redoMerge = merge;
     this.redoScope = merge ? REDO_MERGE : REDO_DIGEST;
     this.redoPhase = 'form';
     this.redoBusy = false;
-    this.redoAsrSource = '';
-    this.redoLlmProviderId = '';
+    this.redoAsrSource = AsrRouter.current();
+    this.redoAsrReadyCustom = AsrRouter.ready(ctx, ASR_CUSTOM);
+    this.redoAsrReadyDoubao = AsrRouter.ready(ctx, ASR_DOUBAO);
+    const llms: ProviderRec[] = Providers.ordered();
+    this.redoLlmProviderId = llms.length > 0 ? llms[0].id : '';
     this.redoStage = '';
     this.redoErr = '';
     this.redoCount = picked.length;
@@ -10700,125 +10715,313 @@ export struct RecordView {
     .width('100%').padding({ left: 20, right: 20, top: 8, bottom: 26 })
   }
 
+  private redoNeedsAsr(): boolean {
+    return !this.redoMerge && this.redoScope !== REDO_DIGEST;
+  }
+
+  private redoAsrReady(source: string): boolean {
+    if (source === ASR_LOCAL) {
+      return true;
+    }
+    if (source === ASR_DOUBAO) {
+      return this.redoAsrReadyDoubao;
+    }
+    if (source === ASR_CUSTOM) {
+      return this.redoAsrReadyCustom;
+    }
+    return false;
+  }
+
+  /** 原版 RedoViews.etaText：秒级、分钟级、小时分钟级统一带“约”。 */
+  private redoEtaText(ms: number): string {
+    const s: number = Math.floor(ms / 1000);
+    if (s < 60) {
+      return `约 ${Math.max(1, s)} 秒`;
+    }
+    if (s < 3600) {
+      return `约 ${Math.floor((s + 30) / 60)} 分钟`;
+    }
+    return `约 ${Math.floor(s / 3600)} 小时 ${Math.floor((s % 3600) / 60)} 分`;
+  }
+
+  /** 单个转写选项的次级行：本地=免费；豆包=预计+费用；自定义=预计；未就绪=服务未配置。 */
+  private redoAsrSubtitle(source: string): string {
+    if (!this.redoAsrReady(source)) {
+      return '服务未配置';
+    }
+    if (source === ASR_LOCAL) {
+      return '免费';
+    }
+    const parts: string[] = [];
+    parts.push(this.redoEtaText(3000 + Math.round(this.redoEstAudioMs / 5)));
+    if (source === ASR_DOUBAO) {
+      const price: AsrPrice = AsrUsage.price();
+      if (price.asrPerHour !== null) {
+        const yuan: number = this.redoEstAudioMs / 3600000 * price.asrPerHour;
+        parts.push(yuan < 0.005 ? '免费' : `约 ¥${yuan.toFixed(2)}`);
+      }
+    }
+    return parts.join(' · ');
+  }
+
+  private redoTranscribeCostText(): string {
+    if (!this.redoNeedsAsr()) {
+      return '';
+    }
+    if (this.redoAsrSource === ASR_LOCAL) {
+      return '免费';
+    }
+    if (this.redoAsrSource === ASR_DOUBAO) {
+      const price: AsrPrice = AsrUsage.price();
+      if (price.asrPerHour !== null) {
+        const yuan: number = this.redoEstAudioMs / 3600000 * price.asrPerHour;
+        return yuan < 0.005 ? '免费' : `约 ¥${yuan.toFixed(2)}`;
+      }
+    }
+    return '';
+  }
+
+  private redoEstimateLine(): string {
+    if (this.redoMerge) {
+      return `共 ${this.redoEstLines} 句原话`;
+    }
+    const parts: string[] = [];
+    if (this.redoNeedsAsr() && this.redoEstAudioMs > 0) {
+      parts.push(`录音 ${this.redoEtaText(this.redoEstAudioMs).replace('约 ', '')}`);
+    }
+    if (this.redoEstEtaMs > 0) {
+      parts.push(`预计 ${this.redoEtaText(this.redoEstEtaMs).replace('约 ', '')}`);
+    }
+    const cost: string = this.redoTranscribeCostText();
+    if (cost !== '') {
+      parts.push(`转写 ${cost}`);
+    }
+    return parts.join(' · ');
+  }
+
+  private redoEstimateWarnings(): string[] {
+    const w: string[] = [];
+    if (this.redoNeedsAsr() && this.redoEstExpiredEvents > 0) {
+      w.push(`其中 ${this.redoEstExpiredEvents} 件事的原声已过期，只能重新整理`);
+    }
+    if (this.redoNeedsAsr() && this.redoEstEditedLines > 0) {
+      w.push(`其中 ${this.redoEstEditedLines} 句原话你手动改过，重新转写会换回机器识别的结果`);
+    }
+    if (this.redoEstEdited > 0) {
+      w.push(`${this.redoEstEdited} 件事你手动改过，${this.redoMerge ? '合并' : '重做'}会覆盖你的修改`);
+    }
+    if (this.redoMerge && this.redoEstReason !== '') {
+      w.push(this.redoEstReason);
+    }
+    return w;
+  }
+
+  private redoAllExpired(): boolean {
+    return this.redoNeedsAsr() && this.redoEstAudioMs === 0 && this.redoEstExpiredParts > 0;
+  }
+
+  private redoLlmReady(): boolean {
+    const list: ProviderRec[] = Providers.ordered();
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.redoLlmProviderId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private redoCanStart(): boolean {
+    if (this.redoBusy || this.redoEstLines <= 0) {
+      return false;
+    }
+    if (this.redoNeedsAsr() && (this.redoAllExpired() || !this.redoAsrReady(this.redoAsrSource))) {
+      return false;
+    }
+    if (!this.redoLlmReady()) {
+      return false;
+    }
+    if (this.redoMerge && (this.redoCount < 2 || this.redoEstReason !== '')) {
+      return false;
+    }
+    return true;
+  }
+
+  private redoStartLabel(): string {
+    if (this.redoAllExpired()) {
+      return '原声都已过期，无法重新转写';
+    }
+    return this.redoMerge ? '合并成一件' : '开始';
+  }
+
+  /** 原版 RsSheet 顶部拖动条：36×5 圆角条，上下各留 10；按住下滑可关闭（对齐原版底部面板手势）。 */
   @Builder
-  redoScopeChip(scope: string, label: string) {
-    Text(label).fontSize(12).fontWeight(FontWeight.Medium)
-      .fontColor(this.redoScope === scope ? AppColors.onAccent : AppColors.text)
-      .backgroundColor(this.redoScope === scope ? AppColors.primary : AppColors.cardSoft)
-      .textAlign(TextAlign.Center).height(36).padding({ left: 8, right: 8 }).borderRadius(18)
-      .layoutWeight(1)
+  redoHandle() {
+    Row() {
+      Row().width(36).height(5).borderRadius(2.5).backgroundColor(AppColors.line)
+    }.width('100%').justifyContent(FlexAlign.Center).padding({ top: 10, bottom: 10 })
+      .gesture(
+        PanGesture({ direction: PanDirection.Down, distance: 4 })
+          .onActionEnd((e: GestureEvent) => {
+            if (!this.redoBusy && (e.offsetY > 36 || e.velocityY > 600)) {
+              this.homeSheetOpen = false;
+            }
+          })
+      )
+  }
+
+  @Builder
+  redoSegItem(scope: string, label: string) {
+    Text(label).fontSize(13).lineHeight(18)
+      .fontColor(this.redoScope === scope ? AppColors.text : AppColors.sub)
+      .textAlign(TextAlign.Center).maxLines(1).layoutWeight(1)
+      .padding({ top: 8, bottom: 8 }).borderRadius(999)
+      .backgroundColor(this.redoScope === scope ? AppColors.trackThumb : Color.Transparent)
       .onClick(() => {
         this.setRedoScope(scope);
       })
   }
 
+  /** 原版 AsrChoice 整行单选卡片（纵向排列，天然不截断、可滚动）。
+   * 选中态/可用态必须在 Builder 的属性里直接读 @State：经值参数传进来的布尔不会随状态刷新。 */
   @Builder
-  redoAsrChip(label: string, value: string) {
-    Text(label).fontSize(11)
-      .fontColor(this.redoAsrSource === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoAsrSource === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        if (!this.redoBusy) {
-          this.redoAsrSource = value;
+  redoAsrOption(source: string, title: string) {
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle().width(18).height(18)
+          .fill(this.redoAsrSource === source && this.redoAsrReady(source) ? AppColors.selected : AppColors.line)
+        if (this.redoAsrSource === source && this.redoAsrReady(source)) {
+          Circle().width(7).height(7).fill(AppColors.onSelected)
         }
-      })
+      }.width(18).height(18)
+      Column() {
+        Text(title).fontSize(15).lineHeight(21).fontWeight(FontWeight.Medium)
+          .fontColor(this.redoAsrReady(source) ? AppColors.text : AppColors.faint)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        if (this.redoAsrSubtitle(source) !== '') {
+          Text(this.redoAsrSubtitle(source)).fontSize(12).lineHeight(16).fontColor(AppColors.faint)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+        }
+      }.layoutWeight(1).margin({ left: 12 }).alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+    .borderRadius(16)
+    .backgroundColor(this.redoAsrSource === source && this.redoAsrReady(source) ? AppColors.primarySoft : AppColors.fill)
+    .onClick(() => {
+      if (this.redoAsrReady(source) && !this.redoBusy) {
+        this.redoAsrSource = source;
+      }
+    })
   }
 
+  /** 原版 RedoSheet 模型列表整行单选卡片：标题只用 preset.name。 */
   @Builder
-  redoLlmChip(label: string, value: string) {
-    Text(label).fontSize(11)
-      .fontColor(this.redoLlmProviderId === value ? AppColors.onAccent : AppColors.sub)
-      .backgroundColor(this.redoLlmProviderId === value ? AppColors.primary : AppColors.cardSoft)
-      .padding({ left: 10, right: 10, top: 5, bottom: 5 }).borderRadius(12)
-      .onClick(() => {
-        if (!this.redoBusy) {
-          this.redoLlmProviderId = value;
+  redoLlmOption(p: ProviderRec) {
+    Row() {
+      Stack({ alignContent: Alignment.Center }) {
+        Circle().width(18).height(18)
+          .fill(this.redoLlmProviderId === p.id ? AppColors.selected : AppColors.line)
+        if (this.redoLlmProviderId === p.id) {
+          Circle().width(7).height(7).fill(AppColors.onSelected)
         }
-      })
+      }.width(18).height(18)
+      Column() {
+        Text(p.name).fontSize(15).lineHeight(21).fontWeight(FontWeight.Medium)
+          .fontColor(AppColors.text)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      }.layoutWeight(1).margin({ left: 12 }).alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 11, bottom: 11 })
+    .borderRadius(16)
+    .backgroundColor(this.redoLlmProviderId === p.id ? AppColors.primarySoft : AppColors.fill)
+    .onClick(() => {
+      if (!this.redoBusy) {
+        this.redoLlmProviderId = p.id;
+      }
+    })
   }
 
   @Builder
   redoFormView() {
-    Column({ space: 10 }) {
-      Text(this.redoMerge ? `合并 ${this.redoCount} 件事` : `重做 ${this.redoCount} 件事`)
-        .fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
-      if (this.redoMerge) {
-        Text('原话不动，把这几件事合起来重新整理成一件；只能合并连续选中的事件，中间夹着别的事时请一并选中')
-          .fontSize(13).lineHeight(19).fontColor(AppColors.sub).width('100%')
-        if (this.redoEstReason !== '') {
-          Text(this.redoEstReason).fontSize(12).lineHeight(18).fontColor(AppColors.danger).width('100%')
-        } else if (this.redoEstGapMs > 0) {
-          Text(`相邻两件事最多相隔 ${Math.round(this.redoEstGapMs / 60000)} 分钟（30 分钟内才能合并）`)
-            .fontSize(11).fontColor(AppColors.faint).width('100%')
-        }
-      } else {
-        // 原版 RedoSheet：首页选事件只有两档“只重新整理 / 重新转写并整理”，说明在分段下面
-        Row({ space: 6 }) {
-          this.redoScopeChip(REDO_DIGEST, '只重新整理')
-          this.redoScopeChip(REDO_TRANS_DIGEST, '重新转写并整理')
-        }.width('100%')
-        Text(this.redoScope === REDO_TRANS_DIGEST
-          ? '先用选的方式把录音重新转成文字，再重新整理'
-          : '原话不动，用选的模型把这段时间重新整理成事件')
-          .fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
-        if (this.redoScope !== REDO_DIGEST && this.redoEstEditedLines > 0) {
-          Text(`其中 ${this.redoEstEditedLines} 句原话你手动改过，重新转写会换回机器识别的结果`)
-            .fontSize(11).lineHeight(16).fontColor(AppColors.amber).width('100%')
-        }
-        if (this.redoEstEdited > 0) {
-          Text(`${this.redoEstEdited} 件事你手动改过，重做会覆盖你的修改`)
-            .fontSize(11).lineHeight(16).fontColor(AppColors.amber).width('100%')
-        }
-      }
-      if (!this.redoMerge && this.redoScope !== REDO_DIGEST) {
-        Column({ space: 6 }) {
-          Text('用哪个转写').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 8 }) {
-            this.redoAsrChip('默认（跟随）', '')
-            this.redoAsrChip('自建服务', ASR_CUSTOM)
-            this.redoAsrChip('豆包', ASR_DOUBAO)
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      if (this.redoMerge || this.redoScope !== REDO_TRANS) {
-        Column({ space: 6 }) {
-          Text(this.redoMerge ? '用哪个模型合并' : '用哪个模型整理').fontSize(11).fontColor(AppColors.faint).width('100%')
-          Row({ space: 8 }) {
-            this.redoLlmChip('默认（主备）', '')
-            ForEach(Providers.ordered(), (p: ProviderRec) => {
-              this.redoLlmChip(`${p.name} · ${p.model}`, p.id)
-            }, (p: ProviderRec) => p.id)
-          }.width('100%')
-        }.width('100%').alignItems(HorizontalAlign.Start)
-      }
-      Row({ space: 10 }) {
-        Text('取消').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.cardSoft)
-          .onClick(() => {
-            this.homeSheetOpen = false;
-          })
-        Text(this.redoMerge ? '合并成一件' : '开始').fontSize(15).fontWeight(FontWeight.Medium)
-          .fontColor(AppColors.onAccent)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.primary)
-          .opacity(this.redoMerge && this.redoEstReason !== '' ? 0.4 : 1)
-          .onClick(() => {
-            if (this.redoMerge && this.redoEstReason !== '') {
-              return;
+    Scroll() {
+      Column() {
+        this.redoHandle()
+        Text(this.redoMerge ? `合并 ${this.redoCount} 件事` : `重做 ${this.redoCount} 件事`)
+          .fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text).width('100%')
+        Column({ space: 12 }) {
+          if (this.redoMerge) {
+            Text('原话不动，把这几件事合起来重新整理成一件；只能合并连续选中的事件，中间夹着别的事时请一并选中')
+              .fontSize(12).lineHeight(16).fontColor(AppColors.sub).width('100%')
+          } else {
+            Row() {
+              this.redoSegItem(REDO_DIGEST, '只重新整理')
+              this.redoSegItem(REDO_TRANS_DIGEST, '重新转写并整理')
+            }.width('100%').padding(3).borderRadius(999).backgroundColor(AppColors.track)
+            Text(this.redoScope === REDO_TRANS_DIGEST
+              ? '先用选的方式把录音重新转成文字，再重新整理'
+              : '原话不动，用选的模型把这段时间重新整理成事件')
+              .fontSize(12).lineHeight(16).fontColor(AppColors.sub).width('100%')
+          }
+          if (this.redoNeedsAsr()) {
+            Text('用哪个转写').fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium)
+              .fontColor(AppColors.sub).width('100%').padding({ top: 4 })
+            Column({ space: 8 }) {
+              this.redoAsrOption(ASR_LOCAL, '本地')
+              this.redoAsrOption(ASR_DOUBAO, '豆包')
+              this.redoAsrOption(ASR_CUSTOM, '自定义')
+            }.width('100%')
+          }
+          if (this.redoMerge || this.redoScope !== REDO_TRANS) {
+            Text(this.redoMerge ? '用哪个模型合并' : '用哪个模型整理')
+              .fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium)
+              .fontColor(AppColors.sub).width('100%').padding({ top: 4 })
+            Column({ space: 8 }) {
+              ForEach(Providers.ordered(), (p: ProviderRec) => {
+                this.redoLlmOption(p)
+              }, (p: ProviderRec) => p.id)
+              if (Providers.ordered().length === 0) {
+                Text('还没有可用的整理模型，先去设置里配置')
+                  .fontSize(12).lineHeight(16).fontColor(AppColors.faint).width('100%')
+              }
+            }.width('100%')
+          }
+          Column({ space: 4 }) {
+            if (this.redoEstimateLine() !== '') {
+              Text(this.redoEstimateLine()).fontSize(13).lineHeight(18).fontColor(AppColors.sub).width('100%')
             }
-            this.runBatchRedo();
-          })
-      }.width('100%').padding({ top: 4 })
+            ForEach(this.redoEstimateWarnings(), (w: string) => {
+              Text(`· ${w}`).fontSize(12).lineHeight(16).fontColor(AppColors.warning).width('100%')
+            }, (w: string) => w)
+            Text(`重点和已确认、已完成的待办会保留；${this.redoMerge ? '合并' : '做'}完可以撤销`)
+              .fontSize(12).lineHeight(16).fontColor(AppColors.faint).width('100%')
+          }.width('100%').alignItems(HorizontalAlign.Start)
+            .padding(14).borderRadius(16).backgroundColor(AppColors.fill)
+          Text(this.redoStartLabel())
+            .fontSize(15).lineHeight(21).fontWeight(600).fontColor(AppColors.onAccent)
+            .textAlign(TextAlign.Center).width('100%')
+            .padding({ top: 14, bottom: 14 })
+            .borderRadius(16).backgroundColor(AppColors.primary)
+            .opacity(this.redoCanStart() ? 1 : 0.5)
+            .onClick(() => {
+              if (this.redoCanStart()) {
+                this.runBatchRedo();
+              }
+            })
+        }.width('100%').margin({ top: 26 }).alignItems(HorizontalAlign.Start)
+      }
+      .width('100%').padding({ left: 20, right: 20, top: 0, bottom: 28 })
+      .alignItems(HorizontalAlign.Start)
     }
-    .width('100%').padding({ left: 20, right: 20, top: 8, bottom: 26 })
+    .width('100%').height('100%').scrollBar(BarState.Off).edgeEffect(EdgeEffect.None)
+      .align(Alignment.Top)
   }
 
   @Builder
   redoRunningView() {
     Column({ space: 14 }) {
-      Text(this.redoMerge ? '合并中' : '重做中').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
+      this.redoHandle()
+      Text(this.redoMerge ? '合并中' : '重做中').fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text).width('100%')
       Row({ space: 12 }) {
         LoadingProgress().width(30).height(30).color(AppColors.primary)
         Text(this.redoStage !== '' ? this.redoStage : '正在处理…')
@@ -10833,25 +11036,26 @@ export struct RecordView {
   @Builder
   redoDoneView() {
     Column({ space: 12 }) {
-      Text('做好了').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
+      this.redoHandle()
+      Text('做好了').fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text).width('100%')
       Text(this.redoMerge ? `已把 ${this.redoCount} 件事合并成 1 件`
         : `已完成重做，产出 ${this.redoDoneEvents} 件事`)
-        .fontSize(14).lineHeight(20).fontColor(AppColors.text).width('100%')
+        .fontSize(15).lineHeight(21).fontColor(AppColors.sub).width('100%')
       if (this.redoDoneLines > 0) {
-        Text(`处理了 ${this.redoDoneLines} 行原话`).fontSize(11).fontColor(AppColors.faint).width('100%')
+        Text(`处理了 ${this.redoDoneLines} 行原话`).fontSize(12).lineHeight(16).fontColor(AppColors.faint).width('100%')
       }
       Row({ space: 10 }) {
-        Text(this.redoMerge ? '撤销合并' : '撤销重做').fontSize(15).fontWeight(FontWeight.Medium)
-          .fontColor(AppColors.text).textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.cardSoft)
+        Text(this.redoMerge ? '撤销合并' : '撤销重做').fontSize(15).fontWeight(600)
+          .fontColor(AppColors.text).textAlign(TextAlign.Center).height(49).layoutWeight(1).borderRadius(16)
+          .backgroundColor(AppColors.fill)
           .opacity(this.redoUndoBusy ? 0.4 : 1)
           .onClick(() => {
             if (!this.redoUndoBusy) {
               this.undoBatchRedo();
             }
           })
-        Text('好').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
+        Text('好').fontSize(15).fontWeight(600).fontColor(AppColors.onAccent)
+          .textAlign(TextAlign.Center).height(49).layoutWeight(1).borderRadius(16)
           .backgroundColor(AppColors.primary)
           .onClick(() => {
             this.homeSheetOpen = false;
@@ -10864,25 +11068,18 @@ export struct RecordView {
   @Builder
   redoFailedView() {
     Column({ space: 12 }) {
-      Text('没做成').fontSize(20).fontWeight(FontWeight.Bold).fontColor(AppColors.text).width('100%')
-      Text('原来的事件和原话都没动').fontSize(14).fontColor(AppColors.text).width('100%')
+      this.redoHandle()
+      Text('没做成').fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text).width('100%')
       if (this.redoErr !== '') {
-        Text(this.redoErr).fontSize(12).lineHeight(18).fontColor(AppColors.danger).width('100%')
+        Text(this.redoErr).fontSize(15).lineHeight(21).fontColor(AppColors.sub).width('100%')
       }
-      Row({ space: 10 }) {
-        Text('好').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.cardSoft)
-          .onClick(() => {
-            this.homeSheetOpen = false;
-          })
-        Text('再试一次').fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
-          .textAlign(TextAlign.Center).height(46).layoutWeight(1).borderRadius(23)
-          .backgroundColor(AppColors.primary)
-          .onClick(() => {
-            this.runBatchRedo();
-          })
-      }.width('100%').padding({ top: 4 })
+      Text('原来的事件和原话都没动').fontSize(12).lineHeight(16).fontColor(AppColors.faint).width('100%')
+      Text('知道了').fontSize(15).fontWeight(600).fontColor(AppColors.onAccent)
+        .textAlign(TextAlign.Center).width('100%').height(49).borderRadius(16)
+        .backgroundColor(AppColors.primary)
+        .onClick(() => {
+          this.homeSheetOpen = false;
+        })
     }
     .width('100%').padding({ left: 20, right: 20, top: 8, bottom: 26 })
   }
@@ -11082,10 +11279,11 @@ List({ space: 0, scroller: this.homeScroller }) {
     .width('100%')
     .height('100%')
     .bindSheet($$this.homeSheetOpen, this.homeSheet(), {
-      height: SheetSize.MEDIUM,
-      dragBar: true,
+      height: (this.homeSheetKind === 'redo' || this.homeSheetKind === 'merge') && this.redoPhase === 'form'
+        ? '92%' : SheetSize.MEDIUM,
+      dragBar: false,
       showClose: false,
-      backgroundColor: AppColors.bg,
+      backgroundColor: AppColors.elevated,
     })
   }
 }

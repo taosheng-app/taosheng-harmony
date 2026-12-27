@@ -12,6 +12,7 @@ python tests/test_durable_write.py
 python tests/test_location_longtask.py
 python tests/test_label_playback.py
 python tests/test_digest_schedule.py
+python tests/test_redo_sheet.py
 ```
 
 PowerShell 批量运行：
@@ -31,6 +32,7 @@ Get-ChildItem tests/test_*.py | ForEach-Object { python $_.FullName; if ($LASTEX
 | `test_location_longtask.py` | 位置跟随录音长时任务：`audioRecording,location` 模式热更新、失败停旧重建、关闭位置降级、无权限不申请、看门狗兜底；并附带状态机模拟 |
 | `test_label_playback.py` | 原话标注试听：按 `segKeyOf(id)` 查索引切片、`segPaths` O(1) 查找、旧/新时间戳文件名兼容 |
 | `test_digest_schedule.py` | 自动整理调度：30 分钟边界、耗时漂移、可重试退避 5/10/20/30/30、阻塞错误按间隔重试、成功清零失败；以及整理流水线源码契约 |
+| `test_redo_sheet.py` | 重做/合并面板对齐原版 `RedoSheet`：本地/豆包/自定义转写可选且默认取当前来源、纵向单选卡片完整展示全部整理模型、分段/标题/估算提醒卡/通栏按钮/92% elevated 面板与色板对齐原版、`etaText`/`costText` 口径模拟 |
 
 ## 这些测试不能证明什么
 

@@ -93,7 +93,7 @@ export interface RedoOutcome {
 
 /** 单次重做的可选覆盖：重做最重要的价值是换一种转写方式/模型再识别，以提高准确度。 */
 export interface RedoOpts {
-  /** 单次重做指定转写来源：custom/doubao；缺省=全局当前来源。 */
+  /** 单次重做指定转写来源：local/doubao/custom；缺省=全局当前来源。 */
   asrSource?: string;
   /** 单次重做指定整理模型 id（Providers.ProviderRec.id）；缺省=主备默认。 */
   llmProviderId?: string;
@@ -499,7 +499,7 @@ export class Redo {
     if (scope !== REDO_DIGEST) {
       if (!AsrRouter.ready(ctx, asrSource)) {
         Redo.dropSnap(ctx);
-        return fail('云转写没配置，只能选「只重新整理」');
+        return fail('转写方式没配好，只能选「只重新整理」');
       }
       const groups: RedoPart[] = Redo.partsOf(sel0);
       for (let i = 0; i < groups.length; i++) {

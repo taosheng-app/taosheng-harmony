@@ -9,6 +9,18 @@
       "value": "#F4F2EF"
     },
     {
+      "name": "ts_elevated",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "ts_fill",
+      "value": "#F4F2EF"
+    },
+    {
+      "name": "ts_warning",
+      "value": "#E6A23C"
+    },
+    {
       "name": "ts_card",
       "value": "#FFFFFF"
     },
