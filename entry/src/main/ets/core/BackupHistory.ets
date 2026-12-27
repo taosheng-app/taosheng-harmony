@@ -5,18 +5,12 @@ import { fileHash, MAX_UNPACKED } from './backup/VolumeFiles';
 import { backupName, nameStamp } from './backup/BackupCatalog';
 import { previewRestore, removeSession, RestorePreview, restoreTemp } from './backup/RestorePreview';
 import { common } from '@kit.AbilityKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-import { Nutstore } from './Nutstore';
+import { FolderArchive } from './backup/FolderArchive';
+import { RemoteArchive } from './backup/RemoteArchive';
 import { Backup } from './Backup';
 import { AppFlags } from './Settings';
 import { RestorePending } from './RestorePending';
 import { Slicer } from './Coop';
-
-const DOMAIN: number = 0x0001;
-const TAG: string = 'TAOSHENG';
-function hlog(k: string, v: string | number): void {
-  hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
 
 function hpad2(n: number): string {
   return n < 10 ? `0${n}` : `${n}`;
@@ -42,33 +36,7 @@ export interface RestoreResult {
   needRestart?: boolean;
 }
 
-interface IndexLine {
-  name: string;
-  bytes: number;
-  at: number;
-  remote: boolean;
-}
-
 export class BackupHistory {
-  private static indexPath(ctx: common.Context): string {
-    return `${ctx.filesDir}/backups/index.jsonl`;
-  }
-
-  private static readText(path: string): string {
-    if (!fileIo.accessSync(path)) {
-      return '';
-    }
-    // 索引里会带备份条目名/备注，必须 UTF-8 解码，否则中文双重编码
-    return fileIo.readTextSync(path);
-  }
-
-  private static writeText(path: string, text: string): void {
-    const f: fileIo.File = fileIo.openSync(path,
-      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-    fileIo.writeSync(f.fd, text);
-    fileIo.closeSync(f);
-  }
-
   static listLocal(ctx: common.Context): BackupEntry[] {
     const dir: string = `${ctx.filesDir}/backups`;
     const out: BackupEntry[] = [];
@@ -98,59 +66,15 @@ export class BackupHistory {
   }
 
   static readIndex(ctx: common.Context): BackupEntry[] {
-    const text: string = BackupHistory.readText(BackupHistory.indexPath(ctx));
+    const rows = RemoteArchive.open(ctx)?.entries() ?? [];
     const out: BackupEntry[] = [];
-    const lines: string[] = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const s: string = lines[i].trim();
-      if (s === '') {
-        continue;
-      }
-      try {
-        const rec: IndexLine = JSON.parse(s) as IndexLine;
-        if (backupName(rec.name) && Number.isSafeInteger(rec.bytes) && rec.bytes > 0 && Number.isFinite(rec.at)) {
-          out.push({ name: rec.name, bytes: rec.bytes, at: rec.at, local: false });
-        }
-      } catch (e) {
-      }
-    }
-    out.sort((a: BackupEntry, b: BackupEntry) => b.at - a.at);
-    return out;
+    for (const row of rows) out.push({ name: row.name, bytes: row.bytes, at: row.at, local: false });
+    return out.sort((a: BackupEntry, b: BackupEntry) => b.at - a.at);
   }
 
-  /** 上传成功后登记一条，并把索引推到远端。 */
-  static async record(ctx: common.Context, name: string, bytes: number): Promise<void> {
-    const rec: IndexLine = { name: name, bytes: bytes, at: nameStamp(name), remote: true };
-    let body: string = '';
-    const old: string = BackupHistory.readText(BackupHistory.indexPath(ctx));
-    body = old;
-    if (body !== '' && !body.endsWith('\n')) {
-      body += '\n';
-    }
-    body += `${JSON.stringify(rec)}\n`;
-    BackupHistory.writeText(BackupHistory.indexPath(ctx), body);
-    const r = await Nutstore.putBackup('history/index.jsonl', body);
-    hlog('backup_index_put', `${r.code}`);
-  }
-
-  /** 远端索引拉回来覆盖本地索引（远端更新时以远端为准）。 */
   static async pullIndex(ctx: common.Context): Promise<number> {
-    const text: string = await Nutstore.getBackupText('history/index.jsonl');
-    if (text === null || text === '') {
-      return -1;
-    }
-    let n: number = 0;
-    const lines: string[] = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].trim() !== '') {
-        n++;
-      }
-    }
-    if (n > 0) {
-      BackupHistory.writeText(BackupHistory.indexPath(ctx), text);
-    }
-    hlog('backup_index_pull', n);
-    return n;
+    const remote = RemoteArchive.open(ctx);
+    return remote ? await remote.refresh() : -1;
   }
 
   static async copyPickedToLocal(ctx: common.Context, uri: string): Promise<string> {
@@ -188,28 +112,46 @@ export class BackupHistory {
     }
   }
 
-  static async fetch(ctx: common.Context, name: string, allowCloud: boolean = true): Promise<string> {
-    if (!backupName(name)) return '';
-    const dir = ctx.filesDir + '/backups';
-    if (!fileIo.accessSync(dir)) fileIo.mkdirSync(dir, true);
-    const path = dir + '/' + name;
-    if (fileIo.accessSync(path)) return path;
-    if (!allowCloud || !Nutstore.load(ctx)) return '';
+  static async folderCopy(ctx: common.Context, name: string): Promise<string> {
     const temp = restoreTemp(ctx);
+    const path = temp + '/selected.zip';
     try {
-      const dst = temp + '/download';
-      const r = await Nutstore.getBackupFile('history/' + name, dst);
-      if (!r.ok || fileIo.statSync(dst).size <= 0 || fileIo.statSync(dst).size > MAX_UNPACKED) return '';
-      if (!fileIo.accessSync(path)) fileIo.renameSync(dst, path);
+      await FolderArchive.copy(ctx, name, path);
       return path;
-    } finally {
+    } catch (_) {
       removeSession(ctx, temp);
+      throw new Error('folder');
     }
   }
 
-  static async inspect(ctx: common.Context, path: string, supplied: string = '', allowCloud: boolean = true): Promise<RestorePreview> {
+  static async fetch(ctx: common.Context, name: string, allowCloud: boolean = true): Promise<string> {
+    if (!backupName(name)) return '';
+    const path = ctx.filesDir + '/backups/' + name;
+    if (!allowCloud) return fileIo.accessSync(path) ? path : '';
+    const remote = RemoteArchive.open(ctx);
+    if (!remote) return '';
+    const temp = restoreTemp(ctx);
+    try {
+      const dst = temp + '/' + name;
+      await remote.download(name, dst);
+      return dst;
+    } catch (_) {
+      removeSession(ctx, temp);
+      return '';
+    }
+  }
+
+  static async inspect(ctx: common.Context, path: string, supplied: string = '', allowCloud: boolean = false): Promise<RestorePreview> {
     const pass = supplied.trim() || AppFlags.backupPassphrase;
-    return previewRestore(ctx, path, pass, (name: string): Promise<string> => BackupHistory.fetch(ctx, name, allowCloud));
+    let source = '';
+    try {
+      return await previewRestore(ctx, path, pass, async (name: string): Promise<string> => {
+        source = await BackupHistory.fetch(ctx, name, allowCloud);
+        return source;
+      });
+    } finally {
+      if (allowCloud && source) removeSession(ctx, source.substring(0, source.lastIndexOf('/')));
+    }
   }
 
   static async restore(ctx: common.Context, ready: RestorePreview, replaceSecrets: boolean = false): Promise<RestoreResult> {

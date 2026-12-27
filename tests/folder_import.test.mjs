@@ -30,6 +30,7 @@ function source(targets=[]) {
   }
   const { FolderWatch: watch } = arkts('core/imports/FolderWatch', ['FolderWatch'], {
     ...h, ...folderRules, RecordingFolders: adapter,
+    BackupLocation: {current:()=> "file://backup"},
     ChannelStore: class { usesFolder(uri) { return targets.includes(uri) } },
     setTimeout: () => 1, clearTimeout: () => {}
   })
@@ -107,4 +108,10 @@ test('已用于写入的推送目录不会再次作为导入来源申请长期�
   const h = source([uri])
   await assert.rejects(h.watch.preview(ctx,uri), /same_folder/)
   assert.deepEqual(h.seen, [])
+})
+
+test('已选的备份文件夹不能作为录音监听目录',async()=>{
+  const h=source()
+  await assert.rejects(h.watch.preview(ctx,'file://backup'), /same_folder/)
+  assert.deepEqual(h.seen,[])
 })

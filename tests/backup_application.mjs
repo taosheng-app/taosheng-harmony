@@ -87,12 +87,19 @@ test('backup destinations isolate local access and require an uploaded full base
   h.Settings.saveLastCloudBackupAt=(_,at)=>assigned.push(at)
   let succeed=true
   Object.assign(h.Nutstore,{
-    base:'https://example.invalid',account:'fixture',backupRoot:'/t/',
-    load:()=>{calls.push('load');return true},ensureDir:async()=>true,
-    putBackupFile:async name=>{calls.push(name);return {code:201,ok:true}},
-    putBackup:async name=>{calls.push(name);return {code:succeed?201:500,ok:succeed}},
-    getBackupFile:async()=>{throw Error('unexpected download')}
+    base:'https://example.invalid',account:'fixture',backupRoot:'/t/',password:'example',
+    load:()=>{calls.push('load');return true}
   })
+  let index=''
+  h.cloud.transferBackup=async req=>{
+    calls.push(req.url)
+    if(req.method==='GET')return {status:index?200:404,text:index,etag:'"index"'}
+    if(req.url.endsWith('index.jsonl')){
+      if(!succeed)throw Error('network')
+      index=Buffer.from(req.body).toString()
+    }
+    return {status:201,text:'',etag:''}
+  }
   write(ctx.filesDir,'transcripts/2020-04-01.jsonl',JSON.stringify({text:'abc'.repeat(52000)}))
   const local=await h.Backup.run(ctx,false)
   assert.equal(local.ok,true,local.err)
@@ -119,4 +126,14 @@ test('backup destinations isolate local access and require an uploaded full base
   assert.equal(delta.incremental,true)
   assert.equal(delta.ok,true)
   assert.equal(assigned.length,2)
+  assert.equal(h.BackupHistory.readIndex(ctx).length,2)
+  h.Nutstore.account='second'
+  index=''
+  assert.equal(h.BackupHistory.readIndex(ctx).length,0)
+  const changed=await h.Backup.run(ctx,true)
+  assert.equal(changed.ok,true)
+  assert.equal(changed.incremental,false)
+  assert.equal(changed.unchanged,false)
+  assert.equal(index.trim().split('\n').length,1)
+  assert.equal(index.includes(delta.remotePath.split('/').at(-1)),false)
 })

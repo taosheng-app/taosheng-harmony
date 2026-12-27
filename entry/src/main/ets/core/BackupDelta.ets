@@ -42,6 +42,7 @@ export interface BaseRecord {
   /** 不能把只在本机存在的基准或增量误判成已经上传。 */
   remote?: boolean;
   lastRemote?: boolean;
+  remoteKey?: string;
   /** 基准全量包是否为口令加密包：加密域变化（明文↔加密、敏感文件集合不同）时禁止走增量，避免 diff 把密钥误判为删除 */
   encrypted?: boolean;
 }

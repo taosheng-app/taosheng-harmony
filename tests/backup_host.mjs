@@ -1,6 +1,8 @@
 // Test only. Run the production ArkTS codecs and the actual N-API ZIP module
 // against synthetic data. Platform file and crypto calls are adapted to Node.
 import { arkts } from './arkts.mjs'
+import { documentHost } from './push_host.mjs'
+import * as crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import { randomBytes, randomUUID, createHash, createCipheriv, createDecipheriv, pbkdf2Sync } from 'node:crypto'
 import fs from 'node:fs'
@@ -114,6 +116,18 @@ export function harness() {
   Object.assign(env,arkts('core/backup/RestorePreview',
     ['restoreTemp','removeSession','removeStaleSessions','previewRestore'],{...env}))
   Object.assign(env,{Backup:{},Nutstore:{load:()=>false},Settings:{saveLastBackupAt(_ctx,at){env.AppFlags.lastBackupAt=at}}})
+  const cloud=documentHost(crypto)
+  const r=cloud.runtime
+  Object.assign(r,{Nutstore:env.Nutstore, fileIo:env.fileIo, AtomicFile:env.AtomicFile,
+    MAX_UNPACKED:env.MAX_UNPACKED, fileHash:env.fileHash, backupName:env.backupName, nameStamp:env.nameStamp})
+  cloud.add('backup/CloudProfile','CloudProfiles newProfile cloudKey checkedProfile OBJECT_PRESETS endpointFor NUTSTORE_DAV CLOUD_KINDS')
+  cloud.add('backup/BackupTransport','transferBackup INDEX_LIMIT')
+  cloud.add('backup/ArchiveLedger','ArchiveLedger')
+  cloud.add('backup/RemoteArchive','RemoteArchive historyRows')
+  Object.assign(r,{util:env.util, PortableBackup:env.PortableBackup})
+  cloud.add('backup/BackupLocation','BackupLocation')
+  cloud.add('backup/FolderArchive','FolderArchive')
+  Object.assign(env,{RemoteArchive:r.RemoteArchive,cloud:r,BackupLocation:r.BackupLocation,FolderArchive:r.FolderArchive})
   Object.assign(env,arkts('core/BackupHistory',['BackupHistory'],{...env}))
   return env
 }

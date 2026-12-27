@@ -13,12 +13,21 @@ export function davHeaders(values: Record<string, string>): Record<string, strin
   return { 'Authorization': 'Basic ' + base64(utf8(values['account'] + ':' + values['password'])) };
 }
 
+// Backups can stream a file through the system client instead of buffering it twice.
 export function objectRequest(values: Record<string, string>, path: string, method: string,
-  data: Uint8Array | undefined, type: string, date: Date, condition: string): Outgoing {
+  data: Uint8Array | undefined, type: string, date: Date, condition: string, fileSha: string = '',
+  local: boolean = false): Outgoing {
   const s3 = values['backend'] === 's3';
-  const base = (s3 ? values['endpoint'] : values['url']).replace(/\/+$/, '');
-  if (!channelUrl(base) || !['GET', 'HEAD', 'PUT', 'MKCOL'].includes(method)) throw new Error('fields');
-  const relative = '/' + escapePath(s3 ? values['bucket'] + '/' + path : path);
+  const endpoint = (s3 ? values['endpoint'] : values['url']).replace(/\/+$/, '');
+  const virtual = s3 && values['style'] === 'virtual';
+  const base = virtual ? endpoint.replace('://', '://' + values['bucket'] + '.') : endpoint;
+  if (!channelUrl(base, local) || !['GET', 'HEAD', 'PUT', 'MKCOL', 'DELETE'].includes(method)) throw new Error('fields');
+  if (method === 'DELETE' && (!condition || condition === '*')) throw new Error('conflict');
+  if (s3 && (!/^https?:\/\/[^/]+$/.test(base) || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(values['bucket']) ||
+    values['bucket'].includes('..'))) throw new Error('fields');
+  const bucketProbe = s3 && method === 'HEAD' && path === '';
+  const relative = bucketProbe ? (virtual ? '/' : '/' + values['bucket'] + '/') :
+    '/' + escapePath(s3 && !virtual ? values['bucket'] + '/' + path : path);
   const url = base + relative + (method === 'MKCOL' ? '/' : '');
   const headers: Record<string, string> = s3 ? {} : davHeaders(values);
   if (type !== '') headers['Content-Type'] = type;
@@ -31,8 +40,13 @@ export function objectRequest(values: Record<string, string>, path: string, meth
     const stamp = date.toISOString().replace(/[:-]/g, '').substring(0, 15) + 'Z';
     const day = stamp.substring(0, 8);
     const region = values['region'];
-    const host = base.substring(8).toLowerCase().replace(/:443$/, '');
-    const hash = hexDigest(data ?? new Uint8Array(0));
+    const secure = base.startsWith('https://');
+    const host = base.substring(secure ? 8 : 7).toLowerCase().replace(secure ? /:443$/ : /:80$/, '');
+    const obs = values['preset'] === 'obs' || /[.]myhuaweicloud[.]com(:[0-9]+)?$/.test(host);
+    if ((obs && !secure) || (fileSha && (!/^[a-f0-9]{64}$/.test(fileSha) || !!data || method !== 'PUT'))) {
+      throw new Error('fields');
+    }
+    const hash = obs ? 'UNSIGNED-PAYLOAD' : fileSha || hexDigest(data ?? new Uint8Array(0));
     headers['x-amz-content-sha256'] = hash;
     headers['x-amz-date'] = stamp;
     const canonical = 'host:' + host + '\nx-amz-content-sha256:' + hash + '\nx-amz-date:' + stamp + '\n';

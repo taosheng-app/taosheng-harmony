@@ -16,7 +16,7 @@ case "$(uname -s)" in
 esac
 "${CXX:-c++}" -std=c++17 -O2 -DTAO_HOST -I"$inc" -Wall -Wextra -Werror -fPIC "${link[@]}" \
   entry/src/main/cpp/backup/*.cpp -lz -o "$TAO_ZIP"
-node --no-warnings --test tests/backup_{zip,roundtrip,restore,preview,settings,application}.mjs
+node --no-warnings --test tests/backup_{zip,roundtrip,restore,preview,settings,application,cloud}.mjs
 if [[ "$#" == 0 ]]; then
   echo 'Host-only checks passed. Pass the Android checkout path to also run the Kotlin interop tests.'
   exit 0

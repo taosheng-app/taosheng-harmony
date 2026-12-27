@@ -51,23 +51,35 @@ export class PushFolder {
     if ((await fileShare.checkPersistentPermission(access))[0]) await fileShare.revokePermission(access);
   }
 
-  private async open(): Promise<void> {
-    if (this.root) return;
+  static async activate(uri: string): Promise<string> {
+    const access = policy(uri);
+    if (!(await fileShare.checkPersistentPermission(access))[0]) throw new Error('authority');
+    await fileShare.activatePermission(access);
     try {
-      const access = policy(this.uri);
-      if (!(await fileShare.checkPersistentPermission(access))[0]) throw new Error('authority');
-      await fileShare.activatePermission(access);
-      this.root = await RecordingFolders.path(this.uri);
-      if (!this.root) throw new Error('authority');
+      const root = await RecordingFolders.path(uri);
+      if (!root) throw new Error('authority');
+      return root;
     } catch (_) {
+      await PushFolder.deactivate(uri);
       throw new Error('authority');
     }
   }
 
-  async close(): Promise<void> {
+  static async deactivate(uri: string): Promise<void> {
     try {
-      await fileShare.deactivatePermission(policy(this.uri));
+      await fileShare.deactivatePermission(policy(uri));
     } catch (_) {}
+  }
+
+  private async open(): Promise<void> {
+    if (!this.root) {
+      try { this.root = await PushFolder.activate(this.uri); }
+      catch (_) { throw new Error('authority'); }
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.root) await PushFolder.deactivate(this.uri);
     this.root = '';
   }
 

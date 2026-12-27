@@ -60,7 +60,7 @@ test('password flush failure retains the old secret and a missing asset cannot d
 test('legacy preferences cannot silently opt a device into new tasks, sharing or cloud recording',async t=>{
   const {h,values}=storage()
   const dir=work(t)
-  const blocked=['autoStart','autoBackupV2','autoDiary','autoDigest','autoDigestTimer','locationOn','locationLookup',
+  const blocked=['autoStart','autoBackupV2','cloudBackupV1','lastCloudBackupAt','cloudBackupKeep','autoDiary','autoDigest','autoDigestTimer','locationOn','locationLookup',
     'autoPush','asrRealtime','asrSendHotwords','nightAuto','asrSource','onboarded','backupPassRef','backupPassphrase',
     'diaryCloudSync','diarySyncFrom','diarySyncSince','reviewSince']
   write(dir,'settings.json',{prefs:{theme:'dark',...Object.fromEntries(blocked.map(k=>[k,true]))}})

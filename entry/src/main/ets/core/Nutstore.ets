@@ -3,7 +3,6 @@
  * 实测：坚果云 PUT 到不存在的父目录会自动建目录（201）。
  */
 import { http } from '@kit.NetworkKit';
-import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -113,133 +112,6 @@ export class Nutstore {
     return Nutstore.put(Nutstore.memoryRoot, relPath, content);
   }
 
-  /** 写 backupRoot 下的相对路径。 */
-  static async putBackup(relPath: string, content: string): Promise<PutResult> {
-    return Nutstore.put(Nutstore.backupRoot, relPath, content);
-  }
-
-  /** 上传备份 zip（二进制）。 */
-  static async putBackupFile(relPath: string, filePath: string): Promise<PutResult> {
-    const out: PutResult = { ok: false, code: 0, err: '' };
-    if (TEST_ONLY && Nutstore.backupRoot !== TEST_BACKUP_ROOT) {
-      out.err = 'test guard: backupRoot not test root';
-      log('nutstore_test_guard_block', out.err);
-      return out;
-    }
-    let buf: ArrayBuffer;
-    try {
-      const st = fileIo.statSync(filePath);
-      buf = new ArrayBuffer(st.size);
-      const f: fileIo.File = fileIo.openSync(filePath, fileIo.OpenMode.READ_ONLY);
-      fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
-    } catch (e) {
-      out.err = `read:${e}`;
-      return out;
-    }
-    const url: string = `${Nutstore.base.replace(/\/+$/, '')}${Nutstore.backupRoot}${Nutstore.encodePath(relPath)}`;
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(url, {
-        method: http.RequestMethod.PUT,
-        header: {
-          'Authorization': Nutstore.auth(),
-          'Content-Type': 'application/zip',
-        },
-        extraData: buf,
-        connectTimeout: 30000,
-        readTimeout: 300000,
-      });
-      out.code = resp.responseCode;
-      out.ok = resp.responseCode === 200 || resp.responseCode === 201 || resp.responseCode === 204;
-      if (!out.ok) {
-        out.err = `http:${resp.responseCode}`;
-      }
-      log('nutstore_put_zip', `${out.code}:${relPath}`);
-      return out;
-    } catch (e) {
-      const err = e as BusinessError;
-      out.err = `net:${err.code}:${err.message}`;
-      log('nutstore_put_zip_error', out.err);
-      return out;
-    } finally {
-      req.destroy();
-    }
-  }
-
-  /** 读 backupRoot 下的文本（备份索引）。 */
-  static async getBackupText(relPath: string): Promise<string> {
-    const out: string = '';
-    if (TEST_ONLY && Nutstore.backupRoot !== TEST_BACKUP_ROOT) {
-      log('nutstore_test_guard_block', 'get:backupRoot');
-      return out;
-    }
-    const url: string = `${Nutstore.base.replace(/\/+$/, '')}${Nutstore.backupRoot}${Nutstore.encodePath(relPath)}`;
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(url, {
-        method: http.RequestMethod.GET,
-        header: { 'Authorization': Nutstore.auth() },
-        expectDataType: http.HttpDataType.STRING,
-        connectTimeout: 20000,
-        readTimeout: 60000,
-      });
-      if (resp.responseCode === 200 && typeof resp.result === 'string') {
-        log('nutstore_get_text', `200:${relPath}`);
-        return resp.result as string;
-      }
-      log('nutstore_get_text_code', `${resp.responseCode}:${relPath}`);
-      return '';
-    } catch (e) {
-      const err = e as BusinessError;
-      log('nutstore_get_text_error', `${err.code}:${relPath}`);
-      return out;
-    } finally {
-      req.destroy();
-    }
-  }
-
-  /** 下载备份 zip 到本地沙箱。 */
-  static async getBackupFile(relPath: string, savePath: string): Promise<PutResult> {
-    const res: PutResult = { ok: false, code: 0, err: '' };
-    if (TEST_ONLY && Nutstore.backupRoot !== TEST_BACKUP_ROOT) {
-      res.err = 'test guard: backupRoot not test root';
-      log('nutstore_test_guard_block', res.err);
-      return res;
-    }
-    const url: string = `${Nutstore.base.replace(/\/+$/, '')}${Nutstore.backupRoot}${Nutstore.encodePath(relPath)}`;
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(url, {
-        method: http.RequestMethod.GET,
-        header: { 'Authorization': Nutstore.auth() },
-        expectDataType: http.HttpDataType.ARRAY_BUFFER,
-        connectTimeout: 20000,
-        readTimeout: 300000,
-      });
-      res.code = resp.responseCode;
-      if (resp.responseCode !== 200) {
-        res.err = `http:${resp.responseCode}`;
-        return res;
-      }
-      const buf: ArrayBuffer = resp.result as ArrayBuffer;
-      const f: fileIo.File = fileIo.openSync(savePath,
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, buf);
-      fileIo.closeSync(f);
-      res.ok = true;
-      log('nutstore_get_zip', `${relPath}:${buf.byteLength}`);
-      return res;
-    } catch (e) {
-      const err = e as BusinessError;
-      res.err = `net:${err.code}:${err.message}`;
-      log('nutstore_get_zip_error', res.err);
-      return res;
-    } finally {
-      req.destroy();
-    }
-  }
-
   /**
    * 建目录（WebDAV MKCOL）。坚果云不会因为 PUT 自动建父目录，父目录不存在一律 409，
    * 这是之前所有云端备份静默失败的真实原因。201 = 新建成功，405 = 已存在，都算通过。
@@ -280,40 +152,6 @@ export class Nutstore {
     }
     log('nutstore_ensure_dir', `${relDir}:${ok}`);
     return ok;
-  }
-
-  /** 删 backupRoot 下的文件（滚动保留时清旧包）。204/200 都算成功，404 视为已经不在了。 */
-  static async deleteBackup(relPath: string): Promise<PutResult> {
-    const out: PutResult = { ok: false, code: 0, err: '' };
-    if (TEST_ONLY && Nutstore.backupRoot !== TEST_BACKUP_ROOT) {
-      out.err = 'test guard: backupRoot not test root';
-      log('nutstore_test_guard_block', 'delete:backupRoot');
-      return out;
-    }
-    const url: string = `${Nutstore.base.replace(/\/+$/, '')}${Nutstore.backupRoot}${Nutstore.encodePath(relPath)}`;
-    const req = http.createHttp();
-    try {
-      const resp = await req.request(url, {
-        method: 'DELETE' as http.RequestMethod,
-        header: { 'Authorization': Nutstore.auth() },
-        connectTimeout: 20000,
-        readTimeout: 60000,
-      });
-      out.code = resp.responseCode;
-      out.ok = resp.responseCode === 200 || resp.responseCode === 204 || resp.responseCode === 404;
-      if (!out.ok) {
-        out.err = `http:${resp.responseCode}`;
-      }
-      log('nutstore_delete', `${out.code}:${relPath}`);
-      return out;
-    } catch (e) {
-      const err = e as BusinessError;
-      out.err = `net:${err.code}:${err.message}`;
-      log('nutstore_delete_error', out.err);
-      return out;
-    } finally {
-      req.destroy();
-    }
   }
 
   /** 上传一天日记 Markdown（每晚自动备份成功后，diaryCloudSync 开关打开才调用）。 */

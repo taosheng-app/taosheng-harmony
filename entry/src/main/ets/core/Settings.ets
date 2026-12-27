@@ -42,6 +42,7 @@ export class AppFlags {
   static lastBackupAt: number = 0;
   /** 本地留多少个备份包（滚动天数）：默认 7，原版按保留份数滚动。 */
   static backupKeep: number = 7;
+  static cloudBackupKeep: number = 7;
   /** 备份包口令（留空=明文备份，对齐原版默认）。MVP 存偏好，HUKS 包裹加固为遗留项。 */
   static backupPassphrase: string = '';
   static backupLocked: boolean = true;
@@ -195,6 +196,7 @@ const KEY_BACKUP_ENABLED_AT: string = 'backupEnabledAt';
 const KEY_AUTOBACKUP_AT: string = 'autoBackupAt';
 const KEY_LASTBACKUP_AT: string = 'lastBackupAt';
 const KEY_BACKUP_KEEP: string = 'backupKeep';
+const KEY_CLOUD_KEEP: string = 'cloudBackupKeep';
 const KEY_BACKUP_PASS: string = 'backupPassphrase';
 const KEY_AUTODIARY: string = 'autoDiary';
 const KEY_AUTODIARY_AT: string = 'autoDiaryAt';
@@ -343,6 +345,7 @@ export class Settings {
       }
       AppFlags.lastBackupAt = lb;
       AppFlags.backupKeep = Settings.cleanKeep(p.getSync(KEY_BACKUP_KEEP, 7) as number);
+      AppFlags.cloudBackupKeep = Settings.cleanKeep(p.getSync(KEY_CLOUD_KEEP, 7) as number);
       Settings.loadBackupPassword(ctx);
       if (!AppFlags.backupLocked && AppFlags.backupPassphrase && p.hasSync(KEY_BACKUP_PASS)) {
         BackupPassword.replace(p, AppFlags.backupPassphrase);
@@ -1214,6 +1217,11 @@ export class Settings {
     } catch (e) {
       return 0;
     }
+  }
+
+  static saveCloudBackupKeep(ctx: common.Context, keep: number): void {
+    AppFlags.cloudBackupKeep = Settings.cleanKeep(keep);
+    Settings.put(ctx, KEY_CLOUD_KEEP, AppFlags.cloudBackupKeep);
   }
 
   static saveBackupKeep(ctx: common.Context, keep: number): void {

@@ -97,6 +97,7 @@ const SETTINGS_DROP_KEYS: Set<string> = new Set<string>([
   'backupPassRef',
   'diaryCloudSync', 'diarySyncFrom', 'diarySyncSince', 'reviewSince',
   'backupEnabledAt',
+  'cloudBackupV1', 'lastCloudBackupAt', 'cloudBackupKeep',
   'lastBackupAt',
 ]);
 

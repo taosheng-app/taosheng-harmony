@@ -8,12 +8,16 @@ import { Backup } from '../core/Backup';
 import { BackupEntry, BackupHistory } from '../core/BackupHistory';
 import { RestorePending } from '../core/RestorePending';
 import { removeSession, RestorePreview } from '../core/backup/RestorePreview';
-import { Nutstore } from '../core/Nutstore';
+import { CloudProfiles } from '../core/backup/CloudProfile';
 import { Settings, AppFlags } from '../core/Settings';
 import { AppRestart } from '../core/AppRestart';
 import { coopTick } from '../core/Coop';
 import { UiLanguage } from '../i18n/UiLanguage';
-import { BackupAction, BackupCloud, BackupPasswordForm, BackupSchedule } from '../features/backup/BackupOptions';
+import { BackupFolderCard } from '../features/backup/BackupFolderCard';
+import { BackupLocation } from '../core/backup/BackupLocation';
+import { FolderArchive } from '../core/backup/FolderArchive';
+import { BackupCloud } from '../features/backup/BackupCloud';
+import { BackupAction, BackupPasswordForm, BackupSchedule } from '../features/backup/BackupOptions';
 import { RestoreDetails, restoreIssue } from '../features/backup/RestoreDetails';
 
 @Component
@@ -37,6 +41,8 @@ export struct BackupPanel {
   @State connected: boolean = false;
   @State last: number = 0;
   @State cloud: boolean = false;
+  @State folder: string = '';
+  @State versions: BackupEntry[] = [];
   @State revision: number = 0;
   private listScroller: Scroller = new Scroller();
   @State @Watch('overlayChanged') panel: string = '';
@@ -79,7 +85,9 @@ export struct BackupPanel {
   }
 
   private refresh(): void {
-    this.connected = Nutstore.load(this.ctx);
+    this.connected = this.cloud && !!new CloudProfiles(this.ctx).profile();
+    try { this.folder = BackupLocation.current(this.ctx); }
+    catch (_) { this.folder = ''; this.message = UiLanguage.text($r('app.string.ui_bf_issue')); }
     this.entries = this.cloud ? (this.connected ? BackupHistory.readIndex(this.ctx) : []) : BackupHistory.listLocal(this.ctx);
     this.last = this.cloud ? (this.connected ? AppFlags.lastCloudBackupAt : 0) : AppFlags.lastBackupAt;
     if (this.entries.length > 0 && this.entries[0].at > this.last) this.last = this.entries[0].at;
@@ -118,7 +126,11 @@ export struct BackupPanel {
     try {
       await coopTick();
       const result = await Backup.run(this.ctx, this.cloud);
-      if (!result.ok) {
+      if (result.folderIssue) {
+        this.message = UiLanguage.text($r('app.string.ui_bf_missing'));
+      } else if (result.ok && !this.cloud && result.folderSaved) {
+        this.message = UiLanguage.text($r('app.string.ui_bf_success'));
+      } else if (!result.ok) {
         this.message = UiLanguage.text(result.bytes > 0 ? $r('app.string.ui_bk_local_only') :
           $r('app.string.ui_bk_failed'));
       } else if (result.unchanged) {
@@ -183,7 +195,7 @@ export struct BackupPanel {
     this.panel = '';
   }
 
-  private async select(name: string = ''): Promise<void> {
+  private async select(name: string = '', portable: boolean = false): Promise<void> {
     if (this.busy || this.pending) return;
     this.reset();
     this.message = '';
@@ -191,7 +203,9 @@ export struct BackupPanel {
     try {
       if (name) {
         this.message = UiLanguage.text($r('app.string.ui_bk_check'));
-        this.source = await BackupHistory.fetch(this.ctx, name, this.cloud);
+        this.source = portable ? await BackupHistory.folderCopy(this.ctx, name) :
+          await BackupHistory.fetch(this.ctx, name, this.cloud);
+        if ((this.cloud || portable) && this.source) this.picked = this.source.substring(0, this.source.lastIndexOf('/'));
       } else {
         const opts = new picker.DocumentSelectOptions();
         opts.maxSelectNumber = 1;
@@ -291,12 +305,30 @@ export struct BackupPanel {
     return true;
   }
 
+  private entryCount(): number {
+    return this.panel === 'history' && !this.cloud && this.folder ?
+      Math.max(this.entries.length, this.versions.length) : this.entries.length;
+  }
+
   @Builder
   history() {
     SectionCard({ title: $r('app.string.ui_bk_history') }) {
       if (this.cloud && this.connected) {
         BackupAction({ title: $r('app.string.ui_bk_cloud'), action: $r('app.string.ui_refresh'),
           onTap: () => { this.pull(); } })
+      }
+      if (this.folder && !this.cloud && this.panel === 'history') {
+        Text($r('app.string.ui_bf_browse')).fontSize(14).fontWeight(500).fontColor(AppColors.text).width('100%')
+        if (!this.versions.length) {
+          Text($r('app.string.ui_bk_empty')).fontSize(13).lineHeight(19).fontColor(AppColors.sub).width('100%')
+        }
+        ForEach(this.versions.slice(0, this.count), (item: BackupEntry) => {
+          BackupAction({ title: BackupHistory.stamp(item.at),
+            detail: UiLanguage.text($r('app.string.ui_bf_zip')) + ' · ' + BackupHistory.human(item.bytes),
+            action: $r('app.string.ui_imp_now'), onTap: () => { this.select(item.name, true); } })
+          Divider().color(AppColors.line).strokeWidth(0.5)
+        }, (item: BackupEntry) => item.name)
+        Text($r('app.string.ui_bf_points')).fontSize(14).fontWeight(500).fontColor(AppColors.text).width('100%')
       }
       if (!this.entries.length) {
         Text($r('app.string.ui_bk_empty')).fontColor(AppColors.sub).fontSize(13).width('100%').lineHeight(19)
@@ -310,10 +342,10 @@ export struct BackupPanel {
           action: $r('app.string.ui_imp_now'), onTap: () => { this.select(item.name); } })
         Divider().color(AppColors.line).strokeWidth(0.5)
       }, (item: BackupEntry) => item.name + (item.local ? ':local' : ':remote'))
-      if (this.entries.length > 6) {
-        Text(this.count < this.entries.length ? $r('app.string.ui_imp_more') : $r('app.string.ui_bk_fold'))
+      if (this.entryCount() > 6) {
+        Text(this.count < this.entryCount() ? $r('app.string.ui_imp_more') : $r('app.string.ui_bk_fold'))
           .fontSize(14).padding(10).fontColor(AppColors.primary).onClick(() => {
-            this.count = this.count < this.entries.length ? this.count + 12 : 6;
+            this.count = this.count < this.entryCount() ? this.count + 12 : 6;
           })
       }
     }
@@ -339,14 +371,18 @@ export struct BackupPanel {
       }
     }
     if (this.cloud) {
-      BackupCloud({ connected: this.connected, onSaved: () => { this.revision++; this.refresh(); } })
+      BackupCloud({ connected: this.connected, onSaved: () => {
+        this.revision++;
+        this.remoteRevision++;
+        this.message = '';
+        this.refresh();
+      } }).enabled(!this.busy && !this.pending)
     } else {
-      SectionCard({ title: $r('app.string.ui_bk_folder_title') }) {
-        BackupAction({ title: $r('app.string.ui_bk_device'), detail: $r('app.string.ui_bk_folder_local'),
-          action: $r('app.string.ui_bk_share'), onTap: () => { this.requestExport(true); } })
-      }
+      BackupFolderCard({ uri: this.folder,
+        onSaved: () => { this.message = ''; this.versions = []; this.revision++; this.refresh(); },
+        exportFile: () => { this.requestExport(true); } })
     }
-    BackupSchedule({ connected: this.connected, cloud: this.cloud, revision: this.revision,
+    BackupSchedule({ connected: this.connected, cloud: this.cloud, folder: !!this.folder, revision: this.revision,
       restore: () => { this.openHistory(); } })
   }
 
@@ -354,7 +390,25 @@ export struct BackupPanel {
     if (this.busy || this.panel) return;
     if (this.cloud && this.connected) await this.pull();
     if (!this.alive || (this.cloud && this.message !== '')) return;
-    if (!this.cloud && !this.entries.length) {
+    this.versions = [];
+    if (!this.cloud && this.folder) {
+      this.busy = true;
+      try {
+        const list = await FolderArchive.list(this.ctx);
+        if (!this.alive) return;
+        const versions: BackupEntry[] = [];
+        for (const item of list) {
+          versions.push({ name: item.name, at: item.at, bytes: item.bytes, local: true });
+        }
+        this.versions = versions;
+        this.message = '';
+      } catch (_) {
+        this.message = UiLanguage.text($r('app.string.ui_bf_issue'));
+      } finally {
+        this.busy = false;
+      }
+    }
+    if (!this.cloud && !this.entries.length && !this.versions.length) {
       this.select();
       return;
     }

@@ -1,3 +1,4 @@
+import { BackupLocation } from '../../core/backup/BackupLocation';
 import { ScreenArchive } from '../../core/screentime/ScreenArchive';
 import { common } from '@kit.AbilityKit';
 import { AppColors, AppHeader, AppMetrics, SectionCard } from '../AppUi';
@@ -142,7 +143,7 @@ export struct ChannelEditor {
   private async release(uri: string): Promise<void> {
     if (!uri) return;
     try {
-      if (!this.store.usesFolder(uri) && !FolderWatch.all(this.ctx).some(f => f.uri === uri)) await PushFolder.revoke(uri);
+      if (BackupLocation.current(this.ctx) !== uri && !this.store.usesFolder(uri) && !FolderWatch.all(this.ctx).some(f => f.uri === uri)) await PushFolder.revoke(uri);
     } catch (_) {}
   }
 
@@ -153,7 +154,7 @@ export struct ChannelEditor {
     try {
       uri = await RecordingFolders.pick(this.ctx);
       if (!uri || this.gone) return;
-      if (FolderWatch.all(this.ctx).some(f => f.uri === uri)) {
+      if (BackupLocation.current(this.ctx) === uri || FolderWatch.all(this.ctx).some(f => f.uri === uri)) {
         this.note(UiLanguage.text($r('app.string.ui_ch_folder_used')), true);
         return;
       }
