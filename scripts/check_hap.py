@@ -17,6 +17,7 @@ RUNTIME_FILES = (
     "ets/modules.abc",
     "ets/widgets.abc",
     "libs/arm64-v8a/libtaoaac.so",
+    "libs/arm64-v8a/libtaobackup.so",
     "libs/arm64-v8a/libsherpa_onnx.so",
     "libs/arm64-v8a/libsherpa-onnx-c-api.so",
     "libs/arm64-v8a/libonnxruntime.so",

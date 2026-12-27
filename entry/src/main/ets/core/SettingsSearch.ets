@@ -78,7 +78,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   inPage('每日回顾', '整理', 'review', '回顾 日记 总结 每天生成 晚间总结'),
   inPage('推送通道', '整理', 'push', '推送 通知 坚果云 邮件 渠道 推送时间 自动推送 每日文档'),
   inPage('邮件推送与授权码', '推送通道', 'push', '邮件 邮箱 授权码 密码 smtp 163 qq 发信 测试发送 收件 端口'),
-  inPage('坚果云凭据与应用密码', '推送通道', 'backup', '坚果云 webdav 账号 应用密码 凭据 密钥 本机密钥 私有'),
+  toRoute('坚果云凭据与应用密码', '推送通道', 'pages/DataPage', '坚果云 webdav 账号 应用密码 凭据 密钥 本机密钥 私有'),
   inPage('每日足迹推送', '推送通道', 'push', '足迹 位置推送 footprint 坚果云目录'),
   inPage('最近推送记录', '推送通道', 'push', '推送记录 发送历史 失败 重推'),
 
@@ -101,8 +101,8 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 
   // ---------------- 通用 / 帮助与关于 ----------------
   inPage('外观', '通用', 'home', '主题 深色 浅色 自动 跟随系统 夜间 日间 暗色 模式'),
-  inPage('备份恢复', '通用', 'backup', '备份 恢复 存储 备份与存储 自动备份 备份时间 保留份数 云端'),
-  inPage('坚果云 / WebDAV', '备份恢复', 'backup', '坚果云 webdav 云端 同步目录 网盘 账号 应用密码'),
+  toRoute('备份恢复', '通用', 'pages/DataPage', '备份 恢复 存储 备份与存储 自动备份 备份时间 保留份数 云端'),
+  toRoute('坚果云 / WebDAV', '备份恢复', 'pages/DataPage', '坚果云 webdav 云端 同步目录 网盘 账号 应用密码'),
   toRoute('存储空间', '通用', 'pages/StoragePage', '录音占用 原声保留 清理 缓存 安全副本 空间 Storage Cache Recordings'),
   toRoute('备份历史/加密/恢复', '备份恢复', 'pages/DataPage', '备份历史 加密 口令 恢复 还原 换机 导入 导出 zip'),
   inPage('高级诊断', '帮助与关于', 'advanced', '隐私 诊断 隐私与诊断 删除 这段别记 重建归档 维护 每日统计 守护记录 导出问题记录'),

@@ -1,3 +1,4 @@
+import { audioFingerprint } from './AudioFingerprint';
 import { common } from '@kit.AbilityKit';
 import { fileIo, hash, statfs } from '@kit.CoreFileKit';
 import { readRecording, RecordingInfo } from 'libtaoaac.so';
@@ -152,6 +153,7 @@ export class ImportManager {
     try {
       const modified = await copySource(ctx, uri, path, folder);
       const key = (await hash.hash(path, 'sha256')).toLowerCase();
+      const portableKey = audioFingerprint(path);
       const info = await audioInfo(path);
       const title: string = folder?.name ?? displayName(uri);
       const suggested = importTime(title, info.created, modified, info.durationMs, now);
@@ -159,12 +161,13 @@ export class ImportManager {
         throw new Error('import_cancelled');
       }
       const records = ImportLibrary.load(ctx);
-      const prior = records.find((r: ImportEntry): boolean => r.fingerprint === key);
+      const prior = records.find((r: ImportEntry): boolean => r.fingerprint === key ||
+        (r.fromAndroid === true && r.androidFingerprint === portableKey));
       if (prior) {
         return { entry: prior, duplicate: true };
       }
       const entry: ImportEntry = {
-        id: id, title: title, fingerprint: key, kind: folder?.choice.kind ?? suggestKind(title),
+        id: id, title: title, fingerprint: key, androidFingerprint: portableKey, kind: folder?.choice.kind ?? suggestKind(title),
         source: folder?.choice.source ?? AsrRouter.current(), state: folder ? 'queued' : 'review',
         received: now, startMs: suggested.startMs, durationMs: info.durationMs, timeOrigin: suggested.origin,
         error: '', folderId: folder?.id ?? '', parts: 0, days: [], organize: folder?.choice.organize ?? false

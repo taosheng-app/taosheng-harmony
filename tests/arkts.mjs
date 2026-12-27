@@ -7,6 +7,7 @@ export function arkts(file, exports, imports = {}) {
   const source = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
     .replace(/^import\s+[^;]+;\s*/gm, '')
     .replace(/^export \{[^}]+\} from [^;]+;\s*/gm, '')
+    .replace(/^@Concurrent\s*$/gm, '')
     .replace(/^export /gm, '')
     // Node 26 不再提供 transform，仅支持显式字符串值的枚举。
     .replace(/^enum (\w+) \{([^}]+)\}/gm, (whole, name, body) => {

@@ -125,6 +125,8 @@ export interface SkillValue {
 }
 
 export interface SkillCard {
+  skillVersion?: number;
+  aliases?: string[];
   id: string;
   skillId: string;
   skillName: string;

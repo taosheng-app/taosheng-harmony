@@ -8,6 +8,11 @@ include_directories(${HMOS_SDK_NATIVE}/sysroot/usr/include)
 
 find_library(cann_lib hiai_foundation)
 
+# 备份格式独立于音频和识别模型。只使用系统 zlib 和文件接口。
+add_library(taobackup SHARED backup/volume_zip.cpp backup/zip_napi.cpp)
+target_compile_features(taobackup PRIVATE cxx_std_17)
+target_link_libraries(taobackup PRIVATE libace_napi.z.so libz.so)
+
 add_library(taoaac SHARED import_audio.cpp aac_export.cpp sv_mslite.cpp sv_cann.cpp audio_tagging_fix.cpp speaker_embed_fix.cpp diarize_fix.cpp vad_fix.cpp)
 
 target_compile_features(taoaac PRIVATE cxx_std_17)

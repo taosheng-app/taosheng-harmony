@@ -54,7 +54,7 @@ export interface PersonMeta {
   createdAt: number;
 }
 
-interface SpeakerFile {
+export interface SpeakerFile {
   names: string[];
   vectors: number[][][];
   /** 每人的真实样本时长（秒），原版要求 ≥30s 才自动认人。旧文件没有该字段时按模板数估算。 */

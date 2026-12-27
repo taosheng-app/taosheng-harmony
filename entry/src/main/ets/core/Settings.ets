@@ -1,3 +1,5 @@
+import { BackupPassword } from './backup/BackupPassword';
+import { BackupCatalog } from './backup/BackupCatalog';
 import { speechPreference } from '../i18n/SpeechLanguage';
 /**
  * 设置持久化：档位 / 线程数 / arena 开关。
@@ -35,6 +37,7 @@ export class AppFlags {
   static backupKeep: number = 7;
   /** 备份包口令（留空=明文备份，对齐原版默认）。MVP 存偏好，HUKS 包裹加固为遗留项。 */
   static backupPassphrase: string = '';
+  static backupLocked: boolean = true;
   /** 每日回顾（日记）每天自动出一次。 */
   static autoDiary: boolean = true;
   static autoDiaryAt: string = '23:00';
@@ -308,7 +311,10 @@ export class Settings {
       }
       AppFlags.lastBackupAt = lb;
       AppFlags.backupKeep = Settings.cleanKeep(p.getSync(KEY_BACKUP_KEEP, 7) as number);
-      AppFlags.backupPassphrase = p.getSync(KEY_BACKUP_PASS, '') as string;
+      Settings.loadBackupPassword(ctx);
+      if (!AppFlags.backupLocked && AppFlags.backupPassphrase && p.hasSync(KEY_BACKUP_PASS)) {
+        BackupPassword.replace(p, AppFlags.backupPassphrase);
+      }
       AppFlags.autoDiary = p.getSync(KEY_AUTODIARY, true) as boolean;
       AppFlags.autoDiaryAt = Settings.cleanClock(p.getSync(KEY_AUTODIARY_AT, '23:00') as string, '23:00');
       AppFlags.diaryCloudSync = p.getSync(KEY_DIARY_CLOUD, false) as boolean;
@@ -1136,10 +1142,28 @@ export class Settings {
     Settings.put(ctx, KEY_BACKUP_KEEP, AppFlags.backupKeep);
   }
 
-  /** 备份口令：留空即明文；存储为偏好，HUKS 包裹加固待后续。 */
-  static saveBackupPassphrase(ctx: common.Context, pass: string): void {
-    AppFlags.backupPassphrase = pass === undefined || pass === null ? '' : `${pass}`.trim();
-    Settings.put(ctx, KEY_BACKUP_PASS, AppFlags.backupPassphrase);
+  static loadBackupPassword(ctx: common.Context): void {
+    try {
+      AppFlags.backupPassphrase = BackupPassword.read(open(ctx));
+      AppFlags.backupLocked = false;
+    } catch (_) {
+      AppFlags.backupPassphrase = '';
+      AppFlags.backupLocked = true;
+    }
+  }
+
+  static async saveBackupPassphrase(ctx: common.Context, pass: string): Promise<boolean> {
+    const value = pass.trim();
+    try {
+      if (!AppFlags.backupLocked && value === AppFlags.backupPassphrase) return true;
+      BackupCatalog.invalidate(ctx, false);
+      if (!await BackupPassword.replace(open(ctx), value)) return false;
+      AppFlags.backupPassphrase = value;
+      AppFlags.backupLocked = false;
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   static saveAutoDiary(ctx: common.Context, on: boolean): void {

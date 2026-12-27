@@ -1,0 +1,6 @@
+{
+  "name": "libtaobackup.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "跨平台按天分卷备份的 ZIP 文件读写"
+}

@@ -1,0 +1,67 @@
+// Run with scripts/test_backup_host.sh. No model files or personal data.
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { createRequire } from 'node:module'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+
+const zip = createRequire(import.meta.url)(process.env.TAO_ZIP)
+const work = t => {
+  const p = fs.mkdtempSync(path.join(os.tmpdir(), 'volumes-'))
+  t.after(() => fs.rmSync(p, { recursive: true, force: true }))
+  return p
+}
+test('file-only ZIP, UTF-8, empty JSONL, stored volumes, incompressible payload', async t => {
+  const root = work(t), out = work(t), extracted = work(t)
+  const input = {
+    'rows.jsonl': Buffer.alloc(0),
+    'files/中文.txt': Buffer.from('涛声\n'.repeat(100000)),
+    'files/123': randomBytes(65536 * 4),
+    'days/resound-day-2026-02-03.zip': randomBytes(16384)
+  }
+  for (const [name, data] of Object.entries(input)) {
+    fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true })
+    fs.writeFileSync(path.join(root, name), data)
+  }
+  const archive = path.join(out, 'a.zip')
+  const total = Object.values(input).reduce((n, data) => data.length + n, 0)
+  assert.equal(await zip.writeZip(root, Object.keys(input), archive), fs.statSync(archive).size)
+  execFileSync('python3', ['-B', '-c', `import zipfile,sys
+with zipfile.ZipFile(sys.argv[1]) as z:
+  assert not z.testzip() and all(not f.is_dir() for f in z.infolist())
+  assert z.infolist()[-1].compress_type==0
+  assert z.read('files/中文.txt').decode()=='涛声\\n'*100000`, archive])
+  assert.equal(await zip.readZip(archive, extracted, total), total)
+  for (const [name, data] of Object.entries(input)) assert.deepEqual(fs.readFileSync(path.join(extracted, name)), data)
+  await assert.rejects(zip.readZip(archive, work(t), total - 1))
+  await assert.rejects(zip.readZip(archive, extracted, total))
+  await assert.rejects(zip.writeZip(root, Object.keys(input), archive))
+})
+test('reject traversal, folders, duplicate records, symlinks, CRC errors and truncated archives', async t => {
+  const p = work(t)
+  execFileSync('python3', ['-B', '-c', String.raw`import sys, zipfile, os, warnings
+os.chdir(sys.argv[1]); warnings.filterwarnings('ignore', category=UserWarning)
+for i, name in enumerate(('../outside', '/absolute', 'd/../outside', 'd//name', r'..\outside', 'd/', 'dup', 'symlink', 'crc', 'truncated')):
+  f = str(i)
+  with zipfile.ZipFile(f, 'w') as z:
+    k = zipfile.ZipInfo(name)
+    if i == 7: k.external_attr = (0o120777 << 16)
+    z.writestr(k, b'contents')
+    if i == 6: z.writestr(k, b'two')
+  if i == 8:
+    data=open(f,'rb').read().replace(b'contents',b'changed!')
+    open(f,'wb').write(data)
+  if i == 9: os.truncate(f, os.path.getsize(f)-1)
+`, p])
+  for (let i = 0; i < 10; ++i) await assert.rejects(zip.readZip(path.join(p, String(i)), work(t), 2048))
+  const root = work(t), extracted = work(t), outside = work(t)
+  fs.mkdirSync(path.join(root, 'dir'))
+  fs.writeFileSync(path.join(root, 'dir/test'), 'test')
+  fs.symlinkSync(outside, path.join(extracted, 'dir'))
+  await zip.writeZip(root, ['dir/test'], path.join(p, 'symlink.zip'))
+  await assert.rejects(zip.readZip(path.join(p, 'symlink.zip'), extracted, 4096))
+  assert.deepEqual(fs.readdirSync(outside), [])
+})

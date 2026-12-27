@@ -1,5 +1,6 @@
+import { SkillCard } from '../Skills';
 import { common } from '@kit.AbilityKit';
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { notesFingerprint } from './NotesFingerprint';
 import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from '../AtomicFile';
 import { AudioProtection } from '../AudioProtection';
@@ -17,6 +18,7 @@ export interface ImportProgress {
 }
 
 export interface SavedNotes {
+  sourceCard?: SkillCard;
   summary: string;
   provider: string;
   fingerprint: string;
@@ -124,17 +126,11 @@ export class ImportRecords {
   }
 
   static fingerprint(records: ImportProgress[], rows: TranscriptRow[]): string {
-    const md = cryptoFramework.createMd('SHA256');
-    const data: string[] = records.map((r: ImportProgress): string => r.entry.id + ':' + r.entry.kind);
-    for (const row of rows) {
-      data.push(JSON.stringify([row.id, row.startMs, row.durMs, row.text, row.spkName, row.speaker, row.spkTag]));
-    }
-    md.updateSync({ data: new Uint8Array(AtomicFile.encodeUtf8(JSON.stringify(data))) });
-    return Array.from(md.digestSync().data).join('.');
+    return notesFingerprint(records.map((r: ImportProgress) => r.entry), rows);
   }
 
   static load(ctx: common.Context, records: ImportProgress[], rows: TranscriptRow[]): SavedNotes | undefined {
-    if (!records.length || !rows.length) {
+    if (!records.length) {
       return undefined;
     }
     const text = AtomicFile.readText(notesPath(ctx, groupId(records[0].entry)));

@@ -53,6 +53,7 @@ export function harness() {
     AppFlags: { asrSource: 'local', asrWifiOnly: true, asrRealtime: true },
     Runtime: { asrHook: action => { hooks.push(action); return true } },
     AppStorage: { setOrCreate: (key, v) => states.set(key, v), get: key => states.get(key) },
+    audioFingerprint: p => files.get(p).length + ':' + files.get(p)[0].repeat(64),
     hash: { hash: async filename => files.get(filename).slice(0, 1).repeat(64) },
     statfs: { getFreeSize: async () => 1e9 },
     AsrRouter: {

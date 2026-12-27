@@ -33,9 +33,11 @@ function scenario() {
   h.AtomicFile.encodeUtf8 = str => new TextEncoder().encode(str).buffer
   const Stars = { listOf: () => [], spansOf: () => [], covers: () => false }
   Object.assign(h, { PromptPack, ContentLanguage, ctx, sent, requests, Digest, DigestRun:{ running:false }, cryptoFramework,
+    util:{TextEncoder:{create:()=>({encodeInto: s=>new TextEncoder().encode(s)})}},
     KIND_NORMAL: 'Normal', KIND_TRAINING:'Training', KIND_CALL:'Call', KIND_MEETING:'Meeting', Stars })
   for (const [module, names] of Object.entries({
     TopicDigest:['TopicDigest','fieldsOf'], AudioProtection:['AudioProtection'],
+    'imports/NotesFingerprint':['notesFingerprint'],
     'imports/ImportRecords':['ImportRecords','groupId','settled'],
     'imports/ImportNotes':['ImportNotes'],
     AudioImport:['receiveRecordings']

@@ -78,7 +78,23 @@ interface MergedRecord {
   at: number;
 }
 
-interface ManualTodo {
+// 日期文案和系统提醒时刻是独立信息。编辑文案后按新值计算，保留其他编辑不改变原有时刻。
+export interface ItemTiming {
+  display: string;
+  text: string;
+  at: number;
+  status: string;
+  statusAt: number;
+  doneAt: number;
+  doneDay: string;
+  noMerge: boolean;
+  uncertain: boolean;
+}
+
+export interface ManualTodo {
+  rowId?: string;
+  timing?: ItemTiming;
+  sourceEventId?: number;
   id: string;
   day: string;
   category: string;
@@ -130,6 +146,8 @@ export interface TodoState {
 
 /** 条目（digest item + 手动待办合并后的统一视图）；搜索内核按它分流待办/记忆。 */
 export interface StoredItem {
+  timing?: ItemTiming;
+  sourceEventId?: number;
   id: string;
   day: string;
   category: string;

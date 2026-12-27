@@ -8,10 +8,7 @@
  * 4. 上限 2GB；口令错误 / 篡改导致 AEAD 校验失败 → 抛「口令不对」。
  * 5. 明文包：无魔数头，isEncrypted=false，走原有明文 zip 链路，保持兼容。
  *
- * 与原版的差异（如实记录）：
- * - 鸿蒙 PBKDF2 password 直接以 UTF-8 字符串进 KDF（原版 PBEKeySpec 用 char[]）；本模块只在鸿蒙内自加密
- *   自解密，不与 Android 包互操作，口径自洽即可。
- * - 口令在偏好里的包裹存储（原版 Android Keystore）本轮未做，见遗留加固项；默认不设口令即明文。
+ * 日分卷、状态分卷和鸿蒙整包复用同一封装。只迁移用户选择的数据，不复制设备绑定密钥。
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
@@ -48,23 +45,23 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function readAll(path: string): Uint8Array {
-  const st = fileIo.statSync(path);
-  if (st.size > MAX_BYTES) {
-    throw new Error(TOO_BIG);
+function readChunk(fd: number, offset: number, length: number): Uint8Array {
+  const data = new Uint8Array(length);
+  let at = 0;
+  while (at < length) {
+    const buf = at > 0 ? new ArrayBuffer(length - at) : data.buffer as ArrayBuffer;
+    const n = fileIo.readSync(fd, buf, { offset: offset + at, length: length - at });
+    if (n <= 0) throw new Error(BAD_FORMAT);
+    if (at) data.set(new Uint8Array(buf, 0, n), at);
+    at += n;
   }
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return new Uint8Array(buf);
+  return data;
 }
 
-function writeAll(path: string, data: Uint8Array): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-  fileIo.closeSync(f);
+function writeChunk(fd: number, data: Uint8Array): void {
+  if (!data || !data.byteLength) return;
+  const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  if (fileIo.writeSync(fd, buf) !== data.byteLength) throw new Error('Short backup write');
 }
 
 function deriveKey(passphrase: string, salt: Uint8Array): cryptoFramework.SymKey {
@@ -81,76 +78,61 @@ function deriveKey(passphrase: string, salt: Uint8Array): cryptoFramework.SymKey
   return gen.convertKeySync({ data: secret.data });
 }
 
-function encryptBytes(plain: Uint8Array, passphrase: string): Uint8Array {
-  const magic: Uint8Array = magicBytes();
-  const rnd: cryptoFramework.Random = cryptoFramework.createRandom();
-  const salt: Uint8Array = rnd.generateRandomSync(SALT_LEN).data;
-  const nonce: Uint8Array = rnd.generateRandomSync(NONCE_LEN).data;
-  const header: Uint8Array = concat([magic, salt, nonce]);
-
-  const key: cryptoFramework.SymKey = deriveKey(passphrase, salt);
-  const gcm: cryptoFramework.GcmParamsSpec = {
-    algName: 'GcmParamsSpec',
-    iv: { data: nonce },
-    aad: { data: header },
-    authTag: { data: new Uint8Array(16) },
-  };
-  const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM');
-  cipher.initSync(cryptoFramework.CryptoMode.ENCRYPT_MODE, key, gcm);
-  const parts: Uint8Array[] = [];
-  const upd: cryptoFramework.DataBlob | null = cipher.updateSync({ data: plain });
-  if (upd !== null && upd !== undefined && upd.data !== null) {
-    parts.push(upd.data);
-  }
-  const fin: cryptoFramework.DataBlob | null = cipher.doFinalSync(null);
-  if (fin !== null && fin !== undefined && fin.data !== null) {
-    parts.push(fin.data);
-  }
-  const merged: Uint8Array = concat(parts);
-  if (merged.length < TAG_LEN) {
-    throw new Error(BAD_FORMAT);
-  }
-  const ct: Uint8Array = merged.slice(0, merged.length - TAG_LEN);
-  const tag: Uint8Array = merged.slice(merged.length - TAG_LEN);
-  return concat([header, ct, tag]);
+function newHeader(): Uint8Array {
+  const random = cryptoFramework.createRandom();
+  return concat([magicBytes(), random.generateRandomSync(SALT_LEN).data, random.generateRandomSync(NONCE_LEN).data]);
 }
 
-function decryptBytes(data: Uint8Array, passphrase: string): Uint8Array {
-  const magic: Uint8Array = magicBytes();
-  const headerLen: number = magic.length + SALT_LEN + NONCE_LEN;
-  if (data.length < headerLen + TAG_LEN) {
-    throw new Error(BAD_FORMAT);
-  }
-  for (let i = 0; i < magic.length; i++) {
-    if (data[i] !== magic[i]) {
+function processFile(src: string, dst: string, pass: string, encrypt: boolean): void {
+  if (!pass.length || src === dst) throw new Error(BAD_FORMAT);
+  const size = fileIo.statSync(src).size;
+  const magic = magicBytes();
+  const headerSize = magic.length + SALT_LEN + NONCE_LEN;
+  const overhead = headerSize + TAG_LEN;
+  if (size + (encrypt ? overhead : 0) > MAX_BYTES) throw new Error(TOO_BIG);
+  if (size <= (encrypt ? 0 : overhead)) throw new Error(BAD_FORMAT);
+  const input = fileIo.openSync(src, fileIo.OpenMode.READ_ONLY);
+  // 只在应用私有目录写临时文件。doFinalSync 完成且校验成功后才发布完整 ZIP。
+  const temp = dst + '.part';
+  try {
+    const header = encrypt ? newHeader() : readChunk(input.fd, 0, headerSize);
+    for (let i = 0; i < magic.length; i++) {
+      if (header[i] !== magic[i]) throw new Error(BAD_FORMAT);
+    }
+    const tag = encrypt ? new Uint8Array(TAG_LEN) : readChunk(input.fd, size - TAG_LEN, TAG_LEN);
+    const key = deriveKey(pass, header.slice(magic.length, magic.length + SALT_LEN));
+    const spec: cryptoFramework.GcmParamsSpec = {
+      algName: 'GcmParamsSpec', iv: { data: header.slice(headerSize - NONCE_LEN) },
+      aad: { data: header }, authTag: { data: tag }
+    };
+    const cipher = cryptoFramework.createCipher('AES256|GCM');
+    const mode = encrypt ? cryptoFramework.CryptoMode.ENCRYPT_MODE : cryptoFramework.CryptoMode.DECRYPT_MODE;
+    cipher.initSync(mode, key, spec);
+    const output = fileIo.openSync(temp, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    try {
+      if (encrypt) writeChunk(output.fd, header);
+      const end = encrypt ? size : size - TAG_LEN;
+      let at = encrypt ? 0 : headerSize;
+      while (at < end) {
+        const bytes = readChunk(input.fd, at, Math.min(64 * 1024, end - at));
+        const part = cipher.updateSync({ data: bytes });
+        if (part) writeChunk(output.fd, part.data);
+        at += bytes.length;
+      }
+      const finalBlock = cipher.doFinalSync(null);
+      if (finalBlock) writeChunk(output.fd, finalBlock.data);
+      fileIo.fsyncSync(output.fd);
+    } finally {
+      fileIo.closeSync(output);
+    }
+    if (fileIo.statSync(temp).size !== size + (encrypt ? overhead : -overhead)) {
       throw new Error(BAD_FORMAT);
     }
+    fileIo.renameSync(temp, dst);
+  } finally {
+    fileIo.closeSync(input);
+    if (fileIo.accessSync(temp)) fileIo.unlinkSync(temp);
   }
-  const salt: Uint8Array = data.slice(magic.length, magic.length + SALT_LEN);
-  const nonce: Uint8Array = data.slice(magic.length + SALT_LEN, headerLen);
-  const header: Uint8Array = data.slice(0, headerLen);
-  const tag: Uint8Array = data.slice(data.length - TAG_LEN);
-  const ct: Uint8Array = data.slice(headerLen, data.length - TAG_LEN);
-
-  const key: cryptoFramework.SymKey = deriveKey(passphrase, salt);
-  const gcm: cryptoFramework.GcmParamsSpec = {
-    algName: 'GcmParamsSpec',
-    iv: { data: nonce },
-    aad: { data: header },
-    authTag: { data: tag },
-  };
-  const cipher: cryptoFramework.Cipher = cryptoFramework.createCipher('AES256|GCM');
-  cipher.initSync(cryptoFramework.CryptoMode.DECRYPT_MODE, key, gcm);
-  const parts: Uint8Array[] = [];
-  const upd: cryptoFramework.DataBlob | null = cipher.updateSync({ data: ct });
-  if (upd !== null && upd !== undefined && upd.data !== null) {
-    parts.push(upd.data);
-  }
-  const fin: cryptoFramework.DataBlob | null = cipher.doFinalSync(null);
-  if (fin !== null && fin !== undefined && fin.data !== null) {
-    parts.push(fin.data);
-  }
-  return concat(parts);
 }
 
 /** 判定一个包是不是加密包（读前魔数字节）。 */
@@ -163,8 +145,12 @@ export class BackupCrypto {
       const magic: Uint8Array = magicBytes();
       const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
       const buf: ArrayBuffer = new ArrayBuffer(magic.length);
-      const n: number = fileIo.readSync(f.fd, buf);
-      fileIo.closeSync(f);
+      let n = 0;
+      try {
+        n = fileIo.readSync(f.fd, buf);
+      } finally {
+        fileIo.closeSync(f);
+      }
       if (n !== magic.length) {
         return false;
       }
@@ -182,16 +168,12 @@ export class BackupCrypto {
 
   /** 加密：src 明文 zip → dst 加密包。 */
   static encryptFile(src: string, dst: string, passphrase: string): void {
-    const plain: Uint8Array = readAll(src);
-    const out: Uint8Array = encryptBytes(plain, passphrase);
-    writeAll(dst, out);
+    processFile(src, dst, passphrase, true);
   }
 
   /** 用指定口令解密：src 加密包 → dst 明文 zip；口令错误抛「口令不对」。 */
   static decryptFile(src: string, dst: string, passphrase: string): void {
-    const data: Uint8Array = readAll(src);
-    const plain: Uint8Array = decryptBytes(data, passphrase);
-    writeAll(dst, plain);
+    processFile(src, dst, passphrase, false);
   }
 
   /**
@@ -206,8 +188,8 @@ export class BackupCrypto {
         candidates.push(t);
       }
     };
-    push(stored);
     push(supplied);
+    push(stored);
     if (candidates.length === 0) {
       throw new Error(PASS_EMPTY);
     }

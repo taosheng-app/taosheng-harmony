@@ -11,6 +11,7 @@
  * 2. 基准只认全量包，且 7 天内有效（对齐原版）。增量包不更新基准，避免链式依赖。
  * 3. 只有增量明显小于全量（≤ 一半）才用增量，否则老老实实出全量——小包换不来风险。
  */
+import { BackupScope } from './BackupScope';
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -247,6 +248,13 @@ export class BackupDelta {
 
   /** 恢复时把"基准 + 增量"合成一份：先拷基准，再用增量覆盖，再按 deleted 删掉。 */
   static merge(baseRoot: string, deltaRoot: string, changed: string[], deleted: string[], outRoot: string): number {
+    const paths = new Set<string>();
+    for (const rel of changed.concat(deleted)) {
+      if (!BackupScope.isSafeRelPath(rel) || rel === 'manifest.json' || paths.has(rel)) {
+        throw new Error('restore_invalid_delta');
+      }
+      paths.add(rel);
+    }
     let n: number = 0;
     if (fileIo.accessSync(baseRoot)) {
       n = BackupDelta.copyTree(baseRoot, outRoot);
@@ -254,9 +262,7 @@ export class BackupDelta {
     for (let i = 0; i < changed.length; i++) {
       const src: string = `${deltaRoot}/${changed[i]}`;
       const dst: string = `${outRoot}/${changed[i]}`;
-      if (!fileIo.accessSync(src)) {
-        continue;
-      }
+      if (!fileIo.accessSync(src)) throw new Error('restore_missing_delta');
       const slash: number = dst.lastIndexOf('/');
       if (slash > 0) {
         BackupDelta.ensureDir(dst.substring(0, slash));
@@ -270,6 +276,8 @@ export class BackupDelta {
         fileIo.unlinkSync(p);
       }
     }
+    // 增量清单描述合并后的全集。重启前后都必须使用同一份清单。
+    fileIo.copyFileSync(deltaRoot + '/manifest.json', outRoot + '/manifest.json');
     return n;
   }
 

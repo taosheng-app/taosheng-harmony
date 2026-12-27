@@ -19,6 +19,12 @@ export interface StartChoice {
 export interface ImportEntry extends StartChoice {
   title: string;
   fingerprint: string;
+  androidFingerprint?: string;
+  fromAndroid?: boolean;
+  // 历史失败仅用于还原来源状态，不会在新设备重新执行。
+  sourceFailed?: boolean;
+  sourceRevision?: number;
+  sourceByChannel?: boolean;
   kind: string;
   source: string;
   state: string;

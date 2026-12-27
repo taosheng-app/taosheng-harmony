@@ -50,6 +50,14 @@ export interface PendingJob {
 }
 
 export interface TranscriptRow {
+  /** 还原来源分段与事件关联，不包含原设备的路径或任务。 */
+  sourceSegment?: number;
+  sourceStart?: number;
+  sourceEnd?: number;
+  sourceEventId?: number;
+  sourcePerson?: boolean;
+  digestedAt?: number;
+  originalText?: string;
   importId?: string;
   importKind?: string;
   id: string;

@@ -21,7 +21,7 @@ const PAD_MS: number = 1200;
 /** 本机播放标记的最长有效期；超过视为 stop 事件丢失，自动解除，避免永久静音。 */
 const LOCAL_MAX_MS: number = 180000;
 
-interface PlaybackSpan {
+export interface PlaybackSpan {
   start: number;
   end: number;
   kind: string;

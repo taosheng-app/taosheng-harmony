@@ -97,6 +97,7 @@ export class ImportLibrary {
         validateId(entry.groupId);
       }
       if (seen.has(entry.id) || !Array.isArray(entry.days) || !/^[0-9a-f]{64}$/i.test(entry.fingerprint) ||
+        (entry.androidFingerprint !== undefined && !/^[1-9][0-9]{0,15}:[a-f0-9]{64}$/.test(entry.androidFingerprint)) ||
         !IMPORT_KINDS.includes(entry.kind) || !['review', 'queued', 'imported', 'failed'].includes(entry.state) ||
         entry.days.some((day: string): boolean => !/^\d{4}-\d{2}-\d{2}$/.test(day)) ||
         !Number.isSafeInteger(entry.startMs) || entry.startMs <= 0 || !Number.isSafeInteger(entry.parts) ||

@@ -7,7 +7,8 @@ import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { BackupHistory, InspectResult, RestoreResult } from './BackupHistory';
+import { removeSession } from './backup/RestorePreview';
+import { BackupHistory, RestoreResult } from './BackupHistory';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
@@ -162,22 +163,23 @@ export class OrigTestFlow {
       } else {
         fileIo.copyFileSync(urlOrPath, work);
       }
-      const ins: InspectResult = await BackupHistory.inspect(ctx, work);
+      const ins = await BackupHistory.inspect(ctx, work, pass);
+      const kind = ins.converted ? ins.converted.kind : '';
       const insRec: Record<string, Object> = {};
-      insRec['ok'] = ins.ok;
-      insRec['err'] = ins.err;
+      insRec['ok'] = (ins.error === '');
+      insRec['err'] = ins.error;
       insRec['createdAt'] = ins.createdAt;
       insRec['files'] = ins.files;
       insRec['bytes'] = ins.bytes;
       insRec['encrypted'] = ins.encrypted;
       insRec['hasSecrets'] = ins.hasSecrets;
-      insRec['originalKind'] = ins.originalKind === undefined ? '' : ins.originalKind;
-      insRec['lines'] = ins.lines;
+      insRec['originalKind'] = kind;
+      if (inspectOnly) removeSession(ctx, ins.root);
       rep['inspect'] = insRec;
       hilog.info(DOMAIN, TAG, '[TAOSHENG] origflow_inspect=%{public}s:%{public}s:%{public}s',
-        ins.ok ? 'ok' : 'fail', `${ins.originalKind}`, ins.err);
-      if (ins.ok && !inspectOnly) {
-        const res: RestoreResult = await BackupHistory.restore(ctx, work, pass, replaceSecrets);
+        (ins.error === '') ? 'ok' : 'fail', kind, ins.error);
+      if ((ins.error === '') && !inspectOnly) {
+        const res: RestoreResult = await BackupHistory.restore(ctx, ins, replaceSecrets);
         const resRec: Record<string, Object> = {};
         resRec['ok'] = res.ok;
         resRec['err'] = res.err;

@@ -29,6 +29,7 @@ import { SharedRecordings } from '../platform/SharedRecordings';
 import { ImportLibrary } from '../core/imports/ImportLibrary';
 import { ImportManager } from '../core/imports/ImportManager';
 import { RedoJournal } from '../core/RedoJournal';
+import { removeStaleSessions } from '../core/backup/RestorePreview';
 import { RestorePending } from '../core/RestorePending';
 import { OrigRestore } from '../core/OrigRestore';
 import { OrigTestFlow } from '../core/OrigTestFlow';
@@ -106,6 +107,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    removeStaleSessions(this.context);
     const now: number = Date.now();
     // #263 恢复后自动重启：appRecovery 必须在进程启动时启用（真机实测在运行中才调 enable 会记 "not recover app"），
     // 配合 module.json5 里 EntryAbility 的 "recoverable": true，restore 暂存完成后 restartApp() 才能把应用拉回来。
@@ -243,9 +245,11 @@ export default class EntryAbility extends UIAbility {
         }
       })
       .catch((e: Error): void => {
-        log('restore_startup_error', e.message);
+        this.recoveryBlocked = true;
+        log('restore_recovery_blocked', 1);
       })
       .then((): void => {
+        if (this.recoveryBlocked) return;
         this.bootCore();
         if (!this.recoveryBlocked) {
           SharedRecordings.receive(want, this.context.abilityInfo.bundleName);

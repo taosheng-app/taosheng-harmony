@@ -93,7 +93,9 @@ const SENSITIVE_FILES: Set<string> = new Set<string>([
 /** 导出非密设置时必须剔除的键：备份口令不能和包放在一起（否则加密形同虚设）。 */
 const SETTINGS_DROP_KEYS: Set<string> = new Set<string>([
   'backupPassphrase',
+  'backupPassRef',
   'backupEnabledAt',
+  'lastBackupAt',
 ]);
 
 export class BackupScope {
@@ -107,7 +109,7 @@ export class BackupScope {
    * 备份生成与恢复解压两侧都必须调用，防 zip-slip。
    */
   static isSafeRelPath(rel: string): boolean {
-    if (rel === undefined || rel === null) {
+    if (typeof rel !== 'string' || rel.includes('\\')) {
       return false;
     }
     const raw: string = `${rel}`;
@@ -242,14 +244,15 @@ export class BackupScope {
    * 导出非密设置为 settings.json 文本。
    * 只保留 string/number/boolean 基础类型；删除 backupPassphrase 等禁带键。
    * 整理水位（autoDigestLast* 等）此处保留为快照值，恢复应用时由恢复侧重置；
-   * lastBackupAt 则由恢复侧按来源包 createdAt 回填（见 RestorePending.importSettings）。
+   * lastBackupAt 则由恢复侧按来源包 createdAt 回填（见 RestoreSettings.apply）。
    */
   static exportSettingsJson(ctx: common.Context): string {
     const prefs: preferences.Preferences =
       preferences.getPreferencesSync(ctx, { name: STORE_NAME });
     const all: Record<string, Object> = prefs.getAllSync() as Record<string, Object>;
     const out: Record<string, Object> = {};
-    const keys: string[] = Object.keys(all);
+    // The manifest already records creation time. Stable bytes let a repeat backup skip unchanged data.
+    const keys: string[] = Object.keys(all).sort();
     for (let i = 0; i < keys.length; i++) {
       const k: string = keys[i];
       if (SETTINGS_DROP_KEYS.has(k)) {
@@ -265,7 +268,6 @@ export class BackupScope {
       app: 'taosheng-harmony',
       kind: 'settings',
       scope: BACKUP_SCOPE_VERSION,
-      exportedAt: Date.now(),
       prefs: out,
     };
     return JSON.stringify(doc);
@@ -296,6 +298,5 @@ interface SettingsExportDoc {
   app: string;
   kind: string;
   scope: string;
-  exportedAt: number;
   prefs: Record<string, Object>;
 }

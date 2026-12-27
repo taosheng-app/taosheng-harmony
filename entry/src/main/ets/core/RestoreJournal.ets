@@ -1,179 +1,162 @@
 /**
- * 批次 D2：恢复事务变更日志（对齐原版 RestoreJournal 的文件级回滚思路）。
- *
- * 鸿蒙没有 SQLite 页回滚，恢复是逐文件覆盖/删除。真正的旧字节保存在“恢复前强制快照 zip”
- * （before-restore/snapshot-*.zip）里；journal 只记录这一次恢复动了哪些相对路径：
- *   - replaced：目标原本存在、被包内文件覆盖（回滚时从快照拷回）
- *   - deleted ：镜像清理时被删的包外旧文件（回滚时同样从快照拷回）
- *   - created ：目标原本不存在、本次新建（回滚时直接删除）
- *
- * 每改一个文件就 flush 一次 journal.json，保证进程中途被杀也能在下次启动（D3）识别
- * phase='applying' 的未完成事务并回滚。journal 自身不存文件内容，避免双份占空间。
+ * 启动阶段没有业务写入者。先把文件变更清单写进原子日志，
+ * 再把旧文件逐个 rename 到同一沙箱中的事务目录。回滚不依赖快照是否含凭据。
+ * 提交点只有 journal.json 的 committed，界面提示或清理动作失败均不可反向提交。
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
-import { hilog } from '@kit.PerformanceAnalysisKit';
-
-const DOMAIN: number = 0x0001;
-const TAG: string = 'TAOSHENG';
-
-function jlog(k: string, v: string): void {
-  hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-export type JournalPhase = 'applying' | 'committed' | 'rolledback';
+import { AtomicFile } from './AtomicFile';
+import { BackupScope } from './BackupScope';
 
 export interface JournalData {
   id: string;
   at: number;
   phase: string;
-  /** 本次恢复前的强制快照包路径（回滚字节源，可能是 .zip 或 .zip.enc） */
   snapshotZip: string;
-  /** 快照是否加密（加密时回滚解压需用当前备份口令解密） */
   encrypted: boolean;
   replaced: string[];
   deleted: string[];
   created: string[];
+  originals?: boolean;
+  settings?: boolean;
 }
 
 export class RestoreJournal {
-  private readonly dir: string;
-  private readonly journalPath: string;
-  data: JournalData;
+  readonly dir: string;
+  readonly data: JournalData;
 
-  private constructor(dir: string, data: JournalData) {
-    this.dir = dir;
-    this.journalPath = `${dir}/journal.json`;
+  private constructor(ctx: common.Context, data: JournalData) {
+    if (!/^[0-9]+-[a-z0-9]+$/.test(data.id)) {
+      throw new Error('restore_invalid_id');
+    }
+    this.dir = `${ctx.filesDir}/before-restore/tx-${data.id}`;
     this.data = data;
   }
 
-  /** 开启一次恢复事务；snapshotZip 必须是已校验通过的本地快照。 */
-  static begin(ctx: common.Context, snapshotZip: string, encrypted: boolean): RestoreJournal {
-    const id: string =
-      `${Date.now()}-${util.generateRandomUUID(false).replace(/-/g, '').substring(0, 8)}`;
-    const dir: string = `${ctx.filesDir}/before-restore/tx-${id}`;
-    fileIo.mkdirSync(dir, true);
-    const data: JournalData = {
-      id: id,
-      at: Date.now(),
-      phase: 'applying',
-      snapshotZip: snapshotZip,
-      encrypted: encrypted,
-      replaced: [],
-      deleted: [],
-      created: [],
-    };
-    const jr: RestoreJournal = new RestoreJournal(dir, data);
-    jr.flush();
-    jlog('restore_journal_begin', id);
-    return jr;
+  static begin(ctx: common.Context, data: JournalData): RestoreJournal {
+    const journal = new RestoreJournal(ctx, data);
+    if (fileIo.accessSync(journal.dir)) {
+      const previous = RestoreJournal.read(journal.dir);
+      if (!previous || previous.phase !== 'rolledback') {
+        throw new Error('restore_unfinished');
+      }
+      journal.discardOriginals();
+    } else {
+      fileIo.mkdirSync(journal.dir, true);
+    }
+    journal.flush('applying');
+    return journal;
   }
 
-  /** 启动早期处理上次未完成事务时，按落盘 JournalData 重建可写实例（目录由 id 还原）。 */
   static reattach(ctx: common.Context, data: JournalData): RestoreJournal {
-    const dir: string = `${ctx.filesDir}/before-restore/tx-${data.id}`;
-    return new RestoreJournal(dir, data);
+    return new RestoreJournal(ctx, data);
   }
 
-  markReplaced(rel: string): void {
-    if (this.data.replaced.indexOf(rel) < 0) {
-      this.data.replaced.push(rel);
-      this.flush();
+  private static read(dir: string): JournalData | undefined {
+    const text = AtomicFile.readText(dir + '/journal.json');
+    if (!text.length) return undefined;
+    const data: JournalData = JSON.parse(text) as JournalData;
+    if (dir.endsWith('/tx-' + data.id) && /^(applying|committed|rolledback)$/.test(data.phase)) {
+      return data;
     }
+    throw new Error('restore_invalid_journal');
   }
 
-  markDeleted(rel: string): void {
-    if (this.data.deleted.indexOf(rel) < 0) {
-      this.data.deleted.push(rel);
-      this.flush();
+  static committed(ctx: common.Context, id: string): JournalData | undefined {
+    if (!/^[0-9]+-[a-z0-9]+$/.test(id)) throw new Error('restore_invalid_id');
+    const data = RestoreJournal.read(`${ctx.filesDir}/before-restore/tx-${id}`);
+    return data?.phase === 'committed' ? data : undefined;
+  }
+
+  // 有旧文件才搬运。日志已落盘，原件不存在表示尚未搬运，或已被回滚到原处。
+  saveOriginal(filesDir: string, rel: string): void {
+    const target = `${this.dir}/original/files/${rel}`;
+    const parent = target.substring(0, target.lastIndexOf('/'));
+    if (!fileIo.accessSync(parent)) fileIo.mkdirSync(parent, true);
+    fileIo.renameSync(`${filesDir}/${rel}`, target);
+  }
+
+  restoreOriginals(filesDir: string): void {
+    for (const rel of this.data.replaced.concat(this.data.deleted)) {
+      if (!BackupScope.isSafeRelPath(rel)) throw new Error('restore_invalid_path');
+      const old = `${this.dir}/original/files/${rel}`;
+      const dst = `${filesDir}/${rel}`;
+      if (fileIo.accessSync(old)) {
+        if (fileIo.accessSync(dst)) fileIo.unlinkSync(dst);
+        fileIo.renameSync(old, dst);
+      } else if (!fileIo.accessSync(dst)) {
+        throw new Error('restore_missing_original');
+      }
     }
-  }
-
-  markCreated(rel: string): void {
-    if (this.data.created.indexOf(rel) < 0) {
-      this.data.created.push(rel);
-      this.flush();
+    for (const rel of this.data.created) {
+      if (!BackupScope.isSafeRelPath(rel)) throw new Error('restore_invalid_path');
+      const dst = `${filesDir}/${rel}`;
+      if (fileIo.accessSync(dst)) fileIo.unlinkSync(dst);
     }
   }
 
   commit(): void {
-    this.data.phase = 'committed';
-    this.flush();
-    jlog('restore_journal_commit',
-      `r${this.data.replaced.length}/d${this.data.deleted.length}/c${this.data.created.length}`);
+    this.flush('committed');
+    this.discardOriginals();
   }
 
   markRolledBack(): void {
-    this.data.phase = 'rolledback';
-    this.flush();
-    jlog('restore_journal_rolledback', this.data.id);
+    this.flush('rolledback');
+    this.discardOriginals();
   }
 
-  /** 立即落盘；写失败直接抛出——没有 journal 就不能安全继续覆盖。 */
-  flush(): void {
-    const f: fileIo.File = fileIo.openSync(this.journalPath,
-      fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-    fileIo.writeSync(f.fd, JSON.stringify(this.data));
-    fileIo.closeSync(f);
-  }
-
-  /**
-   * 启动早期（D3）扫描未完成事务：返回最新一个 phase='applying' 的 journal。
-   * 已 committed/rolledback 的不返回。读不出的坏 journal 跳过（不能阻塞启动）。
-   */
-  static loadLatestApplying(ctx: common.Context): JournalData | undefined {
-    const root: string = `${ctx.filesDir}/before-restore`;
-    if (!fileIo.accessSync(root)) {
-      return undefined;
-    }
-    let names: string[] = [];
+  private discardOriginals(): void {
     try {
-      names = fileIo.listFileSync(root);
+      const path = this.dir + '/original';
+      if (fileIo.accessSync(path)) fileIo.rmdirSync(path);
     } catch (e) {
-      return undefined;
+      // 下次冷启动重试。原件始终在备份排除目录内。
     }
+  }
+
+  private flush(phase: string): void {
+    const old = this.data.phase;
+    this.data.phase = phase;
+    try {
+      AtomicFile.writeText(this.dir + '/journal.json', JSON.stringify(this.data));
+    } catch (e) {
+      this.data.phase = old;
+      throw new Error('restore_journal_write');
+    }
+  }
+
+  static loadLatestApplying(ctx: common.Context): JournalData | undefined {
+    const root = ctx.filesDir + '/before-restore';
+    if (!fileIo.accessSync(root)) return undefined;
     let latest: JournalData | undefined = undefined;
-    for (let i = 0; i < names.length; i++) {
-      const d: string = names[i];
-      if (!d.startsWith('tx-')) {
+    for (const name of fileIo.listFileSync(root)) {
+      if (!name.startsWith('tx-')) continue;
+      const dir = root + '/' + name;
+      const data = RestoreJournal.read(dir);
+      if (!data) {
+        // 只有第一份计划尚未写完时可以安全跳过空目录。
+        if (fileIo.accessSync(dir + '/original')) throw new Error('restore_missing_journal');
         continue;
       }
-      const p: string = `${root}/${d}/journal.json`;
-      if (!fileIo.accessSync(p)) {
-        continue;
-      }
-      try {
-        const parsed: JournalData = JSON.parse(fileIo.readTextSync(p)) as JournalData;
-        if (parsed.phase === 'applying' && parsed.snapshotZip !== undefined &&
-          (latest === undefined || parsed.at > latest.at)) {
-          latest = parsed;
-        }
-      } catch (e) {
-        // 坏 journal 跳过
+      if (data.phase === 'applying') {
+        if (!latest || data.at > latest.at) latest = data;
+      } else {
+        RestoreJournal.reattach(ctx, data).discardOriginals();
       }
     }
     return latest;
   }
 
-  /** 仅保留最近 keep 个事务目录（含已回滚的，供排查）；按 id 中的时间戳字典序倒序。 */
   static prune(ctx: common.Context, keep: number = 3): void {
-    const root: string = `${ctx.filesDir}/before-restore`;
-    if (!fileIo.accessSync(root)) {
-      return;
-    }
-    let names: string[] = [];
-    try {
-      names = fileIo.listFileSync(root);
-    } catch (e) {
-      return;
-    }
-    const tx: string[] = names.filter((n: string) => n.startsWith('tx-')).sort().reverse();
+    const root = ctx.filesDir + '/before-restore';
+    const tx = fileIo.listFileSync(root).filter((n: string) => n.startsWith('tx-')).sort().reverse();
     for (let i = keep; i < tx.length; i++) {
       try {
-        fileIo.rmdirSync(`${root}/${tx[i]}`);
+        const dir = root + '/' + tx[i];
+        const data = RestoreJournal.read(dir);
+        if (data && data.phase !== 'applying') fileIo.rmdirSync(dir);
       } catch (e) {
-        // 删不掉不影响恢复
+        // 只清理能确认终态的事务。
       }
     }
   }

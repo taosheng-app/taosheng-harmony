@@ -18,6 +18,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { SkillCard } from './Skills';
 import { TranscriptRow } from './SegmentStore';
 
 const DOMAIN: number = 0x0001;
@@ -160,6 +161,8 @@ export interface TopicSection {
 }
 
 export interface TopicRec {
+  sourceCard?: SkillCard;
+  sourceSummary?: string;
   id: number;
   kind: string;
   /** 名字可以为空（原版允许不填，界面显示类型名）。 */

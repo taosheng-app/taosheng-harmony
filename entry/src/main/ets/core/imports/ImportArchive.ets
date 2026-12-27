@@ -11,13 +11,16 @@ interface History {
 }
 
 function archived(entry: ImportEntry): ImportEntry {
-  if (entry.state !== 'imported' || !entry.parts || !entry.days.length || !Number.isSafeInteger(entry.received) ||
+  if (entry.state !== 'imported' || (!entry.parts && !entry.fromAndroid) || !entry.days.length || !Number.isSafeInteger(entry.received) ||
     entry.received <= 0 || entry.days.some((day: string): boolean => !/^\d{4}-\d\d-\d\d$/.test(day))) {
     throw new Error('import_unreadable');
   }
   // 逐项复制，避免以后新增的本机字段被整对象带上云端或带回执行队列。
   return {
     id: entry.id, groupId: groupId(entry), title: entry.title, fingerprint: entry.fingerprint,
+    androidFingerprint: entry.androidFingerprint, fromAndroid: entry.fromAndroid === true,
+    sourceFailed: entry.sourceFailed === true, sourceByChannel: entry.sourceByChannel === true,
+    sourceRevision: Number.isSafeInteger(entry.sourceRevision) ? entry.sourceRevision : 0,
     kind: entry.kind, source: ['local', 'custom', 'doubao'].includes(entry.source) ? entry.source : '',
     state: 'imported', received: entry.received, startMs: entry.startMs, durationMs: entry.durationMs,
     timeOrigin: ['filename', 'metadata', 'modified', 'manual'].includes(entry.timeOrigin) ? entry.timeOrigin : 'received',
@@ -42,17 +45,29 @@ export class ImportArchive {
     return history(out);
   }
 
+  private static protectedGroups(ctx: common.Context): Set<string> {
+    const groups = new Set<string>();
+    for (const record of ImportRecords.progress(ctx)) {
+      if (!settled(record) || record.entry.organize) groups.add(groupId(record.entry));
+    }
+    return groups;
+  }
+
+  static protectedFiles(ctx: common.Context): Set<string> {
+    const files = new Set<string>();
+    const groups = ImportArchive.protectedGroups(ctx);
+    for (const record of ImportRecords.progress(ctx)) {
+      if (groups.has(groupId(record.entry))) files.add('import-notes/' + record.entry.id + '.json');
+    }
+    return files;
+  }
+
   static mergeHistory(ctx: common.Context, incoming: string): string {
     const keep: ImportEntry[] = [];
     const protectedIds = new Set<string>();
     const fingerprints = new Set<string>();
     const live = ImportRecords.progress(ctx);
-    const groups = new Set<string>();
-    for (const record of live) {
-      if (!settled(record) || record.entry.organize) {
-        groups.add(groupId(record.entry));
-      }
-    }
+    const groups = ImportArchive.protectedGroups(ctx);
     for (const record of live.reverse()) {
       if (groups.has(groupId(record.entry))) {
         keep.push(record.entry);

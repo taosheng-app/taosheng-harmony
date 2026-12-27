@@ -75,6 +75,7 @@ function stageUserDataJob(filesDir: string, staging: string, relsJson: string): 
         }
       }
       fileIo.copyFileSync(srcPath, dst);
+      if (fileIo.statSync(dst).size !== st.size) throw new Error('backup_copy_incomplete');
 
       // 哈希口径同 Backup.manifestOf：0 字节直接空串哈希；其余 1MB 分块喂 SHA256，不整文件入堆。
       let sha: string = EMPTY_SHA;
@@ -86,9 +87,7 @@ function stageUserDataJob(filesDir: string, staging: string, relsJson: string): 
           while (done < st.size) {
             const want: number = Math.min(CHUNK, st.size - done);
             const got: number = fileIo.readSync(f.fd, chunk, { offset: done, length: want });
-            if (got <= 0) {
-              break;
-            }
+            if (got <= 0) throw new Error('backup_read_incomplete');
             md.updateSync({ data: view.subarray(0, got) });
             done += got;
           }
@@ -148,9 +147,7 @@ function stageUserDataJob(filesDir: string, staging: string, relsJson: string): 
         while (done2 < idxSt.size) {
           const want2: number = Math.min(CHUNK, idxSt.size - done2);
           const got2: number = fileIo.readSync(idxRd.fd, chunk, { offset: done2, length: want2 });
-          if (got2 <= 0) {
-            break;
-          }
+          if (got2 <= 0) throw new Error('backup_read_incomplete');
           idxMd.updateSync({ data: view.subarray(0, got2) });
           done2 += got2;
         }

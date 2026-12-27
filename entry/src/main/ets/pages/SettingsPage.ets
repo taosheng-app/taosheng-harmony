@@ -11,10 +11,10 @@ import { Digest } from '../core/Digest';
 import { Hotwords } from '../core/Hotwords';
 import { CloudAsr } from '../core/CloudAsr';
 import { DoubaoAsr } from '../core/DoubaoAsr';
-import { LocalSecrets, LocalSecretsData, AsrLocal, NutstoreLocal, HeaderPair } from '../core/LocalSecrets';
+import { LocalSecrets, LocalSecretsData, AsrLocal, HeaderPair } from '../core/LocalSecrets';
 import { LocationFootprintView } from './LocationFootprintView';
 import { LocationStore } from '../core/LocationStore';
-import { BackupHistory, BackupEntry, RestoreResult } from '../core/BackupHistory';
+import { BackupHistory, BackupEntry } from '../core/BackupHistory';
 import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../core/AsrRouter';
 import { AsrQueue, QueueState } from '../core/AsrQueue';
 import { AsrUsage, AsrUsageStats, AsrPrice } from '../core/AsrUsage';
@@ -95,12 +95,6 @@ interface HeaderDraft {
   name: string;
   value: string;
   reveal: boolean;
-}
-
-/** 历史版本时间：M月d日 HH:mm（对齐原版 BackupPage 列表的中文短时间）。 */
-function backupWhen(ms: number): string {
-  const d: Date = new Date(ms);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 /** 打点范围文案（对齐原版 MarkRangeSection options）。 */
@@ -236,18 +230,6 @@ export struct SettingsView {
   @State digestDeepThinking: boolean = false;
   @State digestPause: number = 10;
   @State digestMaxWait: number = 30;
-  @State autoBackup: boolean = false;
-  @State autoBackupAt: string = '23:00';
-  @State backupKeep: number = 7;
-  // #244 P1 对齐原版 BackupPage：历史版本保留 3/7/30 + 本机恢复点列表/按点恢复。
-  @State backupHistory: BackupEntry[] = [];
-  @State backupHistoryOpen: boolean = true;
-  @State backupRestoreName: string = '';
-  @State backupRestoreAt: number = 0;
-  @State backupRestoreEnc: boolean = false;
-  @State backupRestorePass: string = '';
-  @State backupRestoreBusy: boolean = false;
-  @State backupRestoreMsg: string = '';
   @State autoDiary: boolean = true;
   @State autoDiaryAt: string = '23:00';
   @State autoPush: boolean = false;
@@ -431,13 +413,12 @@ export struct SettingsView {
   private testVersion: number = 0;
   @State asrTestState: string = '';
   @State asrTestMsg: string = '';
-  @State nutSummary: string = '';
   // #238 设置首页动态摘要（对齐原版各行的真实状态，不再用写死文案）
   @State providerLine: string = '未设置';
   @State transcriptLine: string = '实时';
   @State voiceprintLine: string = '还差 3 段样本';
   @State pushLine: string = '只发手机通知';
-  @State backupLine: string = '未备份';
+  @State backupLine: string = '';
   // #239 环境声音（对齐原版 EnvSoundPage / 设置首页「环境声音」行）
   @StorageProp('envSoundSeq') @Watch('onEnvChanged') envSeq: number = 0;
   @StorageProp('envDataSeq') @Watch('onEnvChanged') envDataSeq: number = 0;
@@ -456,9 +437,6 @@ export struct SettingsView {
   @State asrModelInput: string = '';
   @State asrKeyInput: string = '';
   @State arkKeyInput: string = '';
-  @State nutUrlInput: string = '';
-  @State nutAccountInput: string = '';
-  @State nutPasswordInput: string = '';
   @State secretMsg: string = '';
   @State secretPageMsg: string = '';
   @State mailEnabled: boolean = false;
@@ -542,7 +520,7 @@ export struct SettingsView {
       // 首页模型/语音胶囊的二级页请求必须立刻消费，不能等延后刷新，否则会明显晚一帧才跳页。
       const requestedPage: string = ShellNav.takeSettingsPage();
       if (requestedPage !== '') {
-        this.page = requestedPage;
+        this.openRequestedPage(requestedPage);
       }
       // #232 性能：先完成切页绘制与约 2 帧的稳定期，再刷新摘要、体检与通知状态，避免点 Dock 后紧跟着一次读盘卡顿。
       setTimeout(() => {
@@ -588,10 +566,9 @@ export struct SettingsView {
   /** 二级页开关同步到 AppStorage，MainShell.onBackPress 据此先回设置首页。 */
   onPageChanged(): void {
     ShellNav.setSettingsSub(this.page !== 'home');
-    if (this.active && (this.page === 'transcript' || this.page === 'backup' || this.page === 'location')) {
+    if (this.active && (this.page === 'transcript' || this.page === 'location')) {
       const ctx = getContext() as common.UIAbilityContext;
       this.refreshSecretForm(ctx);
-      this.refreshNutSummary(ctx);
       if (this.page === 'transcript') {
         this.enterTranscriptUi();
       }
@@ -906,11 +883,19 @@ export struct SettingsView {
     return '和其他声音一样处理，原话页里会标出“疑似影视”';
   }
 
+  private openRequestedPage(target: string): void {
+    if (target === 'backup') {
+      router.pushUrl({ url: 'pages/DataPage' });
+    } else {
+      this.page = target;
+    }
+  }
+
   private refreshOnShow(): void {
     // 首页模型/语音胶囊可直接请求具体设置二级页；必须在刷新表单数据前切页。
     const requestedPage: string = ShellNav.takeSettingsPage();
     if (requestedPage !== '') {
-      this.page = requestedPage;
+      this.openRequestedPage(requestedPage);
     }
     // 从声纹页添加/改名/删除后返回，自动人名热词展示同步刷新。
     this.autoHotwords = Hotwords.automaticDisplay();
@@ -939,8 +924,8 @@ export struct SettingsView {
     // 否则 requestSettingsPage 已切到设置 Tab，但二级页请求会一直留在队列里。
     const initialRequestedPage: string = ShellNav.takeSettingsPage();
     if (initialRequestedPage !== '') {
-      this.page = initialRequestedPage;
-      ShellNav.setSettingsSub(true);
+      this.openRequestedPage(initialRequestedPage);
+      ShellNav.setSettingsSub(this.page !== 'home');
     } else {
       ShellNav.setSettingsSub(false);
     }
@@ -968,9 +953,6 @@ export struct SettingsView {
     this.digestDeepThinking = AppFlags.digestDeepThinking;
     this.digestPause = AppFlags.digestPauseMin;
     this.digestMaxWait = AppFlags.digestMaxWaitMin;
-    this.autoBackup = AppFlags.autoBackup;
-    this.autoBackupAt = AppFlags.autoBackupAt;
-    this.backupKeep = AppFlags.backupKeep;
     this.autoDiary = AppFlags.autoDiary;
     this.autoDiaryAt = AppFlags.autoDiaryAt;
     this.autoPush = AppFlags.autoPush;
@@ -1014,7 +996,6 @@ export struct SettingsView {
     Nutstore.load(ctx);
     LocalSecrets.load(ctx);
     this.refreshAsrSummary(ctx);
-    this.refreshNutSummary(ctx);
     this.refreshSecretForm(ctx);
     if (this.page === 'transcript') {
       this.enterTranscriptUi();
@@ -1149,7 +1130,7 @@ export struct SettingsView {
     } else if (issue.fix === 'openTranscript') {
       this.page = 'transcript';
     } else if (issue.fix === 'openBackup') {
-      this.page = 'backup';
+      router.pushUrl({ url: 'pages/DataPage' });
     } else if (issue.fix === 'openPush') {
       this.psTimingDetail = '';
       this.page = 'push';
@@ -1332,9 +1313,10 @@ export struct SettingsView {
     }
     if (latest > 0) {
       const d: Date = new Date(latest);
-      this.backupLine = `本机 · ${d.getMonth() + 1}/${d.getDate()} ${clock(latest)}`;
+      this.backupLine = UiLanguage.text($r('app.string.ui_bk_recent'), [`${d.getMonth() + 1}/${d.getDate()} ${clock(latest)}`]);
     } else {
-      this.backupLine = this.autoBackup ? `每天 ${this.autoBackupAt}` : '未备份';
+      this.backupLine = AppFlags.autoBackup ? UiLanguage.text($r('app.string.ui_daily_at'), [AppFlags.autoBackupAt])
+        : UiLanguage.text($r('app.string.ui_bk_never'));
     }
   }
 
@@ -1344,87 +1326,6 @@ export struct SettingsView {
     this.asrModelInput = CloudAsr.model !== '' ? CloudAsr.model : d.asr.model;
     this.asrKeyInput = '';
     this.arkKeyInput = '';
-    this.nutUrlInput = Nutstore.base !== '' ? Nutstore.base : d.nutstore.url;
-    this.nutAccountInput = Nutstore.account !== '' ? Nutstore.account : d.nutstore.account;
-    this.nutPasswordInput = '';
-  }
-
-  private refreshNutSummary(ctx: common.UIAbilityContext): void {
-    const cfg: NutstoreLocal = LocalSecrets.load(ctx).nutstore;
-    const base: string = Nutstore.base !== '' ? Nutstore.base : cfg.url;
-    const acc: string = Nutstore.account !== '' ? Nutstore.account : cfg.account;
-    const mem: string = Nutstore.memoryRoot !== '' ? Nutstore.memoryRoot : (cfg.memoryRoot !== '' ? cfg.memoryRoot : '未配置');
-    const bak: string = Nutstore.backupRoot !== '' ? Nutstore.backupRoot : (cfg.backupRoot !== '' ? cfg.backupRoot : '未配置');
-    // #241 对齐原版 BackupPage：摘要补上最近一次云端成功备份时间（M月d日 HH:mm:ss）。
-    let lastLine: string = '上次成功备份：还没有成功备份过';
-    if (AppFlags.lastBackupAt > 0) {
-      const d: Date = new Date(AppFlags.lastBackupAt);
-      lastLine = `上次成功备份：${d.getMonth() + 1}月${d.getDate()}日 ` +
-        `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
-    }
-    this.nutSummary = `WebDAV：${base !== '' ? base : '未配置'}\n` +
-      `账号：${maskAccount(acc)}\n` +
-      `记忆目录：${mem}\n` +
-      `备份目录：${bak}\n` +
-      lastLine;
-    this.refreshBackupHistory(ctx);
-  }
-
-  private refreshBackupHistory(ctx: common.UIAbilityContext): void {
-    try {
-      this.backupHistory = BackupHistory.listLocal(ctx);
-    } catch (e) {
-      this.backupHistory = [];
-    }
-  }
-
-  private pickBackupRestore(e: BackupEntry): void {
-    this.backupRestoreName = e.name;
-    this.backupRestoreAt = e.at;
-    this.backupRestoreEnc = e.name.endsWith('.zip.enc');
-    this.backupRestorePass = '';
-    this.backupRestoreMsg = '';
-  }
-
-  private cancelBackupRestore(): void {
-    if (this.backupRestoreBusy) {
-      return;
-    }
-    this.backupRestoreName = '';
-    this.backupRestorePass = '';
-    this.backupRestoreMsg = '';
-  }
-
-  private async doBackupRestore(): Promise<void> {
-    if (this.backupRestoreBusy || this.backupRestoreName === '') {
-      return;
-    }
-    const ctx = getContext() as common.UIAbilityContext;
-    if (this.backupRestoreEnc && this.backupRestorePass.trim() === '') {
-      this.backupRestoreMsg = '这份历史版本加了密，请输入当时设置的备份口令';
-      return;
-    }
-    this.backupRestoreBusy = true;
-    this.backupRestoreMsg = '正在读取历史版本并校验…';
-    const name: string = this.backupRestoreName;
-    const pass: string = this.backupRestorePass;
-    try {
-      const local: string = `${ctx.filesDir}/backups/${name}`;
-      const r: RestoreResult = await BackupHistory.restore(ctx, local, pass, false);
-      if (r.ok) {
-        this.backupRestoreMsg = r.staged === true || r.needRestart === true
-          ? `已校验并暂存（${r.verified} 个文件）。完全退出后重新打开涛声完成恢复；当前备份已自动保留。`
-          : `已恢复 ${r.restored} 个文件（校验 ${r.verified} 个），当前数据已先自动备份。`;
-        this.refreshBackupHistory(ctx);
-        this.msg = '历史版本恢复完成，重启 App 后生效';
-      } else {
-        this.backupRestoreMsg = `恢复没成功：${r.err !== '' ? r.err : '未知错误'}`;
-      }
-    } catch (e) {
-      this.backupRestoreMsg = `恢复没成功：${e}`;
-    } finally {
-      this.backupRestoreBusy = false;
-    }
   }
 
   private saveAsrSecret(): void {
@@ -1488,28 +1389,6 @@ export struct SettingsView {
         : (keySaved ? '地址、密钥和模型已保存' : '地址和模型已保存，本地模型不需要密钥');
       // 保存成功后自动测一次（对齐原版 CustomModelForm）。
       this.runAsrTest();
-    } else {
-      this.msg = '保存失败：请检查本机存储空间';
-    }
-  }
-
-  private saveNutSecret(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    const d: NutstoreLocal = LocalSecrets.load(ctx).nutstore;
-    const pass: string = this.nutPasswordInput !== '' ? this.nutPasswordInput : d.password;
-    if (this.nutAccountInput.trim() === '' || pass === '') {
-      this.msg = '请填写坚果云账号和应用密码';
-      return;
-    }
-    const mem: string = Nutstore.memoryRoot !== '' ? Nutstore.memoryRoot : '/dav/Resound-Memory/';
-    const bak: string = Nutstore.backupRoot !== '' ? Nutstore.backupRoot : '/dav/Resound-Backup/';
-    const ok: boolean = LocalSecrets.saveNutstore(ctx, this.nutUrlInput.trim(), this.nutAccountInput.trim(), pass, mem, bak);
-    if (ok) {
-      Nutstore.reload(ctx);
-      this.refreshSecretForm(ctx);
-      this.refreshNutSummary(ctx);
-      this.refreshMenuSummaries(ctx);
-      this.msg = Nutstore.loaded ? '坚果云凭据已存本机（不随包、不进备份）' : '已保存，但目录配置未通过校验，请检查坚果云目录';
     } else {
       this.msg = '保存失败：请检查本机存储空间';
     }
@@ -2952,13 +2831,6 @@ export struct SettingsView {
   }
 
   /** 保留份数：1～30，落盘后下一轮备份按新数滚动。 */
-  private setBackupKeep(n: number): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    Settings.saveBackupKeep(ctx, n);
-    this.backupKeep = AppFlags.backupKeep;
-    this.msg = `已设历史版本保留 ${this.backupKeep} 份（每天一次＝滚动 ${this.backupKeep} 天）`;
-  }
-
   /** 把落盘的 PushSub 灌进页面状态（老版本缺字段时由 loadSub 补默认）。 */
   private applyPushSub(sub: PushSub): void {
     this.psDailyReview = sub.dailyReview;
@@ -3374,7 +3246,6 @@ export struct SettingsView {
     // 位置足迹二级页内嵌组件直接改 AppFlags，返回首页时同步菜单摘要（已开启/未开启）。
     this.locationOn = AppFlags.locationOn;
     this.refreshMenuSummaries(ctx);
-    this.refreshNutSummary(ctx);
     this.refreshHealth();
   }
 
@@ -3415,7 +3286,6 @@ export struct SettingsView {
       case 'push': return this.psTimingDetail !== '' ? $r('app.string.ui_push_when') : $r('app.string.ui_push');
       case 'location': return $r('app.string.ui_location');
       case 'night': return $r('app.string.ui_night');
-      case 'backup': return $r('app.string.ui_backup');
       case 'advanced': return $r('app.string.ui_advanced');
       default: return $r('app.string.ui_settings');
     }
@@ -3788,7 +3658,7 @@ export struct SettingsView {
         LanguageRow()
         this.menuRow(SettingsGlyph.Cloud, SettingsTints.backup, $r('app.string.ui_backup'),
           this.backupLine, true, () => {
-          this.page = 'backup';
+          router.pushUrl({ url: 'pages/DataPage' });
         })
         this.menuRow(SettingsGlyph.Drive, SettingsTints.advanced, $r('app.string.ui_storage'),
           $r('app.string.ui_store_caption'), false, () => {
@@ -7055,156 +6925,6 @@ export struct SettingsView {
     }
   }
 
-  @Builder
-  backupPage() {
-    SectionCard({ title: '自动备份', hint: '每天一次＝滚动保留；云端同步删旧包' }) {
-      Row({ space: 10 }) {
-        this.settingLabel('每天自动备份', `每天 ${this.autoBackupAt} 备份一次；当天没备份过就补，不会一天备好几次`)
-        Toggle({ type: ToggleType.Switch, isOn: this.autoBackup })
-          .selectedColor(AppColors.primary)
-          .width(50).height(30)
-          .onChange((on: boolean) => {
-            this.autoBackup = on;
-            const ctx = getContext() as common.UIAbilityContext;
-            Settings.saveAutoBackup(ctx, on);
-            this.msg = on ? `已开启：每天 ${this.autoBackupAt} 自动备份` : '已关闭自动备份';
-          })
-      }.width('100%')
-      Row({ space: 8 }) {
-        Text('备份时间').fontSize(12).fontColor(AppColors.sub).width(104)
-        TextInput({ placeholder: '23:00', text: this.autoBackupAt })
-          .height(36).layoutWeight(1).fontSize(13)
-          .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-          .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-          .onChange((v: string) => {
-            const ctx = getContext() as common.UIAbilityContext;
-            Settings.saveAutoBackupAt(ctx, v);
-            this.autoBackupAt = AppFlags.autoBackupAt;
-          })
-      }.width('100%').opacity(this.autoBackup ? 1 : 0.45)
-      Row({ space: 6 }) {
-        Text('历史版本保留').fontSize(12).fontColor(AppColors.sub).width(92)
-        ForEach([3, 7, 30], (n: number) => {
-          Text(`${n} 份`).fontSize(12).textAlign(TextAlign.Center).layoutWeight(1)
-            .fontColor(this.backupKeep === n ? AppColors.onAccent : AppColors.sub)
-            .backgroundColor(this.backupKeep === n ? AppColors.primary : AppColors.cardSoft)
-            .padding({ top: 7, bottom: 7 }).borderRadius(14)
-            .onClick(() => {
-              this.setBackupKeep(n);
-            })
-        }, (n: number) => `${n}`)
-      }.width('100%')
-      Text('每天一次＝滚动保留；多出的旧版本在下次备份成功后自动清理，云端同步删旧包。')
-        .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
-    }
-
-    SectionCard({ title: '历史版本', hint: `${this.backupHistory.length} 份` }) {
-      if (this.backupHistory.length === 0) {
-        Text('完成一次备份后，会在这里按时间保留可恢复的版本。').fontSize(11).fontColor(AppColors.faint).width('100%')
-      } else {
-        Text(`历史版本 · ${this.backupHistory.length} 份 ${this.backupHistoryOpen ? '▾' : '▸'}`)
-          .fontSize(13).fontColor(AppColors.text).width('100%').padding({ top: 2, bottom: 2 })
-          .onClick(() => {
-            this.backupHistoryOpen = !this.backupHistoryOpen;
-          })
-        if (this.backupHistoryOpen) {
-          ForEach(this.backupHistory.slice(0, 12), (e: BackupEntry) => {
-            Row({ space: 8 }) {
-              Column({ space: 2 }) {
-                Text(e.at > 0 ? backupWhen(e.at) : e.name).fontSize(12).fontColor(AppColors.text)
-                Text(`${BackupHistory.human(e.bytes)} · ${e.name.endsWith('.zip.enc') ? '已加密' : '未加密'} · ${e.name.startsWith('resound-inc-') ? '增量包' : '完整包'}`)
-                  .fontSize(10).fontColor(AppColors.faint)
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-              Text('恢复').fontSize(12).fontColor(AppColors.primary)
-                .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-                .backgroundColor(AppColors.primarySoft).borderRadius(12)
-                .onClick(() => {
-                  this.pickBackupRestore(e);
-                })
-            }.width('100%').padding({ top: 5, bottom: 5 })
-          }, (e: BackupEntry) => `${e.name}_${e.at}`)
-          if (this.backupHistory.length > 12) {
-            Text(`仅列最近 12 份，共 ${this.backupHistory.length} 份；更完整的加密/导出/删除可去「备份历史」。`)
-              .fontSize(10).fontColor(AppColors.faint).width('100%')
-          }
-        }
-        if (this.backupRestoreName !== '') {
-          Column({ space: 8 }) {
-            Text(`从 ${this.backupRestoreAt > 0 ? backupWhen(this.backupRestoreAt) : this.backupRestoreName} 的版本恢复？`)
-              .fontSize(13).fontColor(AppColors.text).width('100%')
-            Text('会先自动备份当前数据，再用这份历史版本覆盖记忆库、整理结果与位置信息；音频不备份也不删除。恢复后需重启 App 生效。')
-              .fontSize(10).fontColor(AppColors.sub).width('100%').lineHeight(15)
-            if (this.backupRestoreEnc) {
-              TextInput({ placeholder: '输入这份备份的加密口令', text: this.backupRestorePass })
-                .height(36).width('100%').fontSize(13).type(InputType.Password)
-                .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-                .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-                .onChange((v: string) => {
-                  this.backupRestorePass = v;
-                })
-            }
-            Row({ space: 8 }) {
-              Button('取消').height(32).fontSize(12).layoutWeight(1)
-                .backgroundColor(AppColors.card).fontColor(AppColors.sub).borderRadius(16)
-                .enabled(!this.backupRestoreBusy)
-                .onClick(() => {
-                  this.cancelBackupRestore();
-                })
-              Button(this.backupRestoreBusy ? '恢复中…' : '确认恢复').height(32).fontSize(12).layoutWeight(1)
-                .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(16)
-                .enabled(!this.backupRestoreBusy)
-                .onClick(() => {
-                  this.doBackupRestore();
-                })
-            }.width('100%')
-            if (this.backupRestoreMsg !== '') {
-              Text(this.backupRestoreMsg).fontSize(11).fontColor(AppColors.sub).width('100%').lineHeight(16)
-            }
-          }.width('100%').padding(10).backgroundColor(AppColors.cardSoft).borderRadius(12)
-        }
-      }
-    }
-
-    SectionCard({ title: '坚果云 / WebDAV', hint: '备份与每日文档的云端目录' }) {
-      Text(this.nutSummary).fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(18)
-      Divider().color(AppColors.line)
-      Text('本机凭据（只存本机，不随安装包、备份或设置导出携带）').fontSize(10).fontColor(AppColors.faint).width('100%')
-      TextInput({ placeholder: 'WebDAV 地址', text: this.nutUrlInput })
-        .height(36).width('100%').fontSize(13)
-        .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-        .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.nutUrlInput = v;
-        })
-      TextInput({ placeholder: '坚果云账号（邮箱）', text: this.nutAccountInput })
-        .height(36).width('100%').fontSize(13).type(InputType.Email)
-        .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-        .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.nutAccountInput = v;
-        })
-      TextInput({ placeholder: '应用密码（已保存可留空沿用）', text: this.nutPasswordInput })
-        .height(36).width('100%').fontSize(13).type(InputType.Password)
-        .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-        .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-        .onChange((v: string) => {
-          this.nutPasswordInput = v;
-        })
-      Button('保存坚果云凭据').height(34).fontSize(12).width('100%')
-        .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)
-        .onClick(() => {
-          this.saveNutSecret();
-        })
-      Text('目录固定为 Resound-Memory / Resound-Backup，与涛声原版一致。')
-        .fontSize(9).fontColor(AppColors.faint).width('100%').lineHeight(14)
-      Button($r('app.string.ui_store_backup_hint')).height(34).fontSize(12).width('100%')
-        .backgroundColor(AppColors.blueSoft).fontColor(AppColors.blue).borderRadius(17)
-        .onClick(() => {
-          router.pushUrl({ url: 'pages/DataPage' });
-        })
-    }
-  }
-
   private advPreviewEvents(): WatchdogEvent[] {
     return this.advEvents.length > 8 ? this.advEvents.slice(0, 8) : this.advEvents;
   }
@@ -7651,8 +7371,6 @@ export struct SettingsView {
                 this.locationPage()
               } else if (this.page === 'night') {
                 this.nightPage()
-              } else if (this.page === 'backup') {
-                this.backupPage()
               } else if (this.page === 'advanced') {
                 this.advancedPage()
               }

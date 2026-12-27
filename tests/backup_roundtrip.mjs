@@ -1,0 +1,103 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import { harness, work, read, write, lines } from './backup_host.mjs'
+import { verifyCollections, fixture, day, time, fileId, secret } from './backup_fixture.mjs'
+
+export async function roundtrip(t,h,src,pass) {
+  const base=work(t), outer=work(t)
+  const archive=base+'/out.zip'
+  const bytes=await h.PortableBackup.write(src,base+'/export',archive,pass)
+  assert.equal(bytes,fs.statSync(archive).size)
+  await h.readZip(archive,outer,h.MAX_UNPACKED)
+  const restored=base+'/native'
+  const converted=await h.OrigRestore.convert({},outer,pass,base+'/verify',restored)
+  assert.equal(converted.ok,true,converted.err)
+  return {base,outer,restored,converted,archive}
+}
+
+for (const pass of ['',secret]) test('recover linked native records through '+(pass?'encrypted':'plain')+' volumes',async t=>{
+  const h=harness(), src=work(t)
+  fixture(h,src)
+  const {outer,restored,converted,archive}=await roundtrip(t,h,src,pass)
+  assert.equal(converted.events,1)
+  assert.equal(converted.transcripts,2)
+  assert.equal(converted.items,5)
+  assert.equal(converted.diary,1)
+  const row=lines(restored,'transcripts/'+day+'.jsonl')[1]
+  assert.equal(row.importId,fileId)
+  verifyCollections(restored,row,false,Boolean(pass))
+  assert.equal(row.text,'明天核对电池。')
+  const records=read(restored,'import-library.json').records
+  assert.equal(records[0].organize,false)
+  assert.equal(records[0].androidFingerprint,'777:'+'4'.repeat(64))
+  assert.equal(records[0].fingerprint,'3'.repeat(64))
+  const notes=read(restored,'import-notes/'+fileId+'.json')
+  assert.equal(notes.fingerprint,h.notesFingerprint(records,[row]))
+  assert.equal(notes.summary,'检查电池')
+  const todos=read(restored,'todos_state.json')
+  const item=read(restored,'items.json').find(x=>x.content==='核对电池')
+  assert.equal(row.id,item.rowId)
+  assert.deepEqual(todos.done,[item.id])
+  assert.ok(todos.accepted.includes(item.id))
+  assert.deepEqual(todos.strong,[item.id])
+  assert.deepEqual(todos.doneAt[item.id],'2026-04-12')
+  assert.equal(todos.manual[0].content,'手动添加')
+  assert.equal(todos.order[0],todos.manual[0].id)
+  assert.ok(todos.hidden.includes(todos.merged[item.id].ids[0]))
+  assert.equal(todos.ignored.length,1)
+  const event=read(restored,'digest/'+day+'.json').events[0]
+  assert.deepEqual([event.from,event.to,event.title,event.origTitle],[1,2,'样机测试','样机'])
+  assert.equal(read(restored,'stars.json')[0].to,2)
+  assert.equal(read(restored,'diary/'+day+'.json').sections[0].lines[0].eventId,1)
+  assert.equal(fs.existsSync(restored+'/asr_pending.json'),false)
+  assert.equal(fs.existsSync(restored+'/unrelated.json'),false)
+  if(pass) {
+    assert.equal(fs.existsSync(outer+'/resound-state.zip.enc'),true)
+    assert.equal(fs.existsSync(outer+'/resound-state.zip'),false)
+    assert.equal(fs.readFileSync(archive).includes(Buffer.from('明天核对')),false)
+    const bad=await h.OrigRestore.convert({},outer,'not-the-test-pass',work(t),work(t))
+    assert.equal(bad.ok,false)
+  }
+})
+
+test('do not silently skip missing, changed, or extra volumes',async t=>{
+  const h=harness(),src=work(t)
+  fixture(h,src)
+  const {outer}=await roundtrip(t,h,src,'')
+  const file=outer+'/days/resound-day-'+day+'.zip'
+  const saved=fs.readFileSync(file)
+  for(const change of [()=>fs.unlinkSync(file),()=>fs.writeFileSync(file,Buffer.alloc(saved.length)),()=>{
+    fs.writeFileSync(file,saved)
+    write(outer,'extra','extra')
+  }]) {
+    change()
+    const dest=work(t)
+    const result=await h.OrigRestore.convert({},outer,'',work(t),dest)
+    assert.equal(result.ok,false)
+    assert.deepEqual(fs.readdirSync(dest),[])
+  }
+})
+
+test('dates with no original audio or transcript keep their events',async t=>{
+  const h=harness(),src=work(t)
+  fixture(h,src)
+  fs.rmSync(src+'/transcripts',{recursive:true})
+  const {restored}=await roundtrip(t,h,src,'')
+  assert.equal(read(restored,'digest/'+day+'.json').events[0].title,'样机测试')
+})
+
+test('reject damaged rows and dangling references, preserve row metadata',async t=>{
+  const h=harness()
+  assert.equal(h.volumeDate(Date.parse('2026-09-16T16:00:00Z')),'2026-09-17')
+  assert.throws(()=>h.parseVolumeRow('{"table":"segments","values":{}}',false))
+  assert.throws(()=>h.parseVolumeRow('{"table":"things","values":{"id":1}}',false))
+  assert.throws(()=>h.parseVolumeRow('{"table":"things","values":{"id":1,"unexpected":true}}',true))
+  const wire=h.encodeVolumeRow('memory_events',{id:1,startAt:time,strategy:'manual'})
+  assert.equal(JSON.parse(wire).values.strategy,undefined)
+  assert.equal(h.parseVolumeRow(wire,false).values.strategy,'manual')
+  const rows=new h.RowStore()
+  rows.add('transcript_lines',{id:1,segmentId:2})
+  assert.throws(()=>rows.add('transcript_lines',{id:1,segmentId:2}))
+  assert.throws(()=>rows.verifyLinks())
+})

@@ -1,12 +1,6 @@
-/**
- * 原版 TaoSheng 备份 → 鸿蒙涛声 settings / 私有密钥映射。
- *
- * 原版 settings.json：{ group: { key: { type, value } } }
- * 原版 secrets.json ：{ store: { key: plainValue } }
- * 鸿蒙 settings.json：{ prefs: { key: value } }（由 RestorePending.importSettings 写入 taosheng_settings）
- * 鸿蒙 local_secrets.json / providers.json：只写本机沙箱，默认合并保留本机非空凭据。
- */
-import { LocalSecretsData } from './LocalSecrets';
+// 通用包只恢复可移植的偏好。联网、定位、推送、自动备份及其他本机授权由新设备决定。
+import { restoreProviders } from './backup/ProviderTransfer';
+import { Values } from './backup/VolumeSchema';
 
 function rec(v: Object | undefined | null): Record<string, Object> {
   if (v === undefined || v === null) {
@@ -127,19 +121,6 @@ function clockOf(minutes: number): string {
   return `${h < 10 ? '0' + h : '' + h}:${mm < 10 ? '0' + mm : '' + mm}`;
 }
 
-/** 原版转写来源 → 鸿蒙 asrSource（官方云端暂不做，非本地/豆包都归自建）。 */
-function mapAsrSource(v: string): string {
-  const s: string = v.toLowerCase();
-  if (s === 'local') {
-    return 'local';
-  }
-  if (s.indexOf('doubao') >= 0 || s.indexOf('official') >= 0) {
-    return 'doubao';
-  }
-  return 'custom';
-}
-
-/** 原版每日整理时间点（分钟数数组或 HH:MM）→ 鸿蒙 autoDigestTimes("HH:MM,...")。 */
 function mapDigestTimes(v: Object | undefined | null): string {
   if (v === undefined || v === null) {
     return '';
@@ -225,10 +206,8 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
   }
   const dMode: string = sStr(digest, 'digestMode', '');
   if (dMode === 'Interval') {
-    out['autoDigestTimer'] = true;
     out['autoDigestMode'] = 'interval';
   } else if (dMode === 'TimePoints') {
-    out['autoDigestTimer'] = true;
     out['autoDigestMode'] = 'time';
     const dTimes: string = mapDigestTimes(sv(digest, 'timePoints'));
     if (dTimes !== '') {
@@ -238,13 +217,9 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
 
   const tr: Record<string, Object> = group(settings, 'transcribe');
   const src: string = sStr(tr, 'source', '');
-  if (src !== '') {
-    out['asrSource'] = mapAsrSource(src);
-  }
-  const lang: string = sStr(tr, 'localLanguage', '');
-  if (lang !== '') {
-    out['localLang'] = lang;
-  }
+  if (src.toLowerCase() === 'local') out['asrSource'] = 'local';
+  const lang = sStr(tr, 'localLanguage', '');
+  if (['auto', 'zh', 'yue', 'en', 'ja', 'ko'].includes(lang)) out['localLang'] = lang;
   const tint: number | undefined = sNum(tr, 'interval');
   if (tint !== undefined && tint >= 5 && tint <= 240) {
     out['asrIntervalMin'] = Math.floor(tint);
@@ -257,29 +232,6 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
   if (twifi !== undefined) {
     out['asrWifiOnly'] = twifi;
   }
-  const dplan: boolean | undefined = sBool(tr, 'doubaoPlan');
-  if (dplan !== undefined) {
-    out['doubaoPlan'] = dplan;
-  }
-  const dfb: boolean | undefined = sBool(tr, 'doubaoFallback');
-  if (dfb !== undefined) {
-    out['doubaoFallback'] = dfb;
-  }
-  const customApi: string = sStr(tr, 'customApi', '').toLowerCase();
-  // 原版通义（Qwen）通道固定用完整地址模式，且地址/模型存在 qwenEndpoint/qwenModel 下。
-  const emodeRaw: string = sStr(tr, 'endpointMode', '').toLowerCase();
-  const emode: string = customApi === 'qwen' ? 'full' : emodeRaw;
-  if (emode === 'auto' || emode === 'full') {
-    out['asrUrlMode'] = emode;
-  }
-  if (customApi === 'qwen' || customApi === 'openai') {
-    out['asrApi'] = customApi;
-  }
-  const hotwords: Object | undefined = sv(tr, 'hotwords');
-  if (hotwords !== undefined && hotwords !== null) {
-    // hotwords.json 单独写；这里不重复塞 prefs
-  }
-
   const night: Record<string, Object> = group(settings, 'night');
   let ns: Record<string, Object> | undefined = parseObj(sv(night, 'settings'));
   if (ns === undefined) {
@@ -381,46 +333,8 @@ export function mapSettings(settings: Record<string, Object>): Record<string, Ob
   }
 
   const review: Record<string, Object> = group(settings, 'review');
-  const revPush: boolean | undefined = sBool(review, 'pushEnabled');
-  if (revPush !== undefined) {
-    out['autoPush'] = revPush;
-  }
-  const revAt: number | undefined = sNum(review, 'dailyAtMinutes');
-  if (revAt !== undefined && revAt >= 0 && revAt <= 1439 && revPush === true) {
-    out['autoPushAt'] = clockOf(revAt);
-  }
-
-  const diary: Record<string, Object> = group(settings, 'diary');
-  const cloud: boolean | undefined = sBool(diary, 'cloudSync');
-  if (cloud !== undefined) {
-    out['diaryCloudSync'] = cloud;
-  }
-
-  const loc: Record<string, Object> = group(settings, 'location');
-  const locOn: boolean | undefined = sBool(loc, 'enabled');
-  if (locOn !== undefined) {
-    out['locationOn'] = locOn;
-  }
-  const locLookup: boolean | undefined = sBool(loc, 'lookup');
-  if (locLookup !== undefined) {
-    out['locationLookup'] = locLookup;
-  }
-
-  const backup: Record<string, Object> = group(settings, 'backup');
-  const bEnabled: boolean | undefined = sBool(backup, 'enabled');
-  if (bEnabled !== undefined) {
-    out['autoBackupV2'] = bEnabled;
-  }
-  const bKeep: number | undefined = sNum(backup, 'keep');
-  if (bKeep !== undefined && bKeep > 0 && bKeep <= 365) {
-    out['backupKeep'] = Math.floor(bKeep);
-  }
-
-  const capture: Record<string, Object> = group(settings, 'capture');
-  const capAuto: boolean | undefined = sBool(capture, 'autoStart');
-  if (capAuto !== undefined) {
-    out['autoStart'] = capAuto;
-  }
+  const revAt = sNum(review, 'dailyAtMinutes');
+  if (revAt !== undefined && revAt >= 0 && revAt <= 1439) out['autoPushAt'] = clockOf(revAt);
   return out;
 }
 
@@ -484,151 +398,33 @@ export function mapEnvSound(settings: Record<string, Object>): string {
   out['showInSummaries'] = showIn !== undefined ? showIn : true;
   return JSON.stringify(out);
 }
-function pickTranscribeSecret(sec: Record<string, Object>, tr: Record<string, Object>): string {
-  const custom: string = text(sec['customEncryptedKey']).trim();
-  const qwen: string = text(sec['qwenEncryptedKey']).trim();
-  const legacy: string = text(sec['encryptedKey']).trim();
-  const plan: string = text(sec['planEncryptedKey']).trim();
-  const api: string = text(sv(tr, 'customApi')).toLowerCase();
-  const source: string = mapAsrSource(text(sv(tr, 'source')));
-  if (source === 'doubao') {
-    return plan !== '' ? plan : (legacy !== '' ? legacy : (custom !== '' ? custom : qwen));
-  }
-  if (api === 'qwen' && qwen !== '') {
-    return qwen;
-  }
-  if (custom !== '') {
-    return custom;
-  }
-  return legacy !== '' ? legacy : qwen;
+export function mapMarks(settings: Values): string {
+  const marks = group(settings, 'marks');
+  const before = sNum(marks, 'beforeMillis');
+  const after = sNum(marks, 'afterMillis');
+  if (before === undefined && after === undefined) return '';
+  const prefs: Record<string, Object> = {
+    'beforeMs': before && before >= 30000 && before <= 600000 ? Math.floor(before) : 120000,
+    'afterMs': after && after >= 30000 && after <= 600000 ? Math.floor(after) : 60000
+  };
+  return JSON.stringify(prefs);
 }
 
 export interface ConvertedSecrets {
-  local: LocalSecretsData;
   providersJson: string;
   hotwordsJson: string;
-  hasAny: boolean;
   secretCount: number;
 }
 
-/** 原版 secrets + 设置 → 鸿蒙本机私有文件内容（仅在用户显式恢复原版备份时迁移）。 */
-export function buildSecrets(settings: Record<string, Object>, secrets: Record<string, Object>): ConvertedSecrets {
-  const local: LocalSecretsData = {
-    asr: { endpoint: '', model: 'sensevoice-small', apiKey: '', appTag: 'harmony', headers: [] },
-    doubaoHeaders: [],
-    minimax: { baseUrl: 'https://api.minimax.cn/v1', model: 'MiniMax-M3.1-Flash', apiKey: '' },
-    ark: { baseUrl: 'https://ark.cn-beijing.volces.com/api/plan/v3', model: 'ark-code-latest', apiKey: '' },
-    nutstore: { url: 'https://dav.jianguoyun.com', account: '', password: '', memoryRoot: '', backupRoot: '' },
-    amap: { baseUrl: 'https://restapi.amap.com/v3/geocode/regeo', webKey: '' },
-  };
-  let count: number = 0;
-
-  const tr: Record<string, Object> = group(settings, 'transcribe');
-  const trSec: Record<string, Object> = rec(secrets['transcribe']);
-  const asrKey: string = pickTranscribeSecret(trSec, tr);
-  if (asrKey !== '') {
-    local.asr.apiKey = asrKey;
-    count++;
+export function buildSecrets(settings: Values, secrets: Values): ConvertedSecrets {
+  const tr = group(settings, 'transcribe');
+  const provider = group(settings, 'llm-providers');
+  const items = restoreProviders(sStr(provider, 'saved'), sStr(provider, 'activeId'), rec(secrets['digest-secrets']));
+  let providersJson = '';
+  if (items.length > 0) {
+    const doc: Record<string, Object> = { 'primary': items[0].id, 'items': items };
+    providersJson = JSON.stringify(doc);
   }
-  const qwenApi: boolean = text(sv(tr, 'customApi')).toLowerCase() === 'qwen';
-  let source: string = text(sv(tr, qwenApi ? 'qwenEndpoint' : 'endpoint')).trim();
-  if (source === '' && qwenApi) {
-    source = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
-  }
-  if (source !== '' && source.substring(0, 4) === 'http') {
-    local.asr.endpoint = source;
-  }
-  let model: string = text(sv(tr, qwenApi ? 'qwenModel' : 'model')).trim();
-  if (model === '' && qwenApi) {
-    model = 'qwen-audio-3.1-asr-flash';
-  }
-  if (model !== '') {
-    local.asr.model = model;
-  }
-
-  const locSec: Record<string, Object> = rec(secrets['location-secrets']);
-  const amap: string = text(locSec['amap']).trim();
-  if (amap !== '') {
-    local.amap.webKey = amap;
-    count++;
-  }
-
-  const backup: Record<string, Object> = group(settings, 'backup');
-  const bSec: Record<string, Object> = rec(secrets['backup-secrets']);
-  const acc: string = text(sv(backup, 'account')).trim();
-  const pwd: string = text(bSec['password']).trim() !== '' ? text(bSec['password']).trim() : text(bSec['webDavPassword']).trim();
-  if (acc !== '') {
-    local.nutstore.account = acc;
-  }
-  if (pwd !== '') {
-    local.nutstore.password = pwd;
-    count++;
-  }
-  const bUrl: string = text(sv(backup, 'url')).trim();
-  if (bUrl !== '' && bUrl.substring(0, 4) === 'http') {
-    local.nutstore.url = bUrl;
-  }
-
-  const dSec: Record<string, Object> = rec(secrets['digest-secrets']);
-  const providerSaved: string = text(sv(group(settings, 'llm-providers'), 'saved')).trim();
-  const activeId: string = text(sv(group(settings, 'llm-providers'), 'activeId')).trim();
-  const providers: Record<string, Object>[] = [];
-  if (providerSaved !== '') {
-    try {
-      const arr: Object[] = JSON.parse(providerSaved) as Object[];
-      if (Array.isArray(arr)) {
-        for (let i = 0; i < arr.length; i++) {
-          const o: Record<string, Object> = rec(arr[i]);
-          const id: string = text(o['id']).trim();
-          if (id === '' || id === 'official') {
-            continue;
-          }
-          const name: string = text(o['name']).trim() !== '' ? text(o['name']).trim() : id;
-          const baseUrl: string = text(o['baseUrl']).trim();
-          const mdl: string = text(o['model']).trim();
-          const key: string = text(dSec[`key-${id}`]).trim();
-          if (key !== '') {
-            count++;
-          }
-          if (id === 'minimax' && key !== '') {
-            local.minimax.apiKey = key;
-            if (baseUrl !== '') {
-              local.minimax.baseUrl = baseUrl;
-            }
-            if (mdl !== '') {
-              local.minimax.model = mdl;
-            }
-          } else if (id === 'ark' && key !== '') {
-            local.ark.apiKey = key;
-            if (baseUrl !== '') {
-              local.ark.baseUrl = baseUrl;
-            }
-            if (mdl !== '') {
-              local.ark.model = mdl;
-            }
-          }
-          const item: Record<string, Object> = {};
-          item['id'] = id;
-          item['name'] = name;
-          item['baseUrl'] = baseUrl;
-          item['apiKey'] = key;
-          item['model'] = mdl;
-          item['enabled'] = true;
-          providers.push(item);
-        }
-      }
-    } catch (e) {
-      // 保存的 provider 列表损坏：不阻断其他数据导入
-    }
-  }
-  let providersJson: string = '';
-  if (providers.length > 0) {
-    const pf: Record<string, Object> = {};
-    pf['primary'] = activeId;
-    pf['items'] = providers;
-    providersJson = JSON.stringify(pf);
-  }
-
   const hotRaw: Object | undefined = sv(tr, 'hotwords');
   let hotJson: string = '';
   if (hotRaw !== undefined && hotRaw !== null) {
@@ -655,10 +451,8 @@ export function buildSecrets(settings: Record<string, Object>, secrets: Record<s
     }
   }
   return {
-    local: local,
     providersJson: providersJson,
     hotwordsJson: hotJson,
-    hasAny: count > 0,
-    secretCount: count,
+    secretCount: items.length,
   };
 }

@@ -36,6 +36,14 @@ function log(k: string, v: string | number): void {
 }
 
 export interface DigestEvent {
+  /** 原事件标识只用于恢复明确的跨天关联。重新整理产生的新事件不继承。 */
+  sourceEventId?: number;
+  important?: boolean;
+  emotion?: string;
+  intensity?: number;
+  createdAt?: number;
+  model?: string;
+  strategy?: string;
   from: number;
   to: number;
   scene: string;
