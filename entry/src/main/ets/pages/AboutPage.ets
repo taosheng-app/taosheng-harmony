@@ -194,6 +194,10 @@ struct AboutPage {
                 Text($r('app.string.ui_ab_recent'))
                   .fontSize(11).fontColor(AppColors.danger).width('100%')
               }
+              Button($r('app.string.ui_feedback')).height(44).fontSize(15).width('100%')
+                .backgroundColor(AppColors.action).fontColor(AppColors.onAction).onClick(() => {
+                  router.pushUrl({ url: 'pages/FeedbackPage', params: { 'source': this.unreadCrash ? 'crash' : 'settings' } });
+                })
               Button(this.busy ? $r('app.string.ui_ab_exporting') : $r('app.string.ui_ab_export'))
                 .height(34).fontSize(12).width('100%')
                 .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(17)

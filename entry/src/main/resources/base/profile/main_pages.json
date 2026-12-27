@@ -18,6 +18,7 @@
     "pages/PromptPage",
     "pages/ProviderPage",
     "pages/UpdatePage",
+    "pages/FeedbackPage",
     "pages/AboutPage",
     "pages/QuietPage",
     "pages/AudioExportPage",

@@ -57,6 +57,7 @@ export class SettingsTints {
   static readonly push: string = '#3B82C4';
   static readonly backup: string = '#34A853';
   static readonly look: string = '#8E8E93';
+  static readonly feedback: string = '#6F8F86';
   static readonly update: string = '#7A8794';
   static readonly about: string = '#9A8F86';
   static readonly advanced: string = '#636366';

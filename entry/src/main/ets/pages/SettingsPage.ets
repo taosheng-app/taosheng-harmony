@@ -200,6 +200,7 @@ export struct SettingsView {
   @StorageProp('shellReselectSeq') @Watch('onReselect') reselectSeq: number = 0;
   @StorageProp('shellReselectTab') reselectTab: number = 0;
   /** 当前外观偏好：System/Light/Dark，与首页主题胶囊共用 ThemeManager。 */
+  @StorageProp('feedbackUnread') feedbackUnread: boolean = false;
   @StorageProp('appUpdateReady') updateReady: boolean = false;
   @StorageProp('appThemeMode') themeMode: string = 'System';
   /** 当前解析后的深浅色：给原版矢量图标/搜索图标等 Canvas 色值用。 */
@@ -3412,8 +3413,10 @@ export struct SettingsView {
         // 注意：@Builder 按值参数不会响应状态变化；录音管理行必须在 Builder 内直接读 this.listeningNow/autoStart，
         // 否则进页或录音启停后右侧仍停在旧的「启动即录」，直到整块列表重建。
         Text(dynamicListen ? (this.listeningNow ? $r('app.string.ui_listening') : (this.autoStart ? $r('app.string.ui_auto_start') : $r('app.string.ui_disabled'))) :
-          (glyph === SettingsGlyph.Up && this.updateReady ? $r('app.string.ui_up_ready') : value))
-          .fontSize(13).fontColor(glyph === SettingsGlyph.Up && this.updateReady ? AppColors.primary : AppColors.faint).maxLines(1)
+          (glyph === SettingsGlyph.Up && this.updateReady ? $r('app.string.ui_up_ready') :
+            glyph === SettingsGlyph.Chat && this.feedbackUnread ? $r('app.string.ui_fb_received') : value))
+          .fontSize(13).fontColor((glyph === SettingsGlyph.Up && this.updateReady) ||
+            (glyph === SettingsGlyph.Chat && this.feedbackUnread) ? AppColors.primary : AppColors.faint).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .textAlign(TextAlign.End).layoutWeight(1).margin({ left: 12 })
         Text('›').fontSize(16).fontColor(AppColors.faint).margin({ left: 8 })
@@ -3680,6 +3683,8 @@ export struct SettingsView {
     Column() {
       this.groupTitle($r('app.string.ui_settings_help'))
       Column() {
+        this.menuRow(SettingsGlyph.Chat, SettingsTints.feedback, $r('app.string.ui_feedback'),
+          '', true, () => { router.pushUrl({ url: 'pages/FeedbackPage' }); })
         this.menuRow(SettingsGlyph.Tool, SettingsTints.advanced, $r('app.string.ui_advanced'),
           $r('app.string.ui_diagnostics_hint'), true, () => {
           this.page = 'advanced';

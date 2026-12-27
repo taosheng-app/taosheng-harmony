@@ -27,6 +27,7 @@ import { ItemSheetHost } from '../common/ItemSheet';
 import { ItemSheetReq, ItemSheetStore } from '../common/ItemSheetStore';
 import { ShellNav, SHELL_TAB_ASK, SHELL_TAB_MEMORY, SHELL_TAB_SETTINGS, SHELL_TAB_TODAY, SHELL_TAB_TODO } from '../common/ShellNav';
 import { Runtime } from '../core/Runtime';
+import { FeedbackInbox } from '../core/feedback/FeedbackInbox';
 import { AppUpdates } from '../core/update/AppUpdates';
 import { AppFlags, Settings } from '../core/Settings';
 import { allAllowed } from '../platform/Permission';
@@ -136,7 +137,7 @@ struct MainShell {
     } else {
       this.runtimeStarted = true;
       this.openIncoming();
-      this.checkForUpdates();
+      this.checkForegroundServices();
     }
     this.ensureVisible(this.curTab);
     this.prewarmTabs();
@@ -338,12 +339,14 @@ struct MainShell {
     this.showSeq++;
     this.openIncoming();
     this.logPageShow();
-    this.checkForUpdates();
+    this.checkForegroundServices();
   }
 
-  private checkForUpdates(): void {
+  private checkForegroundServices(): void {
     if (this.guideStep < 0 && AppFlags.onboarded && !Runtime.selftest && !Runtime.autoStartForce) {
-      AppUpdates.check(getContext(this) as common.UIAbilityContext, false);
+      const ctx = getContext(this) as common.UIAbilityContext;
+      AppUpdates.check(ctx, false);
+      FeedbackInbox.foreground(ctx);
     }
   }
 

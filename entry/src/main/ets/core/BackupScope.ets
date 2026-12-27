@@ -27,6 +27,7 @@ export const SETTINGS_EXPORT_NAME: string = 'settings.json';
 
 /** filesDir 下的一级排除目录（备份产物、暂存、导出、崩溃/用量等）。 */
 const EXCLUDE_TOP_DIRS: Set<string> = new Set<string>([
+  'device-private',          // 设备身份、反馈草稿、连接凭据从不随备份迁移
   'redo-pending',
   'import-pending',
   'import-inbox',
@@ -147,7 +148,7 @@ export class BackupScope {
   /** 接收授权、任务和事务与原设备上的文件绑定。旧备份也不能将这些文件带回队列。 */
   static deviceQueue(rel: string): boolean {
     const name = BackupScope.normalize(rel);
-    return /^(?:import-inbox|import-pending|imports|redo-pending)(?:\/|$)/.test(name) ||
+    return /^(?:device-private|import-inbox|import-pending|imports|redo-pending)(?:\/|$)/.test(name) ||
       /^(?:asr_pending\.json|asr_failed\.jsonl|import-folders\.json|redo_snapshot\.json)(?:\..*)?$/.test(name) ||
       /^import-library\.json\./.test(name) ||
       (name.startsWith('import-notes/') && !/^import-notes\/\d{13,15}\.json$/.test(name));

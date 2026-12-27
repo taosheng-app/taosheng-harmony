@@ -1150,7 +1150,7 @@ export struct RecordView {
       const d: Date = new Date(unread.at);
       const hh: string = d.getHours() < 10 ? `0${d.getHours()}` : `${d.getHours()}`;
       const mm: string = d.getMinutes() < 10 ? `0${d.getMinutes()}` : `${d.getMinutes()}`;
-      this.crashBanner = `涛声上次意外退出了（${hh}:${mm}）`;
+      this.crashBanner = UiLanguage.text($r('app.string.ui_fb_crash'), [hh + ':' + mm]);
       log('crash_notice', unread.at);
     } catch (e) {
       log('crash_notice_error', `${e}`);
@@ -1432,6 +1432,12 @@ export struct RecordView {
       return;
     }
     Runtime.widgetPage = '';
+    if (page === 'feedback') {
+      if (router.getState()?.name !== 'FeedbackPage') {
+        router.pushUrl({ url: 'pages/FeedbackPage' }).catch(() => {});
+      }
+      return;
+    }
     if (page === 'memory' || page === 'memoryAdd' || page === 'todo' || page === 'pending') {
       ShellNav.requestMemory({ goTab: 1, quickTodo: page === 'memoryAdd' ? 'true' : 'false' });
     } else if (page === 'transcript') {
@@ -10227,7 +10233,7 @@ export struct RecordView {
             .onClick(() => {
               this.finishBanner();
             })
-          Button('知道了').height(30).fontSize(11).padding({ left: 10, right: 10 })
+          Button($r('app.string.ui_dismiss')).height(30).fontSize(11).padding({ left: 10, right: 10 })
             .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub)
             .onClick(() => {
               this.dueBanner = '';
@@ -10242,15 +10248,17 @@ export struct RecordView {
         Row({ space: 8 }) {
           Column({ space: 2 }) {
             Text(this.crashBanner).fontSize(12).fontColor(AppColors.text).maxLines(2)
-            Text('导出诊断包发给开发，方便查原因').fontSize(10).fontColor(AppColors.sub)
-          }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-          Button(this.crashBusy ? '生成中…' : '导出')
+            Text($r('app.string.ui_fb_crash_link')).fontSize(11).fontColor(AppColors.primary)
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start).onClick(() => {
+            router.pushUrl({ url: 'pages/FeedbackPage', params: { 'source': 'crash' } });
+          })
+          Button(this.crashBusy ? $r('app.string.ui_fb_preparing') : $r('app.string.ui_export'))
             .height(30).fontSize(11).padding({ left: 10, right: 10 })
             .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent)
             .onClick(() => {
               this.exportCrashDiag();
             })
-          Button('知道了').height(30).fontSize(11).padding({ left: 10, right: 10 })
+          Button($r('app.string.ui_dismiss')).height(30).fontSize(11).padding({ left: 10, right: 10 })
             .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub)
             .onClick(() => {
               const ctx = getContext() as common.UIAbilityContext;

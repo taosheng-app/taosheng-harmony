@@ -13,6 +13,7 @@ from fetch_models import CHUNK, GROUPS, REPO_ROOT
 
 DEFAULT_HAP = REPO_ROOT / "entry/build/default/outputs/default/entry-default-unsigned.hap"
 BUNDLE = "app.resound.hmos"
+EXPECTED_SPKI_SHA256 = "64da2502096a56ac4db43d1013dd2050b0d6f2446a86579a0880c2227b52f72f"
 RUNTIME_FILES = (
     "ets/modules.abc",
     "ets/widgets.abc",
@@ -34,6 +35,10 @@ def check_hap(path: Path) -> None:
         for name in RUNTIME_FILES:
             if hap.getinfo(name).file_size == 0:
                 raise ValueError(f"{name} 为空")
+        key = bytes.fromhex(hap.read("resources/rawfile/device-cards-public-key.hex").decode().strip())
+        if hashlib.sha256(key).hexdigest() != EXPECTED_SPKI_SHA256:
+            raise ValueError("服务配置验签公钥与客户端约定不符")
+        print("OK  服务配置验签公钥")
         check_languages(hap)
         for group in GROUPS:
             for model in group.files:

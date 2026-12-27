@@ -17,7 +17,9 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
-import { BuildInfo, RELEASES_URL } from './BuildInfo';
+import { BuildInfo } from './BuildInfo';
+import { AppUpdates } from './update/AppUpdates';
+import { ImportLibrary } from './imports/ImportLibrary';
 import { CrashLog, RunMark } from './CrashLog';
 import { SleepSession, SleepStore } from './SleepStore';
 import { Runtime } from './Runtime';
@@ -654,13 +656,25 @@ export class ProblemReport {
     return lines.join('\n');
   }
 
-  private static buildUpdateDiag(): string {
-    const lines: string[] = [];
-    lines.push('鸿蒙版不内置下载安装器；检查更新只打开跳转链接：');
-    lines.push(RELEASES_URL);
-    lines.push(`当前 ${BuildInfo.label()} · 最新构建条目=${BuildInfo.latestBuild()}`);
-    lines.push('最近检查记录：本地不记录检查历史');
-    return lines.join('\n');
+  private static buildUpdateDiag(ctx: common.Context): string {
+    const latest = AppUpdates.last(ctx);
+    return [
+      `当前 ${BuildInfo.label()} · 华为应用市场`,
+      `自动检查=${AppUpdates.enabled(ctx)}`,
+      `检查结果=${latest.state} · 上次检查=${latest.checkedAt}`
+    ].join('\n');
+  }
+
+  private static buildImportsDiag(ctx: common.Context): string {
+    try {
+      const records = ImportLibrary.load(ctx);
+      const folder = records.filter(row => row.folderId !== '');
+      const failures = records.filter(row => row.state === 'failed' || row.sourceFailed === true);
+      const imported = records.filter(row => row.state === 'imported');
+      return `全部=${records.length} · 目录=${folder.length} · 已导入=${imported.length} · 失败=${failures.length}`;
+    } catch (_) {
+      return '导入记录读取失败';
+    }
   }
 
   private static buildStorageDiag(usage: StorageUsage): string {
@@ -804,12 +818,12 @@ export class ProblemReport {
     lines.push(ProblemReport.buildPush(ctx));
 
     lines.push('');
-    lines.push('文件夹导入失败（最近 30 条，不含文件名）');
-    lines.push('（鸿蒙版没有文件夹导入功能）');
+    lines.push('录音导入（不含路径和文件名）');
+    lines.push(ProblemReport.buildImportsDiag(ctx));
 
     lines.push('');
-    lines.push('更新诊断（下载安装最近 80 行 + 检查最近 6 次）');
-    lines.push(ProblemReport.buildUpdateDiag());
+    lines.push('应用市场更新检查');
+    lines.push(ProblemReport.buildUpdateDiag(ctx));
 
     lines.push('');
     lines.push('备份诊断（最近 50 行，含成功耗时）');

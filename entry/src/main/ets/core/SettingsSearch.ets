@@ -106,6 +106,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   toRoute('屏幕时间', '线索', 'pages/ScreenTimePage', '屏幕用时 应用使用时长 播放记录 安卓历史 Screen time Usage Playback'),
   toRoute('存储空间', '通用', 'pages/StoragePage', '录音占用 原声保留 清理 缓存 安全副本 空间 Storage Cache Recordings'),
   toRoute('备份历史/加密/恢复', '备份恢复', 'pages/DataPage', '备份历史 加密 口令 恢复 还原 换机 导入 导出 zip'),
+  toRoute('问题反馈', '帮助与关于', 'pages/FeedbackPage', '反馈 回复 消息 提交问题 建议 截图 feedback support'),
   inPage('高级诊断', '帮助与关于', 'advanced', '隐私 诊断 隐私与诊断 删除 这段别记 重建归档 维护 每日统计 守护记录 导出问题记录'),
   inPage('整理要求', '高级诊断', 'advanced', '提示词 整理指令 模型 整理要求'),
   inPage('每日统计', '高级诊断', 'advanced', '人声时长 录音片段 服务在跑 被关掉 已恢复 漏录 耗电'),
