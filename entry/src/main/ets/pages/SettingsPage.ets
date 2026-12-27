@@ -7,7 +7,6 @@ import { inputMethod } from '@kit.IMEKit';
 import { common, Permissions } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { http } from '@kit.NetworkKit';
-import { picker } from '@kit.CoreFileKit';
 import { Digest } from '../core/Digest';
 import { Hotwords } from '../core/Hotwords';
 import { CloudAsr } from '../core/CloudAsr';
@@ -61,7 +60,6 @@ import { Usage, UsageStats, UsageWindow, UsagePurpose } from '../core/Usage';
 import { Pause } from '../core/Pause';
 import { Quiet } from '../core/Quiet';
 import { PendingJob, SegmentStore } from '../core/SegmentStore';
-import { enqueueImportedAudio } from '../core/AudioImport';
 import { ACT_START, Widget } from '../core/Widget';
 import { emptyHealthReport, factsText, healthReport, HealthInputs, HealthIssue, HealthReport,
   HealthSeverity, STALE_PENDING_MS } from '../core/SettingsHealth';
@@ -409,7 +407,6 @@ export struct SettingsView {
   @State hdrDirty: boolean = false;
   @State hdrMsg: string = '';
   @State asrActionMsg: string = '';
-  @State importingAudio: boolean = false;
   @State asrCapability: string = '';
   @State asrPulling: boolean = false;
   @State asrModelList: string[] = [];
@@ -1668,35 +1665,6 @@ export struct SettingsView {
     }
     this.asrUiFailed = AsrQueue.countFailed(getContext() as common.UIAbilityContext);
     this.asrActionMsg = '已忽略没转成功的录音';
-  }
-
-  /** #247 导入录音：系统文件选择器选一段音频，复制进应用私有目录并排进转写队列。 */
-  private async importAudio(): Promise<void> {
-    if (this.importingAudio) {
-      return;
-    }
-    const ctx = getContext() as common.UIAbilityContext;
-    this.importingAudio = true;
-    this.asrActionMsg = '';
-    try {
-      const opts: picker.DocumentSelectOptions = new picker.DocumentSelectOptions();
-      opts.maxSelectNumber = 1;
-      opts.fileSuffixFilters = ['录音|.wav,.m4a,.mp3,.ogg'];
-      const p: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
-      const urls: string[] = await p.select(opts);
-      if (urls.length === 0) {
-        return;
-      }
-      await enqueueImportedAudio(ctx, urls[0]);
-      const ready: boolean = Runtime.asrHook !== null && Runtime.asrHook('reload');
-      this.asrActionMsg = ready ? '已将 1 段录音加入转写队列' : '录音已保存，请重新打开应用加载转写队列';
-      this.refreshAsrUi();
-    } catch (e) {
-      const be: Error = e as Error;
-      this.asrActionMsg = `导入没成功：${be.message}`;
-    } finally {
-      this.importingAudio = false;
-    }
   }
 
   private loadHeadersForSource(ctx: common.UIAbilityContext): void {
@@ -4328,12 +4296,9 @@ export struct SettingsView {
           .onClick(() => {
             this.tapAsrNow();
           })
-        Button(this.importingAudio ? '正在导入…' : '导入录音').height(34).fontSize(12)
-          .enabled(!this.importingAudio)
+        Button($r('app.string.ui_imp_title')).height(34).fontSize(12)
           .backgroundColor(AppColors.cardSoft).fontColor(AppColors.text).borderRadius(17)
-          .onClick(() => {
-            this.importAudio();
-          })
+          .onClick(() => { router.pushUrl({ url: 'pages/ImportPage' }); })
       }.width('100%')
       if (this.asrUiFailed > 0 && !this.asrUiRunning) {
         Row({ space: 8 }) {

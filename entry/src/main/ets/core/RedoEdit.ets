@@ -3,7 +3,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { AtomicFile } from './AtomicFile';
 import { DigestEvent, DigestItem, DigestDoneHint } from './Digest';
 import { MemoryStore, StoredItem, TodoState } from './MemoryStore';
-import { REDO_SNAPSHOT, RedoJournal, RedoWrite } from './RedoJournal';
+import { AtomicBatch, BatchWrite } from './AtomicBatch';
+import { REDO_SNAPSHOT, RedoJournal } from './RedoJournal';
 import { RedoPositions, RedoRows } from './RedoRows';
 import { SegmentStore, TranscriptRow } from './SegmentStore';
 import { StarRec } from './Stars';
@@ -306,7 +307,7 @@ export class RedoEdit {
   }
 
   private persist(snapshot?: string, writeRows: boolean = this.fresh.length > 0): void {
-    const writes: RedoWrite[] = [];
+    const writes: BatchWrite[] = [];
     if (writeRows) {
       writes.push({ name: `transcripts/${this.day}.jsonl`, text: encodeRows(this.rows) });
     }
@@ -320,7 +321,7 @@ export class RedoEdit {
       writes.push({ name: 'items.json', text: JSON.stringify(this.otherItems.concat(this.archive)) });
     }
     writes.push({ name: REDO_SNAPSHOT, text: snapshot });
-    RedoJournal.commit(this.ctx, this.day, writes);
+    AtomicBatch.commit(this.ctx, this.day, writes);
     SegmentStore.dropTranscriptCache(this.day);
   }
 

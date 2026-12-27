@@ -87,3 +87,15 @@ export function vadFront(handle: object): object;
 export function vadPop(handle: object): void;
 export function vadFlush(handle: object): void;
 export function vadDestroy(handle: object): void;
+
+/** 只读 fd，目标目录为空时仅获取元数据。解码产物是分段的单声道 16 kHz PCM16 WAV。 */
+export interface RecordingInfo {
+  code: number;
+  count: number;
+  rate: number;
+  channels: number;
+  durationMs: number;
+  created: string;
+}
+
+export const readRecording: (fd: number, directory: string) => Promise<RecordingInfo>;

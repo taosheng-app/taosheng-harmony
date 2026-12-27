@@ -5,6 +5,7 @@
  * /dav/Resound-Backup/（与涛声原版一致），测试包才用 /dav/Resound-Test-Backup/。
  * 音频段不进备份（与原版一致）。
  */
+import { ImportArchive, IMPORT_INDEX } from './imports/ImportArchive';
 import { FileUse } from './FileUse';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
@@ -449,7 +450,8 @@ export class Backup {
    * #263：拷贝+哈希+段索引整段进 TaskPool（BackupStage）；主线程只做列目录（~131ms）+ settings/README。
    * TaskPool 不可用时退回下面的主线程路径（口径完全一致，备份功能不会因此失效）。
    */
-  static async stageUserData(ctx: common.Context, staging: string, encrypted: boolean): Promise<StageData> {
+  static async stageUserData(ctx: common.Context, staging: string, encrypted: boolean,
+    rollbackOnly: boolean = false): Promise<StageData> {
     BackupDelta.ensureDir(`${staging}/segments`);
     const files: ManifestFile[] = [];
     let hasSecrets: boolean = false;
@@ -461,6 +463,14 @@ export class Backup {
     }
 
     // 在任务池开始前做一致快照，防止清单复制后、取密钥前恰好有人修改了服务商。
+    // 回滚快照要精确还原本机待确认记录。日常备份只收已完成的历史，绝不跨设备恢复上传意图。
+    const importIndex = rels.indexOf(IMPORT_INDEX);
+    if (importIndex >= 0 && !rollbackOnly) {
+      rels.splice(importIndex, 1);
+      const staged = `${staging}/${IMPORT_INDEX}`;
+      Backup.writeText(staged, ImportArchive.exportHistory(ctx));
+      files.push(Backup.manifestOf(staged, IMPORT_INDEX));
+    }
     const providerIndex: number = rels.indexOf('providers.json');
     if (encrypted && providerIndex >= 0) {
       const rel: string = rels[providerIndex];
@@ -566,7 +576,7 @@ export class Backup {
       BackupDelta.ensureDir(root);
       const encrypted: boolean = pass !== '';
       Backup.reset(stage);
-      const staged: StageData = await Backup.stageUserData(ctx, stage, encrypted);
+      const staged: StageData = await Backup.stageUserData(ctx, stage, encrypted, true);
       const now: number = Date.now();
       const manifest: Manifest = {
         format: 1,

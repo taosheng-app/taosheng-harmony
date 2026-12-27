@@ -21,6 +21,7 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Backup } from './Backup';
+import { ImportArchive, IMPORT_INDEX } from './imports/ImportArchive';
 import { BackupScope, BACKUP_SCOPE_VERSION, SETTINGS_EXPORT_NAME } from './BackupScope';
 import { RestoreJournal, JournalData } from './RestoreJournal';
 import { LocationStore } from './LocationStore';
@@ -344,7 +345,7 @@ export class RestorePending {
     let hasSettings: boolean = false;
     for (let i = 0; i < mf.files.length; i++) {
       const f: PendingFile = mf.files[i];
-      if (!BackupScope.isSafeRelPath(f.path)) {
+      if (!BackupScope.isSafeRelPath(f.path) || BackupScope.deviceQueue(f.path)) {
         continue;
       }
       keep.add(f.path);
@@ -385,7 +386,10 @@ export class RestorePending {
         const existed: boolean = fileIo.accessSync(dst);
         let payload: string = '';
         let useText: boolean = false;
-        if (!desc.replaceSecrets && BackupScope.isSensitive(rel) && existed) {
+        if (rel === IMPORT_INDEX) {
+          payload = ImportArchive.mergeHistory(ctx, fileIo.readTextSync(src));
+          useText = true;
+        } else if (!desc.replaceSecrets && BackupScope.isSensitive(rel) && existed) {
           const localText: string = fileIo.readTextSync(dst);
           const incomingText: string = fileIo.readTextSync(src);
           payload = RestorePending.mergeSecretJson(localText, incomingText, false);
@@ -410,7 +414,8 @@ export class RestorePending {
       // 2) 镜像删除：受管但不在恢复清单里的旧文件（旧字节已在快照，journal 先记账）。
       for (let i = 0; i < deleteCandidates.length; i++) {
         const rel: string = deleteCandidates[i];
-        if (keep.has(rel)) {
+        // 不含导入历史的早期备份不能删除本机正在处理的文件和待确认记录。
+        if (keep.has(rel) || rel === IMPORT_INDEX || (!keep.has(IMPORT_INDEX) && rel.startsWith('import-notes/'))) {
           continue;
         }
         if (rel === SETTINGS_EXPORT_NAME) {

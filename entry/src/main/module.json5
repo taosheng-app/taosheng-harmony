@@ -35,6 +35,13 @@
             "actions": [
               "action.system.home"
             ]
+          },
+          {
+            "actions": ["ohos.want.action.sendData"],
+            "uris": [
+              { "scheme": "file", "utd": "general.audio", "maxFileSupported": 50 },
+              { "scheme": "file", "utd": "general.video", "maxFileSupported": 50 }
+            ]
           }
         ]
       }
@@ -69,6 +76,9 @@
       }
     ],
     "requestPermissions": [
+      {
+        "name": "ohos.permission.FILE_ACCESS_PERSIST"
+      },
       {
         "name": "ohos.permission.INTERNET"
       },

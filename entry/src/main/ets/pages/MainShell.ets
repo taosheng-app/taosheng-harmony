@@ -12,7 +12,8 @@
  * - 页面级生命周期集中在这里：onPageShow/onPageHide 用 showSeq/hideSeq 广播给子页，
  *   子页只在自己处于当前页签（active）时响应；返回键依次处理：设置二级页 → 非今天页签回今天 → 交系统。
  */
-import { window } from '@kit.ArkUI';
+import { window, router } from '@kit.ArkUI';
+import { SharedRecordings } from '../platform/SharedRecordings';
 import { inputMethod } from '@kit.IMEKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -84,11 +85,25 @@ struct MainShell {
   @State itemId: string = '';
   private kbWin: window.Window | undefined = undefined;
   private prewarmTimers: number[] = [];
+  @StorageProp('incomingRecordings') @Watch('openIncoming') incoming: number = 0;
   @State guideStep: number = -1;
   @State guideSince: number = 0;
   @State runtimeStarted: boolean = false;
   @State guideBusy: boolean = false;
   private replay: boolean = false;
+
+  private openIncoming(): void {
+    if (this.guideStep >= 0 || !this.shellReady || !SharedRecordings.shouldShow()) {
+      return;
+    }
+    setTimeout(() => {
+      if (this.guideStep < 0 && router.getState()?.name !== 'ImportPage') {
+        router.pushUrl({ url: 'pages/ImportPage' }).catch(() => {
+          // 仍保留待接收的文件，用户可从「导入录音」打开。
+        });
+      }
+    }, 0);
+  }
 
   private setGuideStep(next: number): void {
     this.guideStep = next;
@@ -119,6 +134,7 @@ struct MainShell {
       ShellNav.requestSettingsPage('backup');
     } else {
       this.runtimeStarted = true;
+      this.openIncoming();
     }
     this.ensureVisible(this.curTab);
     this.prewarmTabs();
@@ -318,6 +334,7 @@ struct MainShell {
       this.guideStep = 0;
     }
     this.showSeq++;
+    this.openIncoming();
     this.logPageShow();
   }
 

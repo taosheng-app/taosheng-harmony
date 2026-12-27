@@ -31,7 +31,7 @@ import { AsrResult, AsrSegment } from '../core/CloudAsr';
 import { AsrRouter } from '../core/AsrRouter';
 import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
-import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT } from '../core/AsrSchedule';
+import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT, ASR_GATE_WIFI } from '../core/AsrSchedule';
 import { AsrUsage } from '../core/AsrUsage';
 import { AsrQueue } from '../core/AsrQueue';
 import { Digest, DigestEvent, DigestItem, DigestResult } from '../core/Digest';
@@ -72,6 +72,9 @@ import { Redo, RedoOutcome, RedoOpts, RedoSpan } from '../core/Redo';
 import { Privacy, PrivacyResult, SegmentDeleteResult } from '../core/Privacy';
 import { COPY_POINTS, COPY_BOTH, COPY_LINES, copyModeLabel, loadCopyMode, saveCopyMode,
   eventKeyOf, batchCopyText, exportInfoOf, BatchCopyResult, BatchExportInfo } from '../core/HomeBatch';
+import { ImportBanner } from '../features/imports/ImportBanner';
+import { ImportManager } from '../core/imports/ImportManager';
+import { ImportNotes } from '../core/imports/ImportNotes';
 import { Runtime } from '../core/Runtime';
 import { Settings, AppFlags } from '../core/Settings';
 import { Sched } from '../core/Sched';
@@ -4539,15 +4542,16 @@ export struct RecordView {
       Runtime.asrStatusText = this.asrStatus;
       return true;
     }
-    if (action === 'retry') {
+    const retryId: string = /^retry-import-\d{13,15}$/.test(action) ? action.slice(13) : '';
+    if (action === 'retry' || retryId) {
       try {
-        this.pending = AsrQueue.retryFailed(ctx, this.pending);
+        this.pending = AsrQueue.retryFailed(ctx, this.pending, retryId);
       } catch (e) {
         return false;
       }
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
-    } else if (action === 'reload') {
+    } else if (action === 'reload' || action === 'import') {
       const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
       if (!SegmentStore.pendingReadable(ctx)) {
         return false;
@@ -4555,8 +4559,13 @@ export struct RecordView {
       this.pending = jobs;
     }
     this.pendingCount = this.pending.length;
+    if (action === 'import' || retryId) {
+      // 手动和自动导入都必须尊重上传网络限制。不能误触发「强制现在转写」。
+      this.pumpUploads();
+      return true;
+    }
     // 手动操作沿用「现在转写」的一次性排期设置。
-    Runtime.asrForceRunOnce = true;
+    Runtime.asrForceRunOnce = this.pending.length > 0;
     Settings.saveAsrNextFlush(ctx, 0);
     this.pumpUploads();
     return true;
@@ -4605,7 +4614,15 @@ export struct RecordView {
     // #239 环境声音：转写前逐段判定（不影响正常说话；只有开关打开且模型就绪才分析）。
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
+      if (!AsrQueue.selectReady(this.pending, AsrRouter.current(),
+        (provider: string): boolean => AsrRouter.ready(ctx, provider))) {
+        Runtime.asrRunning = false;
+        return;
+      }
       const checking: PendingJob = this.pending[0];
+      if (checking.importId) {
+        break;
+      }
       const pre = await EnvSound.beforeTranscribe(ctx, checking);
       if (pre.skip) {
         AsrQueue.remove(this.pending, checking);
@@ -4625,13 +4642,26 @@ export struct RecordView {
       Runtime.asrRunning = false;
       return;
     }
-    if (!AsrRouter.ready(ctx)) {
+    const job: PendingJob = this.pending[0];
+    const source = AsrRouter.resolve(job.source);
+    if (!source || !AsrRouter.ready(ctx, source)) {
       Runtime.asrRunning = false;
       return;
     }
     // #244 P1「什么时候转」：只在 WiFi 下转写 / 非实时按间隔成批转写。暂停时录音段留在 pending 队列。
-    const gate: string = AsrSchedule.gate(Date.now(), ignoreIntervalWait);
+    const gate: string = AsrSchedule.gate(Date.now(), ignoreIntervalWait || !!job.importId, source, !!job.importId);
     if (gate !== ASR_GATE_OK) {
+      // 普通录音尚未到批次时间，用户选中的文件可以先转。仅挑当前网络允许的导入，避免两头来回调度。
+      if (gate === ASR_GATE_WAIT && AsrQueue.selectReady(this.pending, AsrRouter.current(),
+        (provider: string): boolean => AsrRouter.ready(ctx, provider) &&
+          AsrSchedule.gate(Date.now(), true, provider, true) === ASR_GATE_OK, true)) {
+        return this.transcribeNext(ctx, ignoreIntervalWait);
+      }
+      // 仅云端需要等 Wi-Fi，不能让其它已选本机的导入跟着等。
+      if (gate === ASR_GATE_WIFI && AsrQueue.selectReady(this.pending, AsrRouter.current(),
+        (provider: string): boolean => AsrRouter.isLocal(provider))) {
+        return this.transcribeNext(ctx, ignoreIntervalWait);
+      }
       if (gate === ASR_GATE_WAIT) {
         this.asrStatus = `还没到转写时间（每 ${AppFlags.asrIntervalMin} 分钟一次）`;
         const left: number = Math.max(1000, AppFlags.asrNextFlushAt - Date.now());
@@ -4648,10 +4678,9 @@ export struct RecordView {
       Runtime.asrRunning = false;
       return;
     }
-    const job: PendingJob = this.pending[0];
     this.asrStatus = `转写中：${job.id}`;
     log('asr_upload_start', job.id);
-    const res: AsrResult = await AsrRouter.transcribe(ctx, job.path, undefined, job.startMs);
+    const res: AsrResult = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind);
     log('asr_done_src', `${job.id}:${res.source}:${res.ok ? 1 : 0}:${res.elapsedMs}ms:${res.segments.length}seg`);
     const index: number = AsrQueue.indexOf(this.pending, job);
     if (index < 0) {
@@ -4714,6 +4743,12 @@ export struct RecordView {
       }
     }
     this.saveAsrQueue(ctx);
+    if (job.importId) {
+      ImportManager.touch();
+      if (!this.pending.some((item: PendingJob): boolean => item.importId === job.importId)) {
+        ImportNotes.tick(ctx);
+      }
+    }
     if (this.pending.length > 0) {
       setTimeout(() => {
         this.pumpUploads();
@@ -4756,7 +4791,8 @@ export struct RecordView {
     }
     const t0: number = Date.now();
     let sr: SpeakerResult;
-    if (!AsrRouter.separateAt(ctx, job.startMs)) {
+    const separate = AsrRouter.separateAt(ctx, job.startMs, job.importKind);
+    if (!separate) {
       // #247 关闭「区分说话人与认人」或课堂模式/临时不区分期间：不做本机分人（更快更省电），原话不标说话人。
       sr = SpeakerAnalysis.unavailable('');
     } else {
@@ -4785,7 +4821,7 @@ export struct RecordView {
       const score: number = sr.ok && i < sr.score.length ? sr.score[i] : 0;
       const overlap: boolean = sr.ok && i < sr.overlap.length ? sr.overlap[i] : false;
       const prof: string = sr.ok && i < sr.profile.length ? sr.profile[i] : '';
-      const spkRaw: number = tag !== '' ? Number(tag.substring(1)) : (sr.hasTurns ? 0 : s.speaker);
+      const spkRaw: number = tag !== '' ? Number(tag.substring(1)) : (!separate || sr.hasTurns ? 0 : s.speaker);
       const spk: number = Number.isNaN(spkRaw) ? 0 : spkRaw;
       whos.push(who);
       const row: TranscriptRow = {
@@ -4811,7 +4847,9 @@ export struct RecordView {
     }
     // 卡 228：同人相邻短句出口兜底并回（对齐原版 ShortLines），再落盘。
     const joined: TranscriptRow[] = ShortLines.merge(rows);
-    if (persist) {
+    if (persist && job.importId) {
+      SegmentStore.appendImported(ctx, job, joined);
+    } else if (persist) {
       for (let i = 0; i < joined.length; i++) {
         SegmentStore.appendTranscript(ctx, joined[i]);
       }
@@ -4900,7 +4938,7 @@ export struct RecordView {
       let txt: string = '';
       let rowModel: string = AsrRouter.modelLabel({ source: AsrRouter.current() } as AsrResult);
       try {
-        const r: AsrResult = await AsrRouter.transcribe(ctx, tmp);
+        const r: AsrResult = await AsrRouter.transcribe(ctx, tmp, job.source, job.startMs);
         if (r.ok) {
           txt = r.text;
           rowModel = AsrRouter.modelLabel(r);
@@ -4959,11 +4997,13 @@ export struct RecordView {
         continue;
       }
       log('diar_turn_row', `${joined[i].id}:${joined[i].spkTag}:named=${joined[i].spkName === '' ? 0 : 1}:${joined[i].spkScore}:chars=${joined[i].text.length}`);
-      if (persist) {
+      if (persist && !job.importId) {
         SegmentStore.appendTranscript(ctx, joined[i]);
       }
     }
-    if (persist) {
+    if (persist && job.importId) {
+      SegmentStore.appendImported(ctx, job, joined);
+    } else if (persist) {
       this.pushCloudLines(job.startMs, segs, whos);
     }
     log('diar_turn_ok', `${job.id}:${use.length}:${joinN}/${origN}:${Date.now() - t0}ms`);
@@ -8798,6 +8838,11 @@ export struct RecordView {
         .onClick(() => {
           this.switchTimeline(true);
         })
+      if (this.rawMode && !this.rawSelActive) {
+        Text($r('app.string.ui_imp_title')).fontSize(13).fontColor(AppColors.primary)
+          .padding({ left: 8, right: 4, top: 7, bottom: 7 })
+          .onClick(() => { router.pushUrl({ url: 'pages/ImportPage' }); })
+      }
     }
     .alignItems(VerticalAlign.Center)
   }
@@ -10169,6 +10214,7 @@ export struct RecordView {
     Stack({ alignContent: Alignment.Bottom }) {
     Column({ space: 12 }) {
       this.homeHeader()
+      ImportBanner()
       if (this.dueBanner !== '') {
         Row({ space: 8 }) {
           Column({ space: 2 }) {

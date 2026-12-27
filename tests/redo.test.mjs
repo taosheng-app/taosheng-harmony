@@ -80,6 +80,7 @@ function fixture() {
     ...arkts('core/Merge', ['checkMerge', 'mergeEvents'], ui),
     ...arkts('core/HomeBatch', ['buildMergeInput', 'parseMergeReply', 'rowsOfEvents', 'mergeConflictReason'], ui)
   }
+  Object.assign(b, arkts('core/AtomicBatch', ['AtomicBatch','REDO_SNAPSHOT'], b))
   Object.assign(b, arkts('core/RedoJournal', ['RedoJournal', 'REDO_SNAPSHOT', 'REDO_MAX_AGE_MS'], b))
   Object.assign(b, arkts('core/RedoRows', ['RedoRows', 'RedoPositions'], b))
   Object.assign(b, arkts('core/RedoEdit', ['RedoEdit'], b))
@@ -114,7 +115,7 @@ test('原话重转固定本机来源和录音时间，拆句仍保留手动说�
   }
   const out = await h.Redo.retranscribeSegments(h.ctx, day, [h.rows[0].id, h.rows[2].id], stage)
   assert.equal(out.ok, true, out.error)
-  assert.deepEqual(calls, [['local', stamp], ['local', stamp + 10000]])
+  assert.deepEqual(calls, [['local', stamp, undefined], ['local', stamp + 10000, undefined]])
   const current = h.readRows()
   assert.equal(current.length, 5)
   for (const row of current.slice(0, 2)) {
@@ -259,7 +260,7 @@ test('文件替换中断可回滚，模拟在每一次 rename 后被杀，重启
         throw Error('interrupted')
       }
     }
-    assert.throws(() => h.RedoJournal.commit(h.ctx, day, writes))
+    assert.throws(() => h.AtomicBatch.commit(h.ctx, day, writes))
     assert.deepEqual(h.filesNow(), before)
     h.files.clear()
     for (const [k, v] of killed) h.files.set(k, v)
@@ -334,5 +335,21 @@ test('读取损坏的归档、写入磁盘已满或无意义的模型回复，�
     const before = h.filesNow()
     assert.equal((await h.Redo.run(h.ctx, day, h.events, 'merge', stage)).ok, false)
     assert.deepEqual(h.filesNow(), before)
+  }
+})
+
+test('文件重转保留来源标记，培训类型传到单次转写，不套用同时间的现场模式', async () => {
+  const h = fixture()
+  Object.assign(h.rows[0], {importId:'1798387200001', importKind:'training'})
+  h.put(tx,lines(h.rows))
+  const transcribe = h.asr.transcribe
+  const calls = []
+  h.asr.transcribe = async (...args) => { calls.push(args.slice(2)); return transcribe(...args) }
+  const out = await h.Redo.retranscribeSegments(h.ctx, day, [h.rows[0].id], stage)
+  assert.equal(out.ok, true, out.error)
+  assert.deepEqual(calls, [['local',stamp,'training']])
+  for (const line of h.readRows().slice(0,2)) {
+    assert.equal(line.importId,'1798387200001')
+    assert.equal(line.importKind,'training')
   }
 })

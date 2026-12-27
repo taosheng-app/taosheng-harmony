@@ -503,7 +503,7 @@ export class Redo {
           expired++;
           continue;
         }
-        const result = await AsrRouter.transcribe(ctx, path, source, g.startMs);
+        const result = await AsrRouter.transcribe(ctx, path, source, g.startMs, g.rows[0].importKind);
         if (!result.ok) {
           return fail(UiLanguage.text($r('app.string.ui_redo_part_failed'), [`${i + 1}`]));
         }

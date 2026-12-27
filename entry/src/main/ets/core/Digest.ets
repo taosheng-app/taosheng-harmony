@@ -737,9 +737,11 @@ export class Digest {
     // A 层归属：只把“屋里人说的”喂给整理。
     // 原来是“整段媒体一律跳过”，电视开着聊天时会把真人的话一起丢掉；
     // 现在改成逐句判定——媒体段里的注册人/对话链救回来，单一音源连播整段不要。
-    const attr: AttrDay = Attribution.admit(rows);
-    const feed: TranscriptRow[] = attr.filed;
-    const media: MediaRange[] = attr.ranges;
+    // 文件录音由用户明确选择。手机当时的外放、位置和在用应用与它无关。
+    const fileOnly = rows.every((row: TranscriptRow): boolean => !!row.importId);
+    const attr: AttrDay | undefined = fileOnly ? undefined : Attribution.admit(rows);
+    const feed: TranscriptRow[] = attr ? attr.filed : rows;
+    const media: MediaRange[] = attr ? attr.ranges : [];
     if (feed.length === 0) {
       log('digest_admit_empty', `${rows.length}:all-broadcast`);
       return { events: [], items: [], doneIds: [], note: 'broadcast' };
@@ -827,7 +829,9 @@ export class Digest {
     }
     // 对齐原版 DigestCoalesce：相邻、短间隔、同场合的碎片事件兜底合成一件。
     const settled = Coalesce.coalesce(allEvents, allItems);
-    Digest.reconcilePlaces(ctx, day, settled.events, dayRows ?? rows);
+    if (!fileOnly) {
+      Digest.reconcilePlaces(ctx, day, settled.events, dayRows ?? rows);
+    }
     const out: DigestResult = {
       events: settled.events, items: settled.items, doneIds: allDone, hints: allHints, promptVer: session.version,
     };
@@ -966,7 +970,7 @@ export class Digest {
       // 归属层已经把“机器声”挡在外面了；能走到这里的都是屋里人说的话。
       // 但其中有些句子是在电视/外放还开着的时候说的，给模型一句环境说明，
       // 免得它把背景里的节目内容当成现场发生的事。
-      const bg: boolean = Attribution.inBackground(r, media);
+      const bg: boolean = !r.importId && Attribution.inBackground(r, media);
       if (bg && !inMedia) {
         inMedia = true;
         mediaFrom = r.startMs;
@@ -978,7 +982,7 @@ export class Digest {
       const txt: string = r.text ? r.text.replace(/\n/g, ' ') : '';
       const group: string = Digest.rowGroup(r);
       let situation: string = '';
-      if (AppFlags.includeSituation) {
+      if (!r.importId && AppFlags.includeSituation) {
         const endMs: number = r.startMs + (r.durMs > 0 ? r.durMs : 1000);
         const place: string = LocationStore.placeDuring(ctx, r.startMs, endMs);
         const parts: string[] = [];

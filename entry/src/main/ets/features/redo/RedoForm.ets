@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { OptionRow } from '../../common/OptionRow';
 import { AppColors } from '../../common/AppUi';
 import { AsrRouter } from '../../core/AsrRouter';
 import { AppFlags } from '../../core/Settings';
@@ -84,34 +85,11 @@ export struct RedoForm {
       .onClick(() => this.setScope(value))
   }
 
-  private selected(option: RedoChoice, isSpeech: boolean): boolean {
-    return option.ready && option.id === (isSpeech ? this.source : this.model);
-  }
-
   @Builder
   private choice(option: RedoChoice, isSpeech: boolean) {
-    Row({ space: 12 }) {
-      Stack() {
-        Circle().width(18).height(18).fill(this.selected(option, isSpeech) ? AppColors.primary : AppColors.line)
-        if (this.selected(option, isSpeech)) {
-          Circle().width(7).height(7).fill(AppColors.onAccent)
-        }
-      }
-      Column({ space: 3 }) {
-        Text(option.title).fontSize(15).fontWeight(FontWeight.Medium)
-          .fontColor(option.ready ? AppColors.text : AppColors.faint)
-          .width('100%').maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (option.note) {
-          Text(option.note).fontSize(12).fontColor(AppColors.sub).width('100%')
-        }
-      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    }
-    .width('100%').constraintSize({ minHeight: 48 }).padding({ left: 14, right: 14, top: 11, bottom: 11 })
-    .backgroundColor(this.selected(option, isSpeech) ? AppColors.primarySoft : AppColors.cardSoft).borderRadius(16)
-    .accessibilityGroup(true).accessibilitySelected(this.selected(option, isSpeech))
-    .enabled(option.ready)
-    .onClick(() => {
-      if (option.ready) {
+    OptionRow({ title: option.title, note: option.note, ready: option.ready,
+      chosen: option.ready && option.id === (isSpeech ? this.source : this.model),
+      choose: () => {
         if (isSpeech) {
           this.source = option.id;
         } else {

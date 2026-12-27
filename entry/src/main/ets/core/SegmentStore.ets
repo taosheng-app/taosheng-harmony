@@ -29,6 +29,10 @@ export interface SegFile {
 }
 
 export interface PendingJob {
+  /** 用户确认导入时锁定的来源与归属。普通麦克风录音不带这些字段。 */
+  source?: string;
+  importId?: string;
+  importKind?: string;
   id: string;
   path: string;
   day: string;
@@ -46,6 +50,8 @@ export interface PendingJob {
 }
 
 export interface TranscriptRow {
+  importId?: string;
+  importKind?: string;
   id: string;
   day: string;
   startMs: number;
@@ -483,6 +489,37 @@ export class SegmentStore {
     }
   }
 
+  /** 外部录音并非正在播放的本机声音。一次追加整段，重启后遇到已完成的任务不重复入库。 */
+  static appendImported(ctx: common.Context, job: PendingJob, rows: TranscriptRow[]): void {
+    if (!job.importId || rows.length === 0 || SegmentStore.loadTombstones(ctx).includes(job.id)) {
+      return;
+    }
+    const prefix = job.id + '#';
+    const previous = SegmentStore.loadTranscripts(ctx, job.day);
+    if (previous.some((row: TranscriptRow): boolean => row.id === job.id || row.id.startsWith(prefix))) {
+      return;
+    }
+    const lines: string[] = [];
+    for (const row of rows) {
+      if (row.day !== job.day || !(row.id === job.id || row.id.startsWith(prefix))) {
+        throw new Error('invalid_import_row');
+      }
+      if (row.text.trim()) {
+        row.importId = job.importId;
+        row.importKind = job.importKind;
+        lines.push(JSON.stringify(row));
+      }
+    }
+    if (lines.length > 0) {
+      const dir = `${ctx.filesDir}/transcripts`;
+      if (!fileIo.accessSync(dir)) {
+        fileIo.mkdirSync(dir, true);
+      }
+      AtomicFile.appendLine(`${dir}/${job.day}.jsonl`, lines.join('\n'));
+      SegmentStore.dropTranscriptCache(job.day);
+    }
+  }
+
   static appendTranscript(ctx: common.Context, row: TranscriptRow): void {
     // 这段刚被隐私删除（转写慢半拍才写回）：直接丢，绝不能删完又冒出来。
     const hashAt: number = row.id.indexOf('#');
@@ -702,6 +739,7 @@ export class SegmentStore {
     // #247 写全任务字段，失败重试才能找回原音频；旧行只有 id/attempts/err/at，读取方自动忽略无 path 的。
     const rec: FailedRecord = {
       id: job.id, attempts: job.attempts, err: err, at: Date.now(),
+      source: job.source, importId: job.importId, importKind: job.importKind,
       path: job.path, day: job.day, startMs: job.startMs, spkName: job.spkName, night: job.night,
       spkScore: job.spkScore, overlap: job.overlap === true, peakDb: job.peakDb !== undefined ? job.peakDb : 0,
     };
@@ -727,7 +765,7 @@ export class SegmentStore {
       throw new Error('segment_directory_unreadable');
     }
     for (let i = 0; i < names.length; i++) {
-      if (!names[i].endsWith('.wav')) {
+      if (!names[i].endsWith('.wav') || /_\d{13,15}\.wav$/.test(names[i])) {
         continue;
       }
       const parts: string[] = names[i].split('_');
@@ -833,6 +871,10 @@ export class SegmentStore {
       }
     }
     return recovered;
+  }
+
+  static fileClock(ms: number): string {
+    return timeKey(ms);
   }
 
   static dayOf(ms: number): string {

@@ -15,6 +15,8 @@
  * 纪律：beat() 只做一次时间比较和置位，IO 与网络全部交给 setTimeout(0) 之后的异步任务，
  * 不阻塞音频回调（和 Recorder.readData 同一个原则）。
  */
+import { ImportNotes } from './imports/ImportNotes';
+import { FolderWatch } from './imports/FolderWatch';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -135,6 +137,8 @@ export class Sched {
     Sched.lastBeat = now;
     Sched.busy = true;
     setTimeout(() => {
+      FolderWatch.tick(ctx, force);
+      ImportNotes.tick(ctx);
       Sched.run(ctx).then((r: string) => {
         Sched.busy = false;
         if (r !== '') {

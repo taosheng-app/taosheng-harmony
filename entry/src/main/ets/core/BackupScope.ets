@@ -28,6 +28,9 @@ export const SETTINGS_EXPORT_NAME: string = 'settings.json';
 /** filesDir 下的一级排除目录（备份产物、暂存、导出、崩溃/用量等）。 */
 const EXCLUDE_TOP_DIRS: Set<string> = new Set<string>([
   'redo-pending',
+  'import-pending',
+  'import-inbox',
+  'imports',
   'segments',                // 音频 wav 原件；仅保留合成的 index.jsonl
   'backups',                 // 备份 zip / index.jsonl / delta base.json
   'backup-staging',          // 全量打包暂存
@@ -53,6 +56,9 @@ const EXCLUDE_FILES: Set<string> = new Set<string>([
   'local_secrets.json.bak',
   'push_email.json.bak',
   'redo_snapshot.json',
+  'import-folders.json',
+  'import-library.json.bak',
+  'import-folders.json.bak',
   'rejudge_progress.json',
   'probe.json',
   'llm_budget.json',
@@ -136,7 +142,19 @@ export class BackupScope {
   }
 
   /** 目录或文件是否命中排除规则。目录按首段（含 tmp-* 临时恢复目录）判定。 */
+  /** 接收授权、任务和事务与原设备上的文件绑定。旧备份也不能将这些文件带回队列。 */
+  static deviceQueue(rel: string): boolean {
+    const name = BackupScope.normalize(rel);
+    return /^(?:import-inbox|import-pending|imports|redo-pending)(?:\/|$)/.test(name) ||
+      /^(?:asr_pending\.json|asr_failed\.jsonl|import-folders\.json|redo_snapshot\.json)(?:\..*)?$/.test(name) ||
+      /^import-library\.json\./.test(name) ||
+      (name.startsWith('import-notes/') && !/^import-notes\/\d{13,15}\.json$/.test(name));
+  }
+
   static isExcluded(rel: string): boolean {
+    if (BackupScope.deviceQueue(rel)) {
+      return true;
+    }
     const s: string = BackupScope.normalize(rel);
     if (s === '') {
       return true;

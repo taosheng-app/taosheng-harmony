@@ -215,11 +215,26 @@ test('转写落盘失败时保留原始录音和人工标记', () => {
   const SegmentStore = { ...env.SegmentStore, findSegment: () => first.path,
     spliceRows: () => false, markPrivacyDeleted: () => assert.fail('No tombstone on failed write') }
   const { Privacy } = arkts('core/Privacy', ['Privacy'], {
-    ...env, ...arkts('core/RedoJournal', ['RedoJournal'], env),
+    ...env, ...arkts('core/RedoJournal', ['RedoJournal'], { ...env, REDO_SNAPSHOT: 'redo_snapshot.json' }),
     SegmentStore, MemoryStore: { allDays: () => [day] }, hilog: { info() {} }
   })
   const result = Privacy.deleteRange(ctx, old, now, false)
   assert.equal(result.lines, 0)
   assert.equal(result.parts, 0)
   assert.deepEqual(state.removed, [])
+})
+
+test('历史文件从导入日起保留，刚导入的旧录音不会被当天的自动清理过早删除', () => {
+  const {put,preview,apply,nodes} = sandbox()
+  const captured = old - 80 * 86400000, key = dayOf(captured)
+  const ids = [old, now - 2 * 3600000]
+  const names = ids.map(id => put(`/app/segments/${key}/10-10-10-001_${captured}_${id}.wav`,'',32044,id))
+  put(`/app/transcripts/${key}.jsonl`,ids.map(id => JSON.stringify({
+    day:key, id:`${key}_${captured}_${id}`, importId:String(id), startMs:captured, durMs:1000, text:'test'
+  })).join('\n'))
+  const plan = preview('segments',3)
+  assert.equal(plan.segs,1)
+  assert.equal(apply(plan).removed,1)
+  assert.equal(nodes.has(names[0]),false)
+  assert.equal(nodes.has(names[1]),true)
 })

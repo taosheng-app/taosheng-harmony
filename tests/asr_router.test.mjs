@@ -41,3 +41,12 @@ test('转写来源可显式覆盖，未知来源拒绝派发', async () => {
   }
   assert.deepEqual(calls, ['load:doubao', 'doubao', 'local', 'custom'])
 })
+
+test('文件的说话人设置不查同一时间的现场专题，培训不分人，全局关闭仍优先', () => {
+  const { AsrRouter, AppFlags } = fixture('local')
+  AppFlags.separateSpeakers = true
+  assert.equal(AsrRouter.separateAt({},100,'training'), false)
+  assert.equal(AsrRouter.separateAt({},100,'meeting'), true)
+  AppFlags.separateSpeakers = false
+  assert.equal(AsrRouter.separateAt({},100,'call'), false)
+})

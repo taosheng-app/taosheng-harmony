@@ -24,6 +24,10 @@ import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { Settings } from '../core/Settings';
+import { AtomicBatch } from '../core/AtomicBatch';
+import { SharedRecordings } from '../platform/SharedRecordings';
+import { ImportLibrary } from '../core/imports/ImportLibrary';
+import { ImportManager } from '../core/imports/ImportManager';
 import { RedoJournal } from '../core/RedoJournal';
 import { RestorePending } from '../core/RestorePending';
 import { OrigRestore } from '../core/OrigRestore';
@@ -181,9 +185,9 @@ export default class EntryAbility extends UIAbility {
     Runtime.calTestMode = want.parameters?.['caltest'] !== undefined ? `${want.parameters?.['caltest']}` : '';
     }
     // 桌面小组件点「加待办」会带 widgetPage=memory 进来：页面消费后自己清空。
-    Runtime.widgetPage = want.parameters?.['widgetPage'] !== undefined ? `${want.parameters?.['widgetPage']}` : '';
+    Runtime.widgetPage = !SharedRecordings.isShare(want) && want.parameters?.['widgetPage'] !== undefined ? `${want.parameters?.['widgetPage']}` : '';
     // 卡片主按钮（暂停/恢复/开始/记一下）走 router 拉起 App，动作名从这里带进来
-    Runtime.widgetAct = want.parameters?.['widgetAct'] !== undefined ? `${want.parameters?.['widgetAct']}` : '';
+    Runtime.widgetAct = !SharedRecordings.isShare(want) && want.parameters?.['widgetAct'] !== undefined ? `${want.parameters?.['widgetAct']}` : '';
     // 以下 --ps 参数只在 Runtime.allowDebugHooks=true 时解析；公开发布默认关闭。
     if (Runtime.allowDebugHooks) {
     const pn: number = Number(`${want.parameters?.['probenow']}`);
@@ -224,6 +228,7 @@ export default class EntryAbility extends UIAbility {
     // 否则运行中的内存态可能把恢复覆盖掉。完成后再走常规启动初始化。
     try {
       RedoJournal.recover(this.context);
+      AtomicBatch.recover(this.context, true);
       RedoJournal.discard(this.context, '', true);
     } catch (_) {
       // 不让恢复包、常驻录音或调度覆盖未能回滚的原数据。
@@ -242,6 +247,9 @@ export default class EntryAbility extends UIAbility {
       })
       .then((): void => {
         this.bootCore();
+        if (!this.recoveryBlocked) {
+          SharedRecordings.receive(want, this.context.abilityInfo.bundleName);
+        }
       });
   }
 
@@ -253,6 +261,12 @@ export default class EntryAbility extends UIAbility {
       Settings.load(this.context);
     } catch (e) {
       log('settings_load_error', String(e));
+    }
+    try {
+      ImportLibrary.recover(this.context);
+      ImportManager.pump(this.context);
+    } catch (_) {
+      log('import_recovery_failed', 1);
     }
     // 采集被手动划掉/强杀后冷启动：在上一次 unclean 标记还在时记 Killed + Recovered，
     // 不要求心跳缺口超过 3 分钟（杀掉后马上重开也要有“被关掉”记录，对齐原版）。
@@ -342,6 +356,14 @@ export default class EntryAbility extends UIAbility {
    * 只认 widgetPage 这一个，其余的调试参数保持上一次的值，别因为点一下卡片把档位/自测全洗掉。
    */
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    if (SharedRecordings.isShare(want)) {
+      this.restoreReady.then(() => {
+        if (!this.recoveryBlocked) {
+          SharedRecordings.receive(want, this.context.abilityInfo.bundleName);
+        }
+      });
+      return;
+    }
     const page: Object | undefined = want.parameters?.['widgetPage'];
     if (page !== undefined) {
       Runtime.widgetPage = `${page}`;

@@ -46,11 +46,14 @@ export class AsrSchedule {
    * ignoreIntervalWait=true 供定时整理前的转写阶段使用：对齐原版「转写间隔比整理长时，以整理为准」，
    * 只跳过「还没到转写时间」，仍然尊重 WiFi-only 门控与手动强制标记。
    */
-  static gate(now: number, ignoreIntervalWait?: boolean): string {
+  static gate(now: number, ignoreIntervalWait?: boolean, source: string = AppFlags.asrSource,
+    imported: boolean = false): string {
     // #247 手动「现在转写 / 重试」一次性跳过定时和 WiFi 门控（用户主动动作不静默排队）。
     if (Runtime.asrForceRunOnce) {
       Runtime.asrForceRunOnce = false;
-      return ASR_GATE_OK;
+      if (!imported) {
+        return ASR_GATE_OK;
+      }
     }
     if (!AppFlags.asrRealtime && ignoreIntervalWait !== true) {
       if (AppFlags.asrNextFlushAt <= 0) {
@@ -62,7 +65,7 @@ export class AsrSchedule {
       }
     }
     // 本地离线识别不联网：即使旧设置里还留着「只在 WiFi 下转写」，也不能卡住本地转写。
-    if (AppFlags.asrSource !== 'local' && AppFlags.asrWifiOnly && !AsrSchedule.onWifi()) {
+    if (source !== 'local' && AppFlags.asrWifiOnly && !AsrSchedule.onWifi()) {
       return ASR_GATE_WIFI;
     }
     return ASR_GATE_OK;

@@ -107,11 +107,11 @@ ck('C2 到点先补转写再读原话整理',
    tick.find('await this.drainTranscribeForDigest();') > 0 and
    tick.find('await this.drainTranscribeForDigest();') < tick.find('SegmentStore.loadTranscripts(ctx, today)'))
 ck('C3 转写阶段调用 pumpUploads(true) 跳过时间等待',
-   'await this.pumpUploads(true);' in record and 'AsrSchedule.gate(Date.now(), ignoreIntervalWait)' in record)
+   'await this.pumpUploads(true);' in record and 'AsrSchedule.gate(Date.now(), ignoreIntervalWait || !!job.importId, source, !!job.importId)' in record)
 ck('C4 AsrSchedule.gate 支持 ignoreIntervalWait 且仍保留 WiFi 门控',
-   'static gate(now: number, ignoreIntervalWait?: boolean): string' in asrsch and
+   'static gate(now: number, ignoreIntervalWait?: boolean, source: string = AppFlags.asrSource,' in asrsch and
    '!AppFlags.asrRealtime && ignoreIntervalWait !== true' in asrsch and
-   "AppFlags.asrSource !== 'local' && AppFlags.asrWifiOnly" in asrsch)
+   "source !== 'local' && AppFlags.asrWifiOnly && !AsrSchedule.onWifi()" in asrsch)
 ck('C5 DigestReadiness.readyRows 接收 pendingStarts 并检查邻近待转写段',
    'pendingStarts?: number[]' in ready and 'session[0].startMs - gapMs, maxEnd + gapMs' in ready)
 ck('C6 no_rows/not_settled/no_new 都推进 lastAttempt（不原地每分钟重试）',

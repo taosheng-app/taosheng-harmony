@@ -1,73 +1,51 @@
 import { common } from '@kit.AbilityKit';
-import { fileIo } from '@kit.CoreFileKit';
-import { AsrRouter, ASR_CUSTOM } from './AsrRouter';
-import { AppFlags } from './Settings';
-import { PendingJob, SegmentStore } from './SegmentStore';
+import { picker } from '@kit.CoreFileKit';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { ImportManager, failureCode } from './imports/ImportManager';
+import { IMPORT_EXTENSIONS, displayName } from './imports/ImportRules';
 
-function extensionOf(uri: string): string {
-  const lower: string = uri.toLowerCase();
-  if (lower.endsWith('.m4a')) {
-    return 'm4a';
-  }
-  if (lower.endsWith('.mp3')) {
-    return 'mp3';
-  }
-  if (lower.endsWith('.ogg')) {
-    return 'ogg';
-  }
-  return 'wav';
+export interface ImportFailure {
+  name: string;
+  code: string;
 }
 
-/** 只读系统选择器提供的原文件。复制成功且队列已保存，才向页面报告导入完成。 */
-export async function enqueueImportedAudio(ctx: common.Context, uri: string): Promise<void> {
-  const ext: string = extensionOf(uri);
-  if (ext !== 'wav' &&
-    (AsrRouter.current() !== ASR_CUSTOM || (AppFlags.asrApi === 'qwen' && ext === 'mp3'))) {
-    throw new Error('导入 MP3/M4A/OGG 需要先切到自建服务（阿里百炼支持 m4a/ogg/wav，不支持 mp3）');
+export interface ReceivedBatch {
+  added: string[];
+  duplicates: string[];
+  failed: ImportFailure[];
+}
+
+export const PICK_LIMIT: number = 50;
+
+/** 选择器和系统分享共用。逐件复制、校验、去重，任一件失败不丢其它文件。 */
+export async function receiveRecordings(ctx: common.Context, uris: string[],
+  progress?: (index: number, count: number) => void): Promise<ReceivedBatch> {
+  const batch: ReceivedBatch = { added: [], duplicates: [], failed: [] };
+  if (uris.length > PICK_LIMIT) {
+    throw new Error('import_invalid_choice');
   }
-  const dir: string = `${ctx.filesDir}/imports`;
-  const now: number = Date.now();
-  const dest: string = `${dir}/import_${now}.${ext}`;
-  let source: fileIo.File;
-  try {
-    if (!fileIo.accessSync(dir)) {
-      fileIo.mkdirSync(dir);
-    }
-    if (fileIo.accessSync(dest)) {
-      throw new Error('import_path_in_use');
-    }
-    source = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
-  } catch (e) {
-    throw new Error('无法打开所选录音或导入目录，请重新选择文件');
-  }
-  try {
+  for (let i = 0; i < uris.length; i++) {
+    progress?.(i + 1, uris.length);
     try {
-      await fileIo.copyFile(source.fd, dest);
-    } finally {
-      fileIo.closeSync(source);
+      const result = await ImportManager.receive(ctx, uris[i]);
+      if (result.duplicate) {
+        batch.duplicates.push(result.entry.id);
+      } else {
+        batch.added.push(result.entry.id);
+      }
+    } catch (e) {
+      batch.failed.push({ name: displayName(uris[i]), code: failureCode(e as Error) });
     }
-  } catch (e) {
-    discardCopy(dest);
-    throw new Error('复制录音失败，请检查存储空间和文件访问权限');
   }
-  const job: PendingJob = {
-    id: `imp_${now}`, path: dest, day: SegmentStore.dayOf(now), startMs: now,
-    attempts: 0, spkName: '', spkScore: 0, overlap: false, peakDb: 0,
-  };
-  // 复制期间录音仍可能新增片段，在最后一步读取并同步更新队列。
-  const pending: PendingJob[] = SegmentStore.loadPending(ctx);
-  if (!SegmentStore.savePending(ctx, [job].concat(pending))) {
-    discardCopy(dest);
-    throw new Error('未能保存转写队列，原文件已保留，请稍后重试');
-  }
+  return batch;
 }
 
-function discardCopy(dest: string): void {
-  try {
-    if (fileIo.accessSync(dest)) {
-      fileIo.unlinkSync(dest);
-    }
-  } catch (e) {
-    throw new Error('导入未完成，应用内的副本清理失败，原文件仍保留');
-  }
+export async function selectRecordings(ctx: common.UIAbilityContext,
+  progress: (index: number, count: number) => void): Promise<ReceivedBatch> {
+  const opts = new picker.DocumentSelectOptions();
+  opts.maxSelectNumber = PICK_LIMIT;
+  opts.fileSuffixFilters = [UiLanguage.text($r('app.string.ui_imp_filter')) +
+    '|.' + IMPORT_EXTENSIONS.join(',.')];
+  const uris = await new picker.DocumentViewPicker(ctx).select(opts);
+  return receiveRecordings(ctx, uris, progress);
 }

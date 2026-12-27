@@ -97,6 +97,8 @@ export class RedoRows {
       const id: string = n === 1 ? base : `${base}#${out.length + 1}`;
       out.push({
         id: id,
+        importId: oldRows[0].importId,
+        importKind: oldRows[0].importKind,
         day: day,
         startMs: startMs,
         durMs: endMs - startMs,

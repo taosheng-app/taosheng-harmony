@@ -8,7 +8,9 @@ include_directories(${HMOS_SDK_NATIVE}/sysroot/usr/include)
 
 find_library(cann_lib hiai_foundation)
 
-add_library(taoaac SHARED aac_export.cpp sv_mslite.cpp sv_cann.cpp audio_tagging_fix.cpp speaker_embed_fix.cpp diarize_fix.cpp vad_fix.cpp)
+add_library(taoaac SHARED import_audio.cpp aac_export.cpp sv_mslite.cpp sv_cann.cpp audio_tagging_fix.cpp speaker_embed_fix.cpp diarize_fix.cpp vad_fix.cpp)
+
+target_compile_features(taoaac PRIVATE cxx_std_17)
 
 add_library(sherpa_c_api SHARED IMPORTED)
 set_target_properties(sherpa_c_api PROPERTIES
@@ -28,6 +30,8 @@ target_link_libraries(taoaac PUBLIC
     libnative_media_core.so
     libnative_media_acodec.so
     libnative_media_avmuxer.so
+    libnative_media_avsource.so
+    libnative_media_avdemuxer.so
     sherpa_c_api
     onnxruntime
 )

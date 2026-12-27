@@ -120,7 +120,11 @@ export class AsrRouter {
   }
 
   /** 指定录音时刻是否区分说话人：再叠加培训专题期间自动不分人（对齐原版 effectiveSeparateSpeakers）。 */
-  static separateAt(ctx: common.Context, at: number): boolean {
+  static separateAt(ctx: common.Context, at: number, recordingKind?: string): boolean {
+    if (recordingKind) {
+      // 现场的课堂模式和专题时间段与外部文件无关，培训录音按单人处理。
+      return AppFlags.separateSpeakers && recordingKind !== 'training';
+    }
     return AppFlags.separateSpeakers && !Settings.classModeActive(at) && !Topic.trainingAt(ctx, at);
   }
 
@@ -129,7 +133,7 @@ export class AsrRouter {
    * 返回契约与 CloudAsr.transcribe 一致（AsrResult）。
    */
   static async transcribe(ctx: common.Context, path: string, source?: string,
-    at: number = Date.now()): Promise<AsrResult> {
+    at: number = Date.now(), recordingKind?: string): Promise<AsrResult> {
     const src: string = AsrRouter.resolve(source);
     if (src === ASR_LOCAL) {
       return await LocalAsr.transcribe(ctx, path);
@@ -137,7 +141,7 @@ export class AsrRouter {
     if (src === '') {
       return { ok: false, text: '', segments: [], durationMs: 0, elapsedMs: 0, httpCode: 0, err: 'unsupported_asr_source' };
     }
-    const sep: boolean = AsrRouter.separateAt(ctx, at);
+    const sep: boolean = AsrRouter.separateAt(ctx, at, recordingKind);
     if (src === ASR_DOUBAO) {
       const r: AsrResult = await DoubaoAsr.transcribe(ctx, path);
       // #247 豆包没听出字时用自定义服务补（对齐原版 doubaoFallback 开关）。

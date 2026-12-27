@@ -36,6 +36,31 @@ export class AsrQueue {
     return pending.findIndex((item: PendingJob): boolean => item.id === job.id && item.path === job.path);
   }
 
+  /** 已失效的单次云来源不能堵住其它可用来源，更不能自动改投另一家服务。 */
+  static selectReady(pending: PendingJob[], current: string, ready: (source: string) => boolean,
+    importsOnly: boolean = false): boolean {
+    const checked = new Set<string>();
+    for (let i = 0; i < pending.length; i++) {
+      const job = pending[i];
+      if (importsOnly && !job.importId) {
+        continue;
+      }
+      const source = job.source ?? (job.importId ? '' : current);
+      if (!source || checked.has(source)) {
+        continue;
+      }
+      checked.add(source);
+      if (ready(source)) {
+        if (i > 0) {
+          pending.splice(i, 1);
+          pending.unshift(job);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
   static remove(pending: PendingJob[], job: PendingJob): void {
     const index: number = AsrQueue.indexOf(pending, job);
     if (index >= 0) {
@@ -43,7 +68,7 @@ export class AsrQueue {
     }
   }
 
-  private static readFailed(ctx: common.Context): FailedRecord[] {
+  static readFailed(ctx: common.Context): FailedRecord[] {
     const rows: FailedRecord[] = [];
     const lines: string[] = AtomicFile.readText(AsrQueue.path(ctx)).split('\n');
     for (let i = 0; i < lines.length; i++) {
@@ -84,13 +109,17 @@ export class AsrQueue {
   }
 
   /** 先保存待转写队列，再清理失败记录。两步之间中断后再次点击重试也只入队一次。 */
-  static retryFailed(ctx: common.Context, pending: PendingJob[]): PendingJob[] {
+  static retryFailed(ctx: common.Context, pending: PendingJob[], importId: string = ''): PendingJob[] {
     const rows: FailedRecord[] = AsrQueue.readFailed(ctx);
     const jobs: PendingJob[] = [];
     const unavailable: string[] = [];
     const known: Set<string> = new Set<string>(pending.map((job: PendingJob): string => job.path));
     for (let i = 0; i < rows.length; i++) {
       const r: FailedRecord = rows[i];
+      if (importId && r.importId !== importId) {
+        unavailable.push(JSON.stringify(r));
+        continue;
+      }
       const p: string = r.path;
       if (known.has(p)) {
         continue;
@@ -117,6 +146,7 @@ export class AsrQueue {
         overlap: r.overlap === true,
         peakDb: r.peakDb !== undefined ? r.peakDb : 0,
         night: r.night === true,
+        source: r.source, importId: r.importId, importKind: r.importKind,
       });
     }
     if (unavailable.length === rows.length) {

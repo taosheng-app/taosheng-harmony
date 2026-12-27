@@ -11,6 +11,8 @@
     "pages/SleepPage",
     "pages/LocationPage",
     "pages/StoragePage",
+    "pages/ImportPage",
+    "pages/ImportRecordPage",
     "pages/DataPage",
     "pages/PromptPage",
     "pages/ProviderPage",

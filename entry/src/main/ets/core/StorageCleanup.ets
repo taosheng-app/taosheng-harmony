@@ -137,6 +137,11 @@ export class StorageCleanup {
         if (!name.endsWith('.wav') || name.includes('/')) {
           continue;
         }
+        // 旧录音刚导入时不要按历史录制日立即过期。以接收日和录制日中更晚的一天起算。
+        const imported = /_(\d{13,15})\.wav$/.exec(name);
+        if (imported && !beforeCutoff(SegmentStore.dayOf(Number(imported[1])), out.age, now)) {
+          continue;
+        }
         const entry = inspect(dir + '/' + name, day, now - 3600000);
         if (!entry) {
           continue;

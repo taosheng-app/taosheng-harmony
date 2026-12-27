@@ -47,6 +47,7 @@ python3 -B scripts/check_hap.py
 | 后台任务和位置开关 | `tests/test_location_longtask.py` |
 | 定时整理 | `tests/test_digest_schedule.py` |
 | 标注和回听 | `tests/test_label_playback.py` |
+| 录音导入、目录和系统分享 | [导入检查与设备验证](IMPORTS.md) |
 | 转写自检 | `node --test tests/asr_check.test.mjs`（Node.js 24 或更新版本） |
 
 这些脚本主要检查源码约束和状态模拟。涉及麦克风、锁屏、系统卡片或硬件时，单列设备型号、系统版本、实际动作和结果。使用签名包和虚构样本，避免把私人录音、账号、备份和真实密钥带入共享设备。
