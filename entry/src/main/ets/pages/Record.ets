@@ -36,6 +36,8 @@ import { AsrUsage } from '../core/AsrUsage';
 import { AsrQueue } from '../core/AsrQueue';
 import { AsrRecovery, localPolicy, automaticJob } from '../core/AsrRecovery';
 import { Digest, DigestEvent, DigestItem, DigestResult } from '../core/Digest';
+import { RawLinks, speechSpans, SpeechSpan } from '../features/timeline/RawLinks';
+import { Attribution } from '../core/Attribution';
 import { DigestRun } from '../core/DigestRun';
 import { DigestReadiness } from '../core/DigestReadiness';
 import { DigestSchedule, DigestHistory, DigestTicket } from '../core/DigestSchedule';
@@ -230,6 +232,8 @@ interface HomeRawSpan {
   waiting: number;
   /** 已整理成的第一件事标题与起始行号（0=没有）。 */
   eventTitle: string;
+  eventDay: string;
+  eventOrigin?: number;
   eventFrom: number;
   /** 首件事的结束行号：原话卡页脚点开也走全局事件详情抽屉（EventSheetStore）。 */
   eventTo: number;
@@ -675,6 +679,7 @@ export struct RecordView {
   private homeFilteredEventsCache: DigestEvent[] = [];
   private homeFilterCacheValid: boolean = false;
   /** 今日转写行号表（row.id → 1-based 行号），时间线筛选/分类计数用（#218）。 */
+  private rawLinkIndex?: RawLinks;
   private rowNoById: Map<string, number> = new Map<string, number>();
   private thingTimer: number = -1;
   private topicTimer: number = -1;
@@ -2259,6 +2264,7 @@ export struct RecordView {
       this.todayEvents = timed.concat(untimed);
       this.timelineRev++;
       this.todayRows = rows;
+      this.rawLinkIndex = undefined;
       const asig: string = transcriptSig(rows);
       if (this.rawAudioDay !== day || this.rawAudioSig !== asig) {
         this.rawAudioSig = asig;
@@ -2870,37 +2876,9 @@ export struct RecordView {
     }, 30);
   }
 
-  private rowEventOf(rowId: string): DigestEvent | null {
-    const no: number | undefined = this.rowNoById.get(rowId);
-    if (no === undefined || no <= 0) {
-      return null;
-    }
-    for (let i = 0; i < this.todayEvents.length; i++) {
-      const e: DigestEvent = this.todayEvents[i];
-      if (no >= e.from && no <= e.to) {
-        return e;
-      }
-    }
-    return null;
-  }
-
-  private makeRawSpan(rows: TranscriptRow[], startMs: number, endMs: number): HomeRawSpan {
-    let waiting: number = 0;
-    let firstEvent: DigestEvent | null = null;
-    const eventFroms: number[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const ev: DigestEvent | null = this.rowEventOf(rows[i].id);
-      if (ev === null) {
-        waiting++;
-      } else {
-        if (firstEvent === null) {
-          firstEvent = ev;
-        }
-        if (eventFroms.indexOf(ev.from) < 0) {
-          eventFroms.push(ev.from);
-        }
-      }
-    }
+  private makeRawSpan(rows: TranscriptRow[], startMs: number, endMs: number, links: RawLinks): HomeRawSpan {
+    const footer = links.footer(rows);
+    const first = footer.first;
     const firstMs: number = startMs > 0 ? startMs : (rows.length > 0 ? rows[0].startMs : 0);
     const bases: string[] = [];
     for (let i = 0; i < rows.length; i++) {
@@ -2916,46 +2894,37 @@ export struct RecordView {
       endMs: endMs,
       rows: rows,
       bases: bases,
-      waiting: waiting,
-      eventTitle: firstEvent === null ? '' : firstEvent.title,
-      eventFrom: firstEvent === null ? 0 : firstEvent.from,
-      eventTo: firstEvent === null ? 0 : firstEvent.to,
-      eventCount: eventFroms.length
+      waiting: footer.waiting,
+      eventTitle: first?.event.title ?? '',
+      eventFrom: first?.event.from ?? 0,
+      eventTo: first?.event.to ?? 0,
+      eventOrigin: first?.event.sourceEventId,
+      eventDay: first?.day ?? '',
+      eventCount: footer.count
     };
   }
 
   /** 原版 SegmentDigestRules.spans：按时间升序，前后相隔 ≤5 分钟的原话并成一段对话。 */
   private rawSpans(): HomeRawSpan[] {
-    const rows: TranscriptRow[] = this.todayRows.slice().sort((a: TranscriptRow, b: TranscriptRow): number => a.startMs - b.startMs);
-    const spans: HomeRawSpan[] = [];
-    let cur: TranscriptRow[] = [];
-    let curStart: number = 0;
-    let curEnd: number = 0;
-    for (let i = 0; i < rows.length; i++) {
-      const r: TranscriptRow = rows[i];
-      if (r.text.trim() === '') {
-        continue;
-      }
-      const st: number = r.startMs > 0 ? r.startMs : 0;
-      const en: number = st + Math.max(0, r.durMs > 0 ? r.durMs : 0);
-      if (cur.length > 0 && st > 0 && curEnd > 0 && st - curEnd <= 5 * 60 * 1000) {
-        cur.push(r);
-        if (en > curEnd) {
-          curEnd = en;
-        }
-      } else {
-        if (cur.length > 0) {
-          spans.push(this.makeRawSpan(cur, curStart, curEnd));
-        }
-        cur = [r];
-        curStart = st;
-        curEnd = en;
-      }
+    if (!this.rawLinkIndex) {
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const eligible = Topic.outside(ctx, this.todayRows.filter(r => !r.importId));
+      this.rawLinkIndex = new RawLinks(this.homeDay(), this.dayKeyAt(this.dayOffset + 1), this.todayRows,
+        this.todayEvents, Attribution.admit(eligible).filed, (d: string) => MemoryStore.loadDay(ctx, d).events);
     }
-    if (cur.length > 0) {
-      spans.push(this.makeRawSpan(cur, curStart, curEnd));
-    }
-    return spans;
+    const links = this.rawLinkIndex;
+    return speechSpans(this.todayRows).map((span: SpeechSpan): HomeRawSpan =>
+      this.makeRawSpan(span.rows, span.start, span.end, links));
+  }
+
+  private rawEventLabel(span: HomeRawSpan): string {
+    const title = span.eventTitle;
+    const day = span.eventDay;
+    let label = UiLanguage.text($r('app.string.ui_tl_one'), [title]);
+    if (day === this.dayKeyAt(this.dayOffset + 1)) label = UiLanguage.text($r('app.string.ui_tl_prev'), [title]);
+    else if (day !== this.homeDay()) label = UiLanguage.text($r('app.string.ui_tl_other'), [day, title]);
+    if (span.eventCount > 1) label += ' ' + UiLanguage.text($r('app.string.ui_tl_more'), [String(span.eventCount)]);
+    return label + ' ›';
   }
 
   /** 原版 rawItems(day, newestFirst=true)：新对话在前，按时段分组，每组先出一个「时段 · N 段」标题。 */
@@ -3725,7 +3694,7 @@ export struct RecordView {
   private openRawEvent(sp: HomeRawSpan): void {
     if (sp.eventFrom > 0) {
       // 对齐原版：点原话卡页脚“已整理成”直接弹事件详情抽屉，不离开首页
-      EventSheetStore.open(this.homeDay(), sp.eventFrom, sp.eventTo);
+      EventSheetStore.open(sp.eventDay, sp.eventFrom, sp.eventTo, '', sp.eventOrigin);
     }
   }
 
@@ -8913,9 +8882,11 @@ export struct RecordView {
         Row({ space: 6 }) {
           if (sp.waiting > 0) {
             Row().width(6).height(6).borderRadius(3).backgroundColor(AppColors.amber)
-            Text(`${sp.waiting} 句等着整理`).fontSize(11).fontColor(AppColors.faint)
-          } else if (sp.eventCount > 0) {
-            Text(`已整理成「${sp.eventTitle}」${sp.eventCount > 1 ? ` 等 ${sp.eventCount} 件事` : ''} ›`)
+            Text(UiLanguage.text($r('app.string.ui_tl_wait'), [String(sp.waiting)])).fontSize(11).fontColor(AppColors.faint)
+          } else if (sp.eventFrom <= 0) {
+            Text($r('app.string.ui_tl_done')).fontSize(11).fontColor(AppColors.faint)
+          } else {
+            Text(this.rawEventLabel(sp))
               .fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .padding({ top: 1, bottom: 1 })
@@ -9120,6 +9091,7 @@ export struct RecordView {
       const ctx = getContext(this) as common.UIAbilityContext;
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, this.homeDay());
       this.todayRows = rows;
+      this.rawLinkIndex = undefined;
     } catch (e) {
       promptAction.showToast({ message: '刷新原话失败，请下拉重试' });
     }

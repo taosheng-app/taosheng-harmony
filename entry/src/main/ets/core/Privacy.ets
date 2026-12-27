@@ -352,7 +352,9 @@ export class Privacy {
     const e: DigestEvent = evs[eventIdx];
     const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
     const del: boolean[] = [];
-    if (e.from > 0 && e.to >= e.from) {
+    if (e.sourceEventId) {
+      for (const row of rows) del.push(row.sourceEventId === e.sourceEventId);
+    } else if (e.from > 0 && e.to >= e.from) {
       const ra: number = e.from - 1;
       const rb: number = Math.min(e.to - 1, rows.length - 1);
       for (let i = 0; i < rows.length; i++) {
@@ -381,6 +383,19 @@ export class Privacy {
       }
     }
     const r: PrivacyResult = Privacy.eraseRows(ctx, day, rows, del, eventIdx, markFrom, markUntil);
+    if (r.events > 0 && e.sourceEventId && markFrom > 0 && markUntil > markFrom) {
+      const begin = SegmentStore.dayOf(markFrom);
+      const last = SegmentStore.dayOf(markUntil);
+      if (last !== begin) {
+        for (const date of MemoryStore.transcriptDays(ctx)) {
+          if (date === day || date < begin || date > last) continue;
+          const other = SegmentStore.loadTranscripts(ctx, date, true);
+          const mask = other.map((row: TranscriptRow): boolean => row.sourceEventId === e.sourceEventId &&
+            (!row.sourceEventDay || row.sourceEventDay === day));
+          if (mask.includes(true)) Privacy.addInto(r, Privacy.eraseRows(ctx, date, other, mask, -1, markFrom, markUntil));
+        }
+      }
+    }
     log('privacy_forget_event', `${day}:${eventIdx}:${r.parts}p/${r.lines}l/${r.events}e/${r.items}i/${r.marks}m/${r.stars}s`);
     return r;
   }
@@ -452,6 +467,11 @@ export class Privacy {
         const e: DigestEvent = evs[i];
         if (i === dropEventIdx) {
           out.events++;
+          continue;
+        }
+        if (e.sourceEventId && !rows.some(row => row.sourceEventId === e.sourceEventId)) {
+          // 此事的原话可以全在其他日期，本日缺少原话不能据此删除事件。
+          keptEvs.push(e);
           continue;
         }
         if (!(e.from > 0 && e.to >= e.from)) {

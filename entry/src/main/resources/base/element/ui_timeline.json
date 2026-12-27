@@ -1,0 +1,13 @@
+{
+  "string": [
+    {"name": "ui_tl_done", "value": "已整理"},
+    {"name": "ui_tl_wait", "value": "{0} 句等着整理"},
+    {"name": "ui_tl_one", "value": "已整理成「{0}」"},
+    {"name": "ui_tl_prev", "value": "已整理成前一天的「{0}」"},
+    {"name": "ui_tl_other", "value": "已整理成 {0} 的「{1}」"},
+    {"name": "ui_tl_more", "value": "等 {0} 件事"},
+    {"name": "ui_tl_unknown", "value": "关联的事件已被移除或更新。"},
+    {"name": "ui_tl_delete", "value": "删除事件及其关联的原话和录音，包括跨天部分。已确认的寻物记录、回顾和问问历史保留。删除后无法恢复。"},
+    {"name": "ui_tl_remote", "value": "已推送的文档和旧备份需单独删除。"}
+  ]
+}

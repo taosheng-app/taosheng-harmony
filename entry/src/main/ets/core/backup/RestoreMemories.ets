@@ -25,6 +25,11 @@ export async function restoreMemories(outDir: string, out: RestoredCounts, store
   const imports = new RestoreImports(store);
   const slicer = new Slicer();
   // ── 1. 原话 transcript_lines → transcripts/<day>.jsonl ─────────────
+  const evRows: Record<string, Object>[] = store.list('memory_events');
+  const evById: Map<string, Record<string, Object>> = new Map<string, Record<string, Object>>();
+  for (const event of evRows) {
+    if (!boolOf(event['deleted'])) evById.set(txt(event['id']), event);
+  }
   const trRows: Record<string, Object>[] = store.list('transcript_lines');
   const linesByDay: Map<string, Record<string, Object>[]> = new Map<string, Record<string, Object>[]>();
   for (let i = 0; i < trRows.length; i++) {
@@ -93,6 +98,8 @@ export async function restoreMemories(outDir: string, out: RestoredCounts, store
       imports.attach(row, r);
       const eventId = txt(r['eventId']);
       if (eventId) {
+        const origin = evById.get(eventId);
+        if (origin) row['sourceEventDay'] = dayKey(intOf(origin['startAt']));
         const key = day + ':' + eventId;
         const range = eventRanges.get(key);
         if (range) range['to'] = i + 1;
@@ -112,15 +119,12 @@ export async function restoreMemories(outDir: string, out: RestoredCounts, store
   await imports.write(outDir, lineRefById);
 
   // ── 2. 事件 memory_events → digest/<day>.json ──────────────────────
-  const evRows: Record<string, Object>[] = store.list('memory_events');
-  const evById: Map<string, Record<string, Object>> = new Map<string, Record<string, Object>>();
   const eventsByDay: Map<string, Record<string, Object>[]> = new Map<string, Record<string, Object>[]>();
   for (let i = 0; i < evRows.length; i++) {
     const r: Record<string, Object> = evRows[i];
     if (boolOf(r['deleted'])) {
       continue;
     }
-    evById.set(txt(r['id']), r);
     const day: string = dayKey(intOf(r['startAt']));
     let arr: Record<string, Object>[] | undefined = eventsByDay.get(day);
     if (arr === undefined) {

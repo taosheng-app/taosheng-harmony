@@ -55,6 +55,7 @@ export interface TranscriptRow {
   sourceStart?: number;
   sourceEnd?: number;
   sourceEventId?: number;
+  sourceEventDay?: string;
   sourcePerson?: boolean;
   digestedAt?: number;
   originalText?: string;

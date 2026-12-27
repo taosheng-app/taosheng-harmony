@@ -15,6 +15,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppColors } from './AppUi';
 import { AppMotion } from './AppMotion';
+import { UiLanguage } from '../i18n/UiLanguage';
+import { eventIndex, eventLines, unchangedIndex } from '../features/timeline/RawLinks';
 import { EventSheetStore } from './EventSheetStore';
 import { ItemSheetStore } from './ItemSheetStore';
 import { ShellNav, SHELL_TAB_ASK } from './ShellNav';
@@ -418,23 +420,8 @@ export struct EventSheetHost {
     for (let i = 0; i < rows.length; i++) {
       this.rowOrder.set(rows[i].id, i);
     }
-    let idx: number = -1;
-    for (let i = 0; i < dg.events.length; i++) {
-      const e: DigestEvent = dg.events[i];
-      if (e.from === this.from && e.to === this.to) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx < 0) {
-      // 兜底：同区间被改过行号时按起点匹配
-      for (let i = 0; i < dg.events.length; i++) {
-        if (dg.events[i].from === this.from) {
-          idx = i;
-          break;
-        }
-      }
-    }
+    const request = EventSheetStore.peek();
+    const idx = eventIndex(dg.events, this.from, this.to, request?.day === this.day ? request.origin : undefined);
     if (idx < 0) {
       this.hasEv = false;
       this.evIdx = -1;
@@ -652,13 +639,8 @@ export struct EventSheetHost {
   }
 
   private collectRows(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
-    if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
-      const out: TranscriptRow[] = [];
-      for (let i = e.from - 1; i < e.to; i++) {
-        out.push(rows[i]);
-      }
-      return out;
-    }
+    const linked = eventLines(e, rows);
+    if (linked.length || e.sourceEventId) return linked;
     const st: number = this.startMsOf(e);
     const en: number = this.endMsOf(e);
     const out: TranscriptRow[] = [];
@@ -892,6 +874,8 @@ export struct EventSheetHost {
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
     const old: DigestEvent = this.ev;
     const next: DigestEvent = {
+      sourceEventId: old.sourceEventId, important: old.important, createdAt: old.createdAt,
+      emotion: old.emotion, intensity: old.intensity, model: old.model, strategy: old.strategy,
       from: old.from, to: old.to, scene: old.scene, title: title, summary: summary, points: pts,
       people: old.people, place: old.place ? old.place : '',
       topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, editedAt: Date.now(),
@@ -903,12 +887,13 @@ export struct EventSheetHost {
       peopleEdits: old.peopleEdits,
     };
     const dg: DigestResult = MemoryStore.loadDay(ctx, this.day);
-    if (this.evIdx < 0 || this.evIdx >= dg.events.length) {
-      promptAction.showToast({ message: '这件事已经不在了' });
+    const index = unchangedIndex(dg.events, old);
+    if (index < 0) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_tl_unknown')) });
       return;
     }
     const all: DigestEvent[] = dg.events.slice();
-    all[this.evIdx] = next;
+    all[index] = next;
     MemoryStore.saveEvents(ctx, this.day, all);
     this.ev = next;
     this.setPanel('');
@@ -924,6 +909,8 @@ export struct EventSheetHost {
     }
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
     const next: DigestEvent = {
+      sourceEventId: old.sourceEventId, important: old.important, createdAt: old.createdAt,
+      emotion: old.emotion, intensity: old.intensity, model: old.model, strategy: old.strategy,
       from: old.from, to: old.to, scene: old.scene, title: old.origTitle,
       summary: old.origSummary !== undefined ? old.origSummary : '',
       points: old.origPoints !== undefined ? old.origPoints.slice() : [],
@@ -933,11 +920,12 @@ export struct EventSheetHost {
       peopleEdits: old.peopleEdits,
     };
     const dg: DigestResult = MemoryStore.loadDay(ctx, this.day);
-    if (this.evIdx < 0 || this.evIdx >= dg.events.length) {
+    const index = unchangedIndex(dg.events, old);
+    if (index < 0) {
       return;
     }
     const all: DigestEvent[] = dg.events.slice();
-    all[this.evIdx] = next;
+    all[index] = next;
     MemoryStore.saveEvents(ctx, this.day, all);
     this.ev = next;
     this.showOriginal = false;
@@ -1062,8 +1050,10 @@ export struct EventSheetHost {
 
   private doDelete(): void {
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-    const idx: number = this.evIdx;
+    const idx = unchangedIndex(MemoryStore.loadDay(ctx, this.day).events, this.ev);
     if (idx < 0) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_tl_unknown')) });
+      this.closeSheet();
       return;
     }
     const title: string = this.ev.title;
@@ -2056,7 +2046,7 @@ private spanDur(sp: EvSpan): number {
       }.width('100%').padding({ top: 22 }).alignItems(VerticalAlign.Center)
 
       if (this.deleteArmed) {
-        Text('删除事件、原话和录音；已确认寻物记录、回顾和问问历史保留。无法恢复。')
+        Text($r('app.string.ui_tl_delete'))
           .fontSize(12).fontColor(AppColors.danger).lineHeight(17)
           .width('100%').padding({ top: 6, left: 4 })
       }

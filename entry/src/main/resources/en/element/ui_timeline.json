@@ -1,0 +1,13 @@
+{
+  "string": [
+    {"name": "ui_tl_done", "value": "Summarized"},
+    {"name": "ui_tl_wait", "value": "{0} lines awaiting a summary"},
+    {"name": "ui_tl_one", "value": "Summarized as “{0}”"},
+    {"name": "ui_tl_prev", "value": "In the previous day’s “{0}”"},
+    {"name": "ui_tl_other", "value": "In “{1}” on {0}"},
+    {"name": "ui_tl_more", "value": "and more ({0} events)"},
+    {"name": "ui_tl_unknown", "value": "The linked event has been removed or updated."},
+    {"name": "ui_tl_delete", "value": "Delete the event and its linked transcripts and recordings, including entries on other days. Confirmed item locations, reviews and Ask history are kept. This cannot be undone."},
+    {"name": "ui_tl_remote", "value": "Previously sent documents and earlier backups must be deleted separately."}
+  ]
+}

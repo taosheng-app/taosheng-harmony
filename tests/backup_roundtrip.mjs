@@ -1,3 +1,4 @@
+import { arkts } from './arkts.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -100,4 +101,36 @@ test('reject damaged rows and dangling references, preserve row metadata',async 
   rows.add('transcript_lines',{id:1,segmentId:2})
   assert.throws(()=>rows.add('transcript_lines',{id:1,segmentId:2}))
   assert.throws(()=>rows.verifyLinks())
+})
+
+test('an Android volume spanning midnight keeps the original day through native loading and edits',async t=>{
+  const {RawLinks}=arkts('features/timeline/RawLinks',['RawLinks'])
+  const yesterday='2026-04-10'
+  const h=harness(),dir=work(t)
+  const midnight=new Date(2026,3,11,0,0,0).getTime()
+  const data={
+    memory_events:[
+      {id:9,startAt:midnight-1000,endAt:midnight+3000,title:'before'},
+      {id:12,startAt:midnight+5000,endAt:midnight+7000,title:'after'},
+      {id:17,startAt:midnight-3000,endAt:midnight+9000,title:'removed',deleted:1}
+    ],
+    transcript_lines:[9,9,12,17].map((id,i)=>({id:i+1,eventId:id,text:'r'+i,
+      startAt:midnight-600+3000*i,endAt:midnight-300+3000*i}))
+  }
+  const store=new h.RowStore()
+  for(const [table,entries] of Object.entries(data)) for(const entry of entries) store.add(table,entry)
+  await h.restoreMemories(dir,{days:0,transcripts:0,events:0,items:0,diary:0},store,new Map())
+  const {MemoryStore}=arkts('core/MemoryStore',['MemoryStore'],{...h,hilog:{info(){}}})
+  const load=d=>MemoryStore.loadDay({filesDir:dir},d,true).events
+  const rows=lines(dir,'transcripts/'+day+'.jsonl')
+  assert.equal(rows[0].sourceEventDay,yesterday)
+  const index=new RawLinks(day,yesterday,rows,load(day),rows,load)
+  const link=index.footer(rows).first
+  assert.equal(link.day,yesterday)
+  assert.equal(link.event.title,'before')
+  assert.equal(MemoryStore.copyEventPeople(link.event,['x']).sourceEventId,9)
+  assert.equal(index.footer([rows[1]]).first.event.title,'after')
+  assert.equal(index.footer([rows[2]]).first,undefined)
+  assert.equal(index.footer([rows[2]]).waiting,0)
+  assert.equal(data.memory_events.length,3)
 })

@@ -394,6 +394,8 @@ export class MemoryStore {
         for (let i = 0; i < rd.events.length; i++) {
           const e: DigestEvent = rd.events[i];
           out.events.push({
+            sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
+            emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
             from: e.from ? e.from : 0,
             to: e.to ? e.to : 0,
             scene: e.scene ? e.scene : '其他',
@@ -481,6 +483,8 @@ export class MemoryStore {
   /** 补齐所有可选字段地拷贝事件，避免详情编辑/改名把标记和改法弄丢。 */
   static copyEventPeople(e: DigestEvent, people: string[], changes?: Record<string, string>): DigestEvent {
     const out: DigestEvent = {
+      sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
+      emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
       from: e.from, to: e.to, scene: e.scene, title: e.title, summary: e.summary, points: e.points,
       people: people, place: e.place, topicId: e.topicId, startMs: e.startMs, endMs: e.endMs,
       editedAt: e.editedAt, origTitle: e.origTitle, origSummary: e.origSummary, origPoints: e.origPoints,

@@ -3,6 +3,7 @@
  * 四个页签：整理（事件 + 提取项）/ 待办（完成、撤回、新增、删除）/ 原文（跨天搜索与逐行回放）/ 文档（预览与重推）。
  * 事件读 digest，提取项读 items.json 永久归档；待办状态单独存 todos_state.json。
  */
+import { unchangedIndex } from '../features/timeline/RawLinks';
 import { UiLanguage } from '../i18n/UiLanguage';
 import { TimelineSource } from '../features/timeline/TimelineSource';
 import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
@@ -2935,6 +2936,8 @@ export struct MemoryView {
       }
     }
     const next: DigestEvent = {
+      sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
+      emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
       from: e.from, to: e.to, scene: e.scene, title: title,
       summary: this.eventSummary.trim(), points: points, people: e.people,
       place: e.place ? e.place : '',
@@ -2948,11 +2951,14 @@ export struct MemoryView {
       transcriptEditedAt: e.transcriptEditedAt,
       peopleEdits: e.peopleEdits,
     };
-    const all: DigestEvent[] = [];
-    for (let k = 0; k < this.events.length; k++) {
-      all.push(k === i ? next : this.events[k]);
-    }
     const ctx = getContext() as common.UIAbilityContext;
+    const all = MemoryStore.loadDay(ctx, this.day).events;
+    const idx = unchangedIndex(all, e);
+    if (idx < 0) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_tl_unknown')) });
+      return;
+    }
+    all[idx] = next;
     MemoryStore.saveEvents(ctx, this.day, all);
     this.eventEditIdx = -1;
     this.loadDay();
@@ -3047,8 +3053,7 @@ export struct MemoryView {
   private confirmForgetEvent(e: DigestEvent): void {
     promptAction.showDialog({
       title: '删掉这件事？',
-      message: `「${e.title}」\n删除事件、原话和录音；已确认寻物记录、回顾和问问历史保留。删除后无法恢复。\n` +
-        '已推到坚果云或邮箱的旧文档、旧备份不自动删，需要的话自己去删。',
+      message: `「${e.title}」\n` + UiLanguage.text($r('app.string.ui_tl_delete')) + '\n' + UiLanguage.text($r('app.string.ui_tl_remote')),
       buttons: [
         { text: '取消', color: '#666666' },
         { text: '彻底删除', color: '#c62828' },
@@ -3062,8 +3067,9 @@ export struct MemoryView {
 
   private forgetEvent(e: DigestEvent): void {
     const ctx = getContext() as common.UIAbilityContext;
-    const idx: number = this.originalEventIndex(e);
+    const idx = unchangedIndex(MemoryStore.loadDay(ctx, this.day).events, e);
     if (idx < 0) {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_tl_unknown')) });
       return;
     }
     const r: PrivacyResult = Privacy.forgetEvent(ctx, this.day, idx);

@@ -13,6 +13,7 @@ export interface EventSheetReq {
   from: number;
   to: number;
   panel: string;
+  origin?: number;
 }
 
 export class EventSheetStore {
@@ -23,8 +24,8 @@ export class EventSheetStore {
     AppStorage.setOrCreate<number>('eventSheetSeq', (cur === undefined ? 0 : cur) + 1);
   }
 
-  static open(day: string, from: number, to: number, panel: string = ''): void {
-    EventSheetStore.current = { day: day, from: from, to: to, panel: panel };
+  static open(day: string, from: number, to: number, panel: string = '', origin?: number): void {
+    EventSheetStore.current = { day: day, from: from, to: to, panel: panel, origin: origin };
     EventSheetStore.bump();
   }
 
