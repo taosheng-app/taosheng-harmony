@@ -153,15 +153,17 @@ test('采集线程经过中断和重新开录后分别保留真实日期与文�
     discard() { this.active = false }
   }
   arkts('workers/AsrWorker', [], {
+    ...arkts('core/devices/LiveOrigin', ['differentInput','shiftOrigin']),
     worker: { workerPort: port }, process: { pid: 42 }, hilog: { info() {} }, SegmentSpoolWriter: Spool,
     AudioClock, Vad, VadConfig: Config, SileroVadConfig: Config, TenVadConfig: Config
   })
   const dispatch = data => port.onmessage({ data })
   dispatch({ msgType: 'init', context: {}, vadOnly: true, tier: 1 })
-  const feed = when => {
+  const feed = (when, source) => {
     for (let i = 0; i < 20; i++) {
       const samples = Float32Array.from({ length: 512 }, (_, j) => Math.sin(j * 0.4) * 0.25)
-      dispatch({ msgType: 'audio', samples, seq: i, atMs: when + (i + 1) * 32 })
+      dispatch({ msgType: 'audio', samples, seq: i, atMs: when + (i + 1) * 32,
+        card: source && {...source,from:source.from+i*512} })
     }
   }
   feed(start)
@@ -177,4 +179,17 @@ test('采集线程经过中断和重新开录后分别保留真实日期与文�
   assert.deepEqual(audio.map(m => m.startSec), [0, 0.64, 0])
   assert.deepEqual(audio.map(m => m.index), [1, 2, 1])
   assert.deepEqual(out.filter(m => m.msgType === 'stopped').map(m => m.segments), [2, 1])
+  out.length=0
+  const live={kind:'d3200',key:'a',stream:1,from:320}
+  feed(start)
+  feed(start+640,live)
+  feed(start+1280,{...live,from:320+10240+320})
+  feed(start+1920,{...live,key:'b',from:0})
+  feed(start+2560)
+  dispatch({msgType:'stop'})
+  assert.deepEqual(out.filter(m=>m.msgType==='error'),[])
+  const saved=out.filter(m=>m.msgType==='segaudio')
+  assert.deepEqual(saved.map(m=>m.card?.from),[undefined,320,10880,0,undefined])
+  assert.deepEqual(saved.map(m=>m.card?.key),[undefined,'a','a','b',undefined])
+  assert.ok(saved.every(m=>m.samples.length===10240))
 })

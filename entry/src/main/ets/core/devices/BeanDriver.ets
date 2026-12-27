@@ -184,6 +184,10 @@ export class BeanDriver implements RecorderDriver {
     }
   }
 
+  interruptStream(): void {
+    if (this.busy) this.inbox.push({ command: 0x1a0a, ok: true, body: new Uint8Array(0) });
+  }
+
   async accept(_file: CardRecording): Promise<void> {}
   async close(): Promise<void> { this.link.close(); }
 }

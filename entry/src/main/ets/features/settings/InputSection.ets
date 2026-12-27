@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { SectionCard, AppColors } from '../../common/AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
+import { BEAN, SONI, SavedRecorder } from '../../core/devices/Discovery';
+import { RecorderHub } from '../../core/devices/RecorderHub';
 import { InputEntry } from '../../core/input/InputRules';
 import { AudioInputs } from '../../platform/AudioInputs';
 import { allAllowed, requestPermissions } from '../../platform/Permission';
@@ -20,6 +22,10 @@ function inputTitle(key: string, name: string): string {
 @Component
 export struct InputSection {
   @StorageProp('inputRevision') @Watch('sync') revision: number = 0;
+  @StorageProp('cardRevision') @Watch('sync') cardRevision: number = 0;
+  @State private recorders: SavedRecorder[] = [];
+  @State private deviceState: string = '';
+  private hub: RecorderHub = RecorderHub.use(getContext() as common.UIAbilityContext);
   @State private entries: InputEntry[] = [];
   @State private choice: string = 'auto';
   @State private using: string = '';
@@ -39,6 +45,8 @@ export struct InputSection {
 
   private sync(): void {
     this.entries = AudioInputs.entries();
+    this.deviceState = this.hub.view.liveState;
+    this.recorders = this.hub.view.remembered.filter((row: SavedRecorder) => row.kind === BEAN || row.kind === SONI);
     this.choice = AudioInputs.choice;
     this.actual = AudioInputs.actual;
     this.locked = AudioInputs.readOnly;
@@ -58,7 +66,25 @@ export struct InputSection {
 
   private change(key: string, action: string): void {
     if (!AudioInputs.change(key, action)) promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_in_remove_failed')) });
+    else if (action === 'select') this.hub.preference();
     this.sync();
+  }
+
+  private select(key: string): void {
+    if (key === this.choice) return;
+    const row = this.recorders.find((item: SavedRecorder) => key === 'card:' + item.id);
+    if (!row || row.kind !== SONI) {
+      this.change(key, 'select');
+      return;
+    }
+    AlertDialog.show({
+      title: UiLanguage.text($r('app.string.ui_lc_choose'), [row.name]),
+      message: UiLanguage.text($r('app.string.ui_lc_ask')),
+      primaryButton: { value: $r('app.string.ui_cancel'), action: () => {} },
+      secondaryButton: { value: $r('app.string.ui_lc_ok'), action: () => {
+        if (this.recorders.some((item: SavedRecorder) => item.id === row.id)) this.change(key, 'select');
+      } }
+    });
   }
 
   private remove(entry: InputEntry): void {
@@ -93,7 +119,7 @@ export struct InputSection {
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
     }.width('100%').constraintSize({ minHeight: 48 }).padding({ top: 5, bottom: 5 })
       .accessibilityGroup(true).accessibilitySelected(this.choice === key)
-      .onClick(() => { if (this.choice !== key) this.change(key, 'select'); })
+      .onClick(() => this.select(key))
   }
 
   @Builder
@@ -127,6 +153,19 @@ export struct InputSection {
       this.option('auto', UiLanguage.text($r('app.string.ui_mode_auto')), UiLanguage.text($r('app.string.ui_in_auto_tip')))
       Divider().color(AppColors.line)
       this.option('phone', UiLanguage.text($r('app.string.ui_in_only')), UiLanguage.text($r('app.string.ui_in_only_tip')))
+      ForEach(this.recorders, (row: SavedRecorder) => {
+        Divider().color(AppColors.line)
+        this.option('card:' + row.id, UiLanguage.text(row.kind === SONI ? $r('app.string.ui_lc_test') : $r('app.string.ui_in_choose'), [row.name]),
+          row.kind === SONI ? UiLanguage.text($r('app.string.ui_lc_soni')) : UiLanguage.text($r('app.string.ui_lc_bean')))
+      }, (row: SavedRecorder) => row.id + '/' + row.name)
+      if (this.deviceState === 'unconfirmed') {
+        Text($r('app.string.ui_lc_unknown')).fontSize(13).lineHeight(18).fontColor(AppColors.danger).width('100%')
+      } else if (this.choice.startsWith('card:') && this.deviceState) {
+        Text(this.deviceState === 'active' ? $r('app.string.ui_lc_live') : this.deviceState === 'held' ? $r('app.string.ui_lc_paused') :
+          this.deviceState === 'lost' ? $r('app.string.ui_lc_lost') : $r('app.string.ui_lc_wait'))
+          .fontSize(13).lineHeight(18).fontColor(this.deviceState === 'active' ? AppColors.primary : AppColors.sub)
+          .width('100%')
+      }
       if (this.choice === 'auto') {
         Row() {
           Text($r('app.string.ui_in_pref')).fontSize(13).fontWeight(500).fontColor(AppColors.sub).layoutWeight(1)
@@ -154,7 +193,7 @@ export struct InputSection {
       if (this.locked || this.failed) {
         Text(this.locked ? $r('app.string.ui_in_readonly') : $r('app.string.ui_in_unavailable')).fontSize(13).fontColor(AppColors.danger)
           .onClick(() => { AudioInputs.refresh(); })
-      } else if (this.actual) {
+      } else if (this.actual && !this.choice.startsWith('card:')) {
         Text($r('app.string.ui_in_fallback')).fontSize(12).lineHeight(18).fontColor(AppColors.sub)
       }
     }

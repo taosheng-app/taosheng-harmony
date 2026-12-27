@@ -99,3 +99,7 @@ export interface RecordingInfo {
 }
 
 export const readRecording: (fd: number, directory: string) => Promise<RecordingInfo>;
+
+/** Each input is one 20 ms packet. Calling with no argument closes the stream. */
+export type RecorderDecode = (packet?: ArrayBuffer) => Float32Array | undefined;
+export const newRecorderDecoder: () => RecorderDecode;

@@ -9,6 +9,7 @@
 | 同音词词表 `common-words.txt`、`readings.txt`、`tiny-single.txt` | `entry/src/main/resources/rawfile/homophones/` | 来自上游 TaoSheng，沿用 jieba（MIT）、pinyin-data（MIT）、TinyPinyin（Apache-2.0）、aho-corasick（Apache-2.0）的许可；许可证原文随目录附带 |
 | 提示词模板 `ask.md`、`digest.md`、`review.md`、`merge.md` | `entry/src/main/resources/rawfile/` | 来自上游 TaoSheng 项目，遵循仓库根目录 `LICENSE.md` |
 | 环境音标签表 `class_labels_indices.csv` | `entry/src/main/resources/rawfile/` | 来自 zipformer audio tagging 模型配套标签（`k2-fsa/sherpa-onnx` / `OpenRecode/TaoSheng-models`），随模型按上游模型许可使用 |
+| [Opus 1.6.1](https://www.opus-codec.org/release/stable/2026/01/14/libopus-1_6_1.html) | `libtaoaac.so` 中的实时录音设备解码器 | Xiph.Org 等，BSD-3-Clause，[许可原文](entry/src/main/resources/rawfile/licenses/OPUS_LICENSE.txt)随包提供 |
 | Silero VAD 许可证原文 | `licenses/SILERO_LICENSE.txt` | MIT License，Copyright (c) 2020-present Silero Team |
 
 ## 本地模型（由 `scripts/fetch_models.py` 下载，不直接入库）

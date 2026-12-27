@@ -71,6 +71,21 @@
     {"name": "ui_cr_err_queue", "value": "无法保存到转写队列，请检查本机存储后重试"},
     {"name": "ui_cr_err_auth", "value": "无法确认配对，请检查设备绑定状态"},
     {"name": "ui_cr_err_driver", "value": "设备或固件暂不支持此操作"},
-    {"name": "ui_cr_err_btdata", "value": "设备未响应，请唤醒设备并重试"}
+    {"name": "ui_cr_err_btdata", "value": "设备未响应，请唤醒设备并重试"},
+    {"name": "ui_lc_test", "value": "优先用 {0}（试用）"},
+    {"name": "ui_lc_bean", "value": "请用录音豆按键开始录音。接收到有效声音前，使用手机麦克风。"},
+    {"name": "ui_lc_soni", "value": "收音时可启动空闲的录音卡。没有收到声音时使用手机麦克风。"},
+    {"name": "ui_lc_choose", "value": "使用 {0} 收音？"},
+    {"name": "ui_lc_ask", "value": "涛声开始收音时，如果设备处于停止状态，会尝试让录音卡同步开始录音。已在录音或已暂停时不会另开录音。请留意设备指示灯，断开后设备可能继续录音。"},
+    {"name": "ui_lc_ok", "value": "优先使用"},
+    {"name": "ui_lc_pause", "value": "暂停录音卡输入？"},
+    {"name": "ui_lc_switch", "value": "查看或补传设备文件时，暂时使用手机麦克风。操作结束后将按当前偏好恢复。"},
+    {"name": "ui_lc_paused", "value": "设备已暂停或停止。请按设备上的录音键恢复。"},
+    {"name": "ui_lc_wait", "value": "等待设备声音，当前使用手机麦克风"},
+    {"name": "ui_lc_live", "value": "正在使用这台设备收音"},
+    {"name": "ui_lc_unknown", "value": "未能确认设备是否停止录音，请检查设备指示灯。"},
+    {"name": "ui_lc_lost", "value": "设备声音中断，暂用手机麦克风"},
+    {"name": "ui_lc_refresh", "value": "更新状态时会暂时使用手机麦克风。"},
+    {"name": "ui_lc_warn", "value": "切换或断开设备后，将暂时使用手机麦克风。请检查录音卡是否仍在录音。"}
   ]
 }

@@ -71,6 +71,21 @@
     {"name": "ui_cr_err_queue", "value": "Could not save to the transcription queue. Check your storage and try again."},
     {"name": "ui_cr_err_auth", "value": "Could not confirm pairing. Check the pairing status on your recorder."},
     {"name": "ui_cr_err_driver", "value": "This operation is unavailable on the current recorder or firmware"},
-    {"name": "ui_cr_err_btdata", "value": "Recorder timed out. Wake it and try again."}
+    {"name": "ui_cr_err_btdata", "value": "Recorder timed out. Wake it and try again."},
+    {"name": "ui_lc_test", "value": "Prefer {0} (experimental)"},
+    {"name": "ui_lc_bean", "value": "Start recording on the D3200. The phone mic is used until audio arrives."},
+    {"name": "ui_lc_soni", "value": "While listening, the app can start an idle recorder. The phone mic is used if no audio arrives."},
+    {"name": "ui_lc_choose", "value": "Use {0} for recording?"},
+    {"name": "ui_lc_ask", "value": "When listening starts, the app will try to start the recorder if it is idle. It will leave an active or paused recording alone. Check the indicator light, as the recorder may continue after disconnection."},
+    {"name": "ui_lc_ok", "value": "Use as preferred input"},
+    {"name": "ui_lc_pause", "value": "Pause recorder input?"},
+    {"name": "ui_lc_switch", "value": "The phone mic will be used temporarily while browsing or importing recordings. Your preferred input will resume when finished."},
+    {"name": "ui_lc_paused", "value": "The recorder is paused or stopped. Press its record button to resume."},
+    {"name": "ui_lc_wait", "value": "Waiting for audio. Using the phone mic."},
+    {"name": "ui_lc_live", "value": "Recording from this device"},
+    {"name": "ui_lc_unknown", "value": "Could not confirm that recording stopped. Check the recorder indicator."},
+    {"name": "ui_lc_lost", "value": "Recorder audio interrupted. Using the phone mic."},
+    {"name": "ui_lc_refresh", "value": "The phone mic will be used temporarily while refreshing."},
+    {"name": "ui_lc_warn", "value": "Switching or disconnecting will use the phone mic temporarily. Check whether the recorder is still recording."}
   ]
 }

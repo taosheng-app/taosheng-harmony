@@ -175,7 +175,7 @@ export interface SegSpan {
 }
 
 export class SegmentStore {
-  static save(ctx: common.Context, samples: Float32Array, startMs: number, index: number): SegFile {
+  static save(ctx: common.Context, samples: Float32Array, startMs: number, index: number, card: string = ''): SegFile {
     const day: string = dayKey(startMs);
     const dir: string = `${ctx.filesDir}/segments/${day}`;
     if (!fileIo.accessSync(dir)) {
@@ -184,7 +184,8 @@ export class SegmentStore {
     const id: string = `${day}_${startMs}_${index}`;
     const duration = Math.round(samples.length * 1000 / SAMPLE_RATE);
     const prefix = clipPrefix(AppFlags.playback, duration, PlaybackStore.overlap(startMs, duration, true));
-    const path: string = `${dir}/${prefix}${timeKey(startMs)}_${startMs}_${index}.wav`;
+    const live = card === 'sonicloud' || card === 'd3200' ? 'live-' + card + '-' : '';
+    const path: string = `${dir}/${prefix}${live}${timeKey(startMs)}_${startMs}_${index}.wav`;
     const i16: Int16Array = new Int16Array(samples.length);
     let peak: number = 0;
     for (let i = 0; i < samples.length; i++) {
@@ -785,7 +786,7 @@ export class SegmentStore {
     }
   }
 
-  private static findSegmentPathNear(ctx: common.Context, startMs: number, tolMs: number): string {
+  private static findSegmentPathNear(ctx: common.Context, startMs: number, tolMs: number, card: string): string {
     const dir: string = `${ctx.filesDir}/segments/${dayKey(startMs)}`;
     let names: string[];
     try {
@@ -801,6 +802,8 @@ export class SegmentStore {
       if (!names[i].endsWith('.wav') || /_\d{13,15}\.wav$/.test(names[i])) {
         continue;
       }
+      const live = /(?:^|-)live-(d3200|sonicloud)-/.exec(names[i]);
+      if ((live ? live[1] : '') !== card) continue;
       const parts: string[] = names[i].split('_');
       if (parts.length < 3) {
         continue;
@@ -815,7 +818,9 @@ export class SegmentStore {
 
   /** 沿用原先的 ±1.5 秒去重窗口，优先复用上次已成功保存的音频。 */
   private static recoveryJob(ctx: common.Context, pcmPath: string, startMs: number, index: number): PendingJob {
-    const existingPath: string = SegmentStore.findSegmentPathNear(ctx, startMs, 1500);
+    const source = /_(d3200|sonicloud)\.pcm$/.exec(pcmPath);
+    const card = source ? source[1] : '';
+    const existingPath: string = SegmentStore.findSegmentPathNear(ctx, startMs, 1500, card);
     if (existingPath !== '') {
       const name: string = existingPath.substring(existingPath.lastIndexOf('/') + 1);
       const parts: string[] = name.substring(0, name.length - 4).split('_');
@@ -832,7 +837,7 @@ export class SegmentStore {
       }
       const day: string = dayKey(started);
       return {
-        id: `${day}_${started}_${idx}`, path: existingPath, day: day, startMs: started,
+        id: `${day}_${started}_${idx}`, cardKind: card || undefined, path: existingPath, day: day, startMs: started,
         attempts: 0, spkName: '', spkScore: 0, overlap: false,
       };
     }
@@ -847,9 +852,9 @@ export class SegmentStore {
       samples[k] = dv.getInt16(k * 2, true) / 32768;
     }
     const boosted: Float32Array = AudioPrep.normalize(samples);
-    const f: SegFile = SegmentStore.save(ctx, boosted, startMs, index);
+    const f: SegFile = SegmentStore.save(ctx, boosted, startMs, index, card);
     return {
-      id: f.id, path: f.path, day: f.day, startMs: f.startMs, attempts: 0,
+      id: f.id, path: f.path, cardKind: card || undefined, day: f.day, startMs: f.startMs, attempts: 0,
       spkName: '', spkScore: 0, overlap: false, peakDb: f.peakDb,
     };
   }

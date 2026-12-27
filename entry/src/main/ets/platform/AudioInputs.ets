@@ -108,13 +108,23 @@ export class AudioInputs {
     AudioInputs.publish();
   }
 
+  private static card: string = '';
+  private static cardName: string = '';
+
+  static external(key: string, name: string): void {
+    if (AudioInputs.card === key && (!key || AudioInputs.cardName === name)) return;
+    AudioInputs.card = key;
+    AudioInputs.cardName = key ? name : '';
+    AudioInputs.publish();
+  }
+
   private static publish(): void {
     const source = AudioInputs.observed;
     const known = AudioInputs.routes.find((r: InputRoute): boolean =>
       r.port.type === source?.type && r.port.id === source?.id);
     const identified = source && source.type === 'bt' ? deviceKey(source) : '';
-    AudioInputs.actual = identified || known?.key || source?.type || '';
-    AudioInputs.actualName = source?.name ?? '';
+    AudioInputs.actual = AudioInputs.card || identified || known?.key || source?.type || '';
+    AudioInputs.actualName = AudioInputs.card ? AudioInputs.cardName : (source?.name ?? '');
     AppStorage.setOrCreate('inputRevision', ++AudioInputs.revision);
   }
 

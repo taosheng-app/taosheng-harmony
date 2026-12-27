@@ -8,6 +8,8 @@
 
 将 `ohpm`、`hvigorw`、`java` 加入 PATH，配置好 `DEVECO_SDK_HOME` 和 `JAVA_HOME`。不需要打开 IDE 窗口。模型工具只使用 Python 3 的标准库。
 
+录音卡实时解码使用 [Opus 1.6.1](https://www.opus-codec.org/release/stable/2026/01/14/libopus-1_6_1.html)。SDK 自带 CMake 3.28 可用。首次原生构建由 `entry/src/main/cpp/opus.cmake` 获取固定版本源码、核对 SHA-256 并静态链接。离线构建提前将环境变量 `TAOSHENG_OPUS_ARCHIVE` 设为本机 `opus-1.6.1.tar.gz` 的绝对路径，校验值相同。
+
 ## 构建含本机模型的调试包
 
 ```sh

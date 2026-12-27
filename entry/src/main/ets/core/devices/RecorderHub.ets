@@ -1,4 +1,7 @@
 import { common } from '@kit.AbilityKit';
+import { AudioInputs } from '../../platform/AudioInputs';
+import { CardInput, LiveStream } from './LiveStream';
+import { consumedLive } from './LiveLedger';
 import { RecorderGatt } from '../../platform/RecorderGatt';
 import { CardScanner, ensureBluetooth } from '../../platform/CardScanner';
 import { CloudAsr } from '../CloudAsr';
@@ -33,6 +36,7 @@ export class RecorderState {
   name: string = '';
   copied: number = 0;
   readOnly: boolean = false;
+  liveState: string = '';
 }
 
 /** 录音卡只有一个会话所有者，页面观察状态，不持有 GATT 连接或传输任务。 */
@@ -50,6 +54,146 @@ export class RecorderHub {
   private refreshedAt: number = 0;
   private lastPaint: number = 0;
   private released = new Set<string>();
+
+  private syncAfterRelease: boolean = false;
+  private temporarilyPaused: boolean = false;
+  private sink?: CardInput;
+  private live?: LiveStream;
+  private attached?: CardInput;
+  private liveId: string = '';
+  private allowRemoteStart: boolean = false;
+  private retryCount: number = 0;
+  private retryTimer: number = -1;
+  private livePending: boolean = false;
+
+  /** The ordinary recording session is the only owner. Neither a settings visit nor night monitoring starts a card. */
+  capture(input?: CardInput, paused: boolean = false): void {
+    this.temporarilyPaused = paused;
+    if (this.sink === input) return;
+    this.sink = input;
+    this.preference(false);
+  }
+
+  preference(explicit: boolean = true): void {
+    if (explicit && AudioInputs.choice.startsWith('card:')) this.released.delete(AudioInputs.choice.slice(5));
+    if (this.live && (this.attached !== this.sink || this.liveId !== this.targetId())) {
+      if (this.view.readOnly) {
+        this.suspend(false).catch(() => {});
+        return;
+      }
+      this.live.detach();
+      this.stopScan();
+    }
+    this.allowRemoteStart = !!this.sink && AudioInputs.choice.startsWith('card:');
+    this.retryCount = 0;
+    this.clearRetry();
+    this.livePending = true;
+    this.reconcile();
+  }
+
+  usingInput(): boolean { return !!this.live && !this.live.stopped; }
+
+  private targetId(): string {
+    if (!this.sink || !AudioInputs.choice.startsWith('card:')) return '';
+    const id = AudioInputs.choice.slice(5);
+    if (this.released.has(id)) return '';
+    return this.view.remembered.some((row: SavedRecorder) =>
+      row.id === id && (row.kind === BEAN || row.kind === SONI)) ? id : '';
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== -1) clearTimeout(this.retryTimer);
+    this.retryTimer = -1;
+  }
+
+  private retry(): void {
+    this.clearRetry();
+    if (!this.targetId() || this.retryCount >= 3 || this.view.readOnly) return;
+    const delay = [5000, 15000, 60000][this.retryCount++];
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = -1;
+      this.livePending = true;
+      this.reconcile();
+    }, delay);
+  }
+
+  private async suspend(temporary: boolean): Promise<void> {
+    const stream = this.live;
+    if (!stream) return;
+    const prior = this.liveId;
+    await stream.close();
+    if (this.live === stream) {
+      this.live = undefined;
+      this.liveId = '';
+      this.attached = undefined;
+      AudioInputs.external('', '');
+      if (this.view.liveState !== 'unconfirmed') this.view.liveState = '';
+    }
+    if (temporary) {
+      this.livePending = true;
+      if (prior === this.targetId()) this.allowRemoteStart = stream.canResume();
+    }
+  }
+
+  private reconcile(): void {
+    if (!this.livePending || this.view.action || this.view.readOnly) return;
+    this.livePending = false;
+    const id = this.targetId();
+    const input = this.sink;
+    if (this.live && !this.live.stopped && this.attached === input && id === this.liveId) return;
+    if (!this.live && !id) return;
+    this.clearRetry();
+    this.perform('input', async (): Promise<void> => {
+      const previous = this.liveId;
+      await this.suspend(false);
+      if (!id || !input) {
+        if (previous && this.view.connected === previous) {
+          const old = this.record(previous);
+          if (!this.temporarilyPaused && this.authorized(old)) this.syncAfterRelease = true;
+        }
+        return;
+      }
+      if (this.targetId() !== id || this.sink !== input) return;
+      const row = this.record(id);
+      try {
+        if (this.view.connected !== id) await this.reconnect(row, false);
+        if (this.targetId() !== id || this.sink !== input) return;
+        const link = this.requireDriver();
+        const stream = new LiveStream(row, link, input, {
+          state: (value: string): void => {
+            if (this.liveId !== row.id || this.attached !== input) return;
+            this.view.liveState = value;
+            if (value === 'active') this.retryCount = 0;
+            AudioInputs.external(value === 'active' ? 'card:' + row.id : '', row.name);
+            this.publish();
+          },
+          hold: (hold: boolean): void => {
+            try {
+              const fresh = this.record(id);
+              fresh.held = hold;
+              this.book.save(fresh);
+              this.load();
+            } catch (_) {
+              this.view.readOnly = true;
+              this.view.error = 'card_store';
+            }
+            this.publish();
+          }
+        });
+        this.live = stream;
+        this.attached = input;
+        this.liveId = id;
+        const ask = this.allowRemoteStart;
+        this.allowRemoteStart = false;
+        await stream.start((): boolean => ask && this.sink === input && this.targetId() === id);
+      } catch (e) {
+        await this.suspend(false);
+        this.view.liveState = 'lost';
+        this.retry();
+        throw e as Error;
+      }
+    }, true);
+  }
 
   private constructor(ctx: common.Context) {
     this.ctx = ctx;
@@ -79,15 +223,24 @@ export class RecorderHub {
 
   private async perform(action: string, work: () => Promise<void>, silent: boolean = false): Promise<void> {
     if (this.view.action || this.view.readOnly) return;
+    if (action === 'auto' && (this.live || this.targetId())) return;
     this.stopped = false;
     this.view.action = action;
-    this.view.error = '';
-    this.view.note = '';
+    if (action !== 'input') {
+      this.view.error = '';
+      this.view.note = '';
+    }
     this.view.bytes = 0;
     this.view.total = 0;
     this.view.copied = 0;
     this.publish();
     try {
+      if (this.live && action !== 'input' && action !== 'scan') {
+        const temporary = action === 'sync' || action === 'list' || action === 'refresh';
+        if (!temporary) this.released.add(this.liveId);
+        await this.suspend(temporary);
+        this.check();
+      }
       await work();
     } catch (e) {
       const code = (e as Error).message;
@@ -101,6 +254,12 @@ export class RecorderHub {
       this.view.name = '';
       this.load();
       this.publish();
+      this.reconcile();
+      if (this.syncAfterRelease && !this.view.action && !this.targetId()) {
+        this.syncAfterRelease = false;
+        this.refreshedAt = 0;
+        this.foreground().catch(() => {});
+      }
     }
   }
 
@@ -191,6 +350,14 @@ export class RecorderHub {
       link.onClose(() => {
         if (this.driver !== driver) return;
         const wasReady = !!this.view.connected;
+        if (this.live && this.view.connected === this.liveId) {
+          this.live.disconnected();
+          this.live = undefined;
+          this.attached = undefined;
+          this.liveId = '';
+          AudioInputs.external('', '');
+          this.retry();
+        }
         this.clear();
         if (wasReady && !this.stopped) this.view.error = 'card_disconnected';
         this.publish();
@@ -204,6 +371,7 @@ export class RecorderHub {
       this.view.connected = item.id;
       this.view.nearby = this.view.nearby.filter((p: RecorderPeer) => !sameRecorder(item, p));
       this.released.delete(item.id);
+      if (this.view.action === 'connect' && this.targetId() === item.id) this.livePending = true;
       this.load();
       this.publish();
     } catch (e) {
@@ -252,6 +420,7 @@ export class RecorderHub {
       }
       if (this.view.connected === id) await this.release();
       this.book.remove(id);
+      if (AudioInputs.choice === 'card:' + id) AudioInputs.change('auto', 'select');
       this.released.delete(id);
     });
   }
@@ -302,6 +471,7 @@ export class RecorderHub {
     });
     this.transfer = undefined;
     if (!result.duplicate) this.view.copied++;
+    consumedLive(this.ctx, item, file);
     if (!result.confirmed) throw new Error('card_unconfirmed');
     for (const entry of this.view.recordings) {
       if (entry.audio === file) entry.done = true;
@@ -388,9 +558,17 @@ export class RecorderHub {
   /** 仅在前台唤醒时尝试已明确授权的设备。不请求新权限，不改变默认转写来源。 */
   async foreground(): Promise<void> {
     const now = Date.now();
-    if (this.view.action || this.view.readOnly || (now >= this.refreshedAt && now - this.refreshedAt < 60000)) return;
+    if (this.view.action || this.view.readOnly || this.temporarilyPaused || (now >= this.refreshedAt && now - this.refreshedAt < 60000)) return;
     this.refreshedAt = now;
     this.load();
+    if (this.targetId()) {
+      if (!this.live && this.retryTimer === -1) {
+        this.retryCount = 0;
+        this.livePending = true;
+        this.reconcile();
+      }
+      return;
+    }
     for (const row of this.view.remembered) {
       if (this.view.action || this.released.has(row.id)) continue;
       if (this.view.connected && this.view.connected !== row.id) continue;

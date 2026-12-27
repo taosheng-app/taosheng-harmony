@@ -17,6 +17,7 @@ import {
   VadConfig,
 } from 'sherpa_onnx';
 import { Context } from '@kit.AbilityKit';
+import { differentInput, LiveOrigin, shiftOrigin } from '../core/devices/LiveOrigin';
 import { InitMsg, AudioMsg, ReadyMsg, SegmentMsg, StoppedMsg, SegmentAudioMsg, ErrorMsg } from '../capture/AsrMessages';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -30,6 +31,7 @@ const TAG: string = 'TAOSHENG';
 const SAMPLE_RATE: number = 16000;
 const clock: AudioClock = new AudioClock(SAMPLE_RATE);
 let sessionOffset: number = 0;
+let activeInput: LiveOrigin | undefined = undefined;
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
@@ -240,6 +242,7 @@ function decodeSegment(segment: SpeechSegment): void {
   if (vadOnlyMode) {
     const audio: SegmentAudioMsg = {
       msgType: 'segaudio',
+      card: shiftOrigin(activeInput, firstSample),
       index: segIndex,
       startSec: startSec,
       endSec: endSec,
@@ -320,7 +323,7 @@ function updateSpool(rawFrame: Float32Array, frameStartAbs: number, det: boolean
     const offsetSamples: number = Math.max(0, chunkEndAbs - from);
     const startMs: number = clock.epoch(from) ||
       Math.max(0, chunkAt - Math.round(offsetSamples * 1000 / SAMPLE_RATE));
-    spool.begin(startMs, pre);
+    spool.begin(startMs, pre, activeInput?.kind ?? '');
   }
   if (spool.isActive()) {
     spool.writeFrame(rawFrame, det);
@@ -342,13 +345,15 @@ function finishBeforeGap(detector: Vad): void {
   resetVoiceWindow();
 }
 
-function feed(samples: Float32Array, atMs: number = 0): void {
+function feed(samples: Float32Array, atMs: number = 0, card?: LiveOrigin): void {
   if (!vad) {
     return;
   }
-  if (clock.discontinuity(samples.length, atMs)) {
-    finishBeforeGap(vad);
+  if (differentInput(activeInput, card, historyWrite) || clock.discontinuity(samples.length, atMs)) {
+    if (historyWrite > 0) finishBeforeGap(vad);
+    activeInput = card;
   }
+  if (historyWrite === 0) activeInput = card;
   // 只把本次新到的样本写进历史；pending 是上次剩下的，早已入过历史，重复写会让
   // historyWrite 越跑越快、与 VAD 的绝对起点错位，前导就永远取不到。
   appendHistory(samples);
@@ -455,6 +460,7 @@ function onInit(msg: InitMsg): void {
     history = new Float32Array(HISTORY_CAP);
     clock.reset();
     sessionOffset = 0;
+    activeInput = undefined;
     lastDet = false;
     agcLevel = 0;
     vadGain = 1;
@@ -505,7 +511,7 @@ workerPort.onmessage = (e: MessageEvents) => {
       onInit(e.data as InitMsg);
     } else if (type === 'audio') {
       const msg = e.data as AudioMsg;
-      feed(msg.samples, msg.atMs !== undefined ? msg.atMs : 0);
+      feed(msg.samples, msg.atMs !== undefined ? msg.atMs : 0, msg.card);
     } else if (type === 'spool_ack') {
       const ack = e.data as Record<string, string>;
       const sid: string = ack.spool !== undefined ? ack.spool : '';

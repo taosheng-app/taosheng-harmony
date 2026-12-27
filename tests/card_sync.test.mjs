@@ -35,7 +35,8 @@ function environment(t) {
     textHash:s=>createHash('sha256').update(s).digest('hex'),
     Runtime:{asrHook:key=>hooks.push(key)},
     audioInfo:async(path,dir)=>{
-      fs.copyFileSync(path,dir+'/0.wav')
+      if (h.mockWave) fs.writeFileSync(dir+'/0.wav',h.mockWave)
+      else fs.copyFileSync(path,dir+'/0.wav')
       return {count:1}
     },
     hilog:{info(){}},AppStorage:{get:()=>false}
@@ -50,6 +51,7 @@ function environment(t) {
   add('PacketAudio','crc32 OpusPages')
   add('Timeline','mergeCoverage missingSamples placeSamples wavSlice')
   add('TransferFile','TransferFile packetAudio yieldTransfer')
+  add('LiveLedger','liveKey savedLive confirmedLive consumedLive')
   add('CardQueue','receipt publishCard recoverCard reloadCardQueue')
   add('CardSync','CardSync transferKey')
   const bytes=wave()
@@ -227,4 +229,32 @@ test('清理过期断点、确认收妥和解除绑定，保留其他设备以�
   assert(!fs.existsSync(one))
   assert(fs.existsSync(two))
   assert(fs.existsSync(h.root+'/work'))
+})
+
+test('补传途中刚确认的实时片段也只裁剪同一设备、同一文件、未转码的音频',async t=>{
+  const h=environment(t)
+  const key=h.liveKey(h.rec,h.file.name)
+  const same={...h.file,format:'opus40'}
+  h.savedLive(h.ctx,{key,from:20},300)
+  h.savedLive(h.ctx,{key,from:10},240)
+  assert.deepEqual([...h.confirmedLive(h.ctx,h.rec,same)].map(s=>[s.from,s.to]),[[10,320]])
+  assert.equal(h.confirmedLive(h.ctx,h.rec,h.file).length,0)
+  assert.equal(h.confirmedLive(h.ctx,{...h.rec,id:'other'},same).length,0)
+  assert.equal(h.confirmedLive(h.ctx,h.rec,{...same,name:'other'}).length,0)
+  h.consumedLive(h.ctx,h.rec,same)
+  assert.equal(h.confirmedLive(h.ctx,h.rec,same).length,0)
+  h.file.format='opus40'
+  h.file.size=2000
+  h.driver.pull=async (file,sink)=>{
+    h.savedLive(h.ctx,{key,from:0},8000)
+    sink.write(Buffer.alloc(2000,8))
+  }
+  h.mockWave=h.bytes
+  assert.equal(fs.existsSync(h.root+'/'+key+'.live'),false)
+  const result=await h.sync()
+  assert.equal(result.added,1)
+  assert.equal(h.pending().length,1)
+  assert.equal(h.pending()[0].startMs,at+500)
+  assert.equal(fs.statSync(h.pending()[0].path).size,16044)
+  assert.equal(h.confirmedLive(h.ctx,h.rec,h.file)[0].to,8000)
 })

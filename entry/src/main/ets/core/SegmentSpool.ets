@@ -84,7 +84,7 @@ export class SegmentSpoolWriter {
   }
 
   /** 开始暂存当前片段：把 1 秒前滚 + 后续帧写入 `.recording`。失败不抛异常（退回原来的段尾保存）。 */
-  begin(startMs: number, preRoll: Float32Array): boolean {
+  begin(startMs: number, preRoll: Float32Array, card: string = ''): boolean {
     this.resetMemory();
     if (this.dir.length === 0) {
       return false;
@@ -98,6 +98,7 @@ export class SegmentSpoolWriter {
       let available: boolean = false;
       for (let tries = 0; tries < 1000; tries++) {
         id = `${startMs}_${SegmentSpoolWriter.nextSeq()}`;
+        if (card === 'sonicloud' || card === 'd3200') id += '_' + card;
         rec = `${this.dir}/${id}.recording`;
         if (!fileIo.accessSync(rec) && !fileIo.accessSync(`${this.dir}/${id}.pcm`) &&
           !fileIo.accessSync(`${rec}.confirmed`)) {

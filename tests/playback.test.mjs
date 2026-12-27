@@ -115,10 +115,11 @@ function recorded(t) {
   }
   const AtomicFile = {
     recover() {}, readText: name => fs.existsSync(name) ? fs.readFileSync(name, 'utf8') : '',
+    readBytes: name => new Uint8Array(fs.readFileSync(name)).buffer,
     writeText: fs.writeFileSync, writeBytes: (name, buf) => fs.writeFileSync(name, Buffer.from(buf))
   }
   const hilog = { info() {} }
-  const data = { ...policy, AtomicFile, fileIo, AppFlags, hilog, PlaybackStore: { overlap: () => 600 } }
+  const data = { ...policy, AudioPrep:{normalize: x=>x}, AtomicFile, fileIo, AppFlags, hilog, PlaybackStore: { overlap: () => 600 } }
   const { collectReadyPcm } = arkts('core/SpoolRecovery', ['collectReadyPcm'], data)
   const { SegmentStore } = arkts('core/SegmentStore', ['SegmentStore'], { ...data, collectReadyPcm })
   const { PlaybackReview } = arkts('core/playback/PlaybackReview', ['PlaybackReview'], {
@@ -195,4 +196,21 @@ test('只有少量外放时保留谈话，主动导入的录音不继承播放�
   const imported = { spkName:'B' }
   policy.applyPlayback({path,importId:'file'},[imported],1000)
   assert.deepEqual(imported,{spkName:'B'})
+})
+
+test('同一时刻已有手机片段，恢复录音卡暂存时不能将两者合并',t=>{
+  const {ctx,SegmentStore:store,clip}=recorded(t)
+  const dir=ctx.filesDir+'/segment-spool'
+  fs.mkdirSync(dir)
+  for(const source of ['d3200','sonicloud'])fs.writeFileSync(dir+'/'+start+'_5_'+source+'.pcm',new Uint8Array(32000))
+  assert.equal(store.recoverSpool(ctx),2)
+  const pending=store.loadPending(ctx)
+  assert.deepEqual([...pending.map(j=>j.cardKind)].sort(),['d3200','sonicloud'])
+  for(const job of pending) {
+    assert.notEqual(job.path,clip.path)
+    assert.equal(fs.statSync(job.path).size,32044)
+    assert(job.path.includes('live-'+job.cardKind+'-'))
+  }
+  assert.equal(store.recoverSpool(ctx),0)
+  assert(fs.existsSync(clip.path))
 })

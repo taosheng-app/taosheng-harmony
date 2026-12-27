@@ -7,6 +7,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CaptureSwitch } from './playback/CaptureSwitch';
 import { PlaybackStore } from './PlaybackStore';
+import { CardInput } from './devices/LiveStream';
+import { LiveOrigin } from './devices/LiveOrigin';
 import { AudioInputs } from '../platform/AudioInputs';
 
 const SAMPLE_RATE: number = 16000;
@@ -19,7 +21,7 @@ function log(k: string, v: string | number): void {
 
 export interface PcmSink {
   /** atMs：这一块 PCM 到达 readData 回调时的墙钟毫秒（用于校准时间轴，避免样本速率偏差累积）。 */
-  onPcm(samples: Float32Array, seq: number, atMs?: number): void;
+  onPcm(samples: Float32Array, seq: number, atMs?: number, card?: LiveOrigin): void;
 }
 
 /**
@@ -71,6 +73,7 @@ export class MicBus {
 }
 
 interface PcmBlock {
+  card?: LiveOrigin;
   ticket: number;
   data: Float32Array;
   seq: number;
@@ -78,7 +81,8 @@ interface PcmBlock {
   atMs: number;
 }
 
-export class Recorder {
+export class Recorder implements CardInput {
+  private usingCard: boolean = false;
   private capturer: audio.AudioCapturer | undefined = undefined;
   private gate?: CaptureSwitch;
   private running: boolean = false;
@@ -128,7 +132,7 @@ export class Recorder {
   }
 
   private handle(buffer: ArrayBuffer): void {
-    if (!this.running || !this.gate?.accepting || (this.sinks.length === 0 && MicBus.taps.length === 0)) {
+    if (this.usingCard || !this.running || !this.gate?.accepting || (this.sinks.length === 0 && MicBus.taps.length === 0)) {
       return;
     }
     const i16: Int16Array = new Int16Array(buffer);
@@ -136,6 +140,21 @@ export class Recorder {
     for (let i = 0; i < i16.length; i++) {
       f32[i] = i16[i] / 32768.0;
     }
+    this.enqueue(f32);
+  }
+
+  cardSamples(samples: Float32Array, origin: LiveOrigin): boolean {
+    if (!this.running || !this.gate?.accepting || !this.sinks.length || PlaybackStore.localPlaying()) return false;
+    this.usingCard = true;
+    this.enqueue(samples, origin);
+    return true;
+  }
+
+  cardEnded(): void {
+    this.usingCard = false;
+  }
+
+  private enqueue(f32: Float32Array, card?: LiveOrigin): void {
     // 半双工：手机自己在放（试听 / 会话回放）时，扬声器出来的声音本来就不是环境语音。
     // 这里直接把这一段替换成等长静音——时间轴不变，但 VAD、转写、声纹都看不到它，
     // 不会再有“自己的播放被重复记录”这种事后补救。
@@ -156,7 +175,7 @@ export class Recorder {
       }
       return;
     }
-    this.pending.push({ data: f32, seq: this.seq, atMs: atMs, ticket: MicBus.ticket });
+    this.pending.push({ data: f32, seq: this.seq, atMs: atMs, ticket: MicBus.ticket, card: card });
     this.pendingSamples += f32.length;
     this.scheduleDrain();
   }
@@ -174,7 +193,7 @@ export class Recorder {
       try {
         const first: number | undefined = this.firstSeq.get(sinks[i]);
         if (first !== undefined && block[0].seq >= first) {
-          sinks[i].onPcm(block[0].data, block[0].seq, block[0].atMs);
+          sinks[i].onPcm(block[0].data, block[0].seq, block[0].atMs, block[0].card);
         }
       } catch (e) {
         console.error(`pcm sink failed: ${e}`);
@@ -214,6 +233,7 @@ export class Recorder {
       throw new Error('recorder not initialized');
     }
     this.removeSink();
+    this.usingCard = false;
     this.seq = 0;
     if (sink) {
       this.addSink(sink);
@@ -261,7 +281,7 @@ export class Recorder {
     for (const block of this.pending) {
       if (block.seq >= first) {
         try {
-          sink.onPcm(block.data, block.seq, block.atMs);
+          sink.onPcm(block.data, block.seq, block.atMs, block.card);
         } catch (e) {
           log('pcm_finish_error', block.seq);
         }

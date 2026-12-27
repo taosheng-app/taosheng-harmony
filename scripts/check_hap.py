@@ -35,6 +35,10 @@ def check_hap(path: Path) -> None:
         for name in RUNTIME_FILES:
             if hap.getinfo(name).file_size == 0:
                 raise ValueError(f"{name} 为空")
+        notice = "resources/rawfile/licenses/OPUS_LICENSE.txt"
+        if hap.read(notice) != (REPO_ROOT / "entry/src/main" / notice).read_bytes():
+            raise ValueError("录音解码器许可文件与源码不一致")
+        print("OK  Opus 解码器许可文件")
         key = bytes.fromhex(hap.read("resources/rawfile/device-cards-public-key.hex").decode().strip())
         if hashlib.sha256(key).hexdigest() != EXPECTED_SPKI_SHA256:
             raise ValueError("服务配置验签公钥与客户端约定不符")

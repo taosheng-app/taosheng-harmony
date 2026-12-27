@@ -1,3 +1,4 @@
+import { LiveOrigin } from '../core/devices/LiveOrigin';
 import { Context } from '@kit.AbilityKit';
 
 export interface InitMsg {
@@ -10,6 +11,7 @@ export interface InitMsg {
 }
 
 export interface AudioMsg {
+  card?: LiveOrigin;
   msgType: string;
   samples: Float32Array;
   seq: number;
@@ -53,6 +55,7 @@ export interface StoppedMsg {
 }
 
 export interface SegmentAudioMsg {
+  card?: LiveOrigin;
   msgType: string;
   index: number;
   /** 文件内偏移用于播放，采集时刻用于原话日期和时间线。 */

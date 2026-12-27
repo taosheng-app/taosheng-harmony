@@ -158,11 +158,11 @@ check('已确认录音不覆盖同名 PCM，移动成功后才清确认标记',
       0 < recovery.find('fileIo.moveFileSync(recPath, `${dir}/${pcmName}`, 1);') < recovery.find('fileIo.unlinkSync(confPath);'))
 check('recoverSpool 按开始时间排序，跳过无效时间', 'pcms.sort(' in rec and 'Number.isSafeInteger(startMs)' in rec)
 check('恢复用 AudioPrep.normalize 后 SegmentStore.save 原子落 WAV',
-      'AudioPrep.normalize(samples)' in job and 'SegmentStore.save(ctx, boosted, startMs, index)' in job)
+      'AudioPrep.normalize(samples)' in job and 'SegmentStore.save(ctx, boosted, startMs, index, card)' in job)
 check('队列加载异常阻止恢复和覆盖', 'SegmentStore.unreadablePending = path;' in lp and
       'if (!SegmentStore.pendingReadable(ctx))' in sp and 'if (!SegmentStore.pendingReadable(ctx))' in rec)
 check('恢复和去重共用队列保存，失败撤回入队并保留 PCM',
-      'findSegmentPathNear(ctx, startMs, 1500)' in job and 'path: existingPath' in job and
+      'findSegmentPathNear(ctx, startMs, 1500, card)' in job and 'path: existingPath' in job and
       'if (!queued.has(job.path))' in rec and rec.count('fileIo.unlinkSync(pcmPath);') == 1 and
       0 < rec.find('if (!SegmentStore.savePending(ctx, jobs))') < rec.find('jobs.pop();') <
       rec.find("log('spool_recover_pending_save_failed'") < rec.find('continue;', rec.find('jobs.pop();')) <
@@ -175,10 +175,10 @@ check('AudioMsg 支持 atMs，SegmentAudioMsg 带 spool', "from '../capture/AsrM
       'spool?: string;' in block(messages, 'interface SegmentAudioMsg', '}'))
 upd = block(worker, 'function updateSpool(', 'function feed(')
 check('updateSpool：det 首帧前带 1 秒 pre-roll 创建 .recording', 'frameStartAbs - PREROLL_SAMPLES' in upd and
-      'historySlice(from, frameStartAbs)' in upd and 'spool.begin(startMs, pre)' in upd)
+      'historySlice(from, frameStartAbs)' in upd and "spool.begin(startMs, pre, activeInput?.kind ?? '')" in upd)
 check('updateSpool：后续帧逐帧写 rawFrame + det', 'spool.writeFrame(rawFrame, det);' in upd)
 feed = block(worker, 'function feed(', 'function onInit(')
-check('feed 接收 atMs 并校准 chunk 终点', 'function feed(samples: Float32Array, atMs: number = 0): void' in feed and
+check('feed 接收 atMs 并校准 chunk 终点', 'function feed(samples: Float32Array, atMs: number = 0, card?: LiveOrigin): void' in feed and
       'const chunkEndAbs: number = historyWrite;' in feed)
 check('feed 在 vad.acceptWaveform/isDetected 之后、drainVad 之前写 spool',
       feed.find('vad.acceptWaveform(frame);') < feed.find('updateSpool(rawFrame, bufStartAbs + offset, det, chunkEndAbs, chunkAt);') < feed.find('drainVad();'))
@@ -194,13 +194,13 @@ check('worker 处理 spool_ack 删除 .pcm', "type === 'spool_ack'" in omsg and 
 check('worker stop：未断句但已确认的保留 .pcm，未确认丢弃', "log('spool_stop_kept'" in omsg and 'spool.isConfirmed()' in omsg and 'spool.discard();' in omsg)
 check('worker shutdown 同样收口 spool', "type === 'shutdown'" in omsg and 'spool.finish();' in omsg)
 check('worker onInit 初始化 spool 目录', 'spool.init(msg.context);' in worker)
-check('feed 调用透传 atMs', 'feed(msg.samples, msg.atMs !== undefined ? msg.atMs : 0);' in omsg)
+check('feed 调用透传 atMs', 'feed(msg.samples, msg.atMs !== undefined ? msg.atMs : 0, msg.card);' in omsg)
 
 # ---------- 5. Record 页面接线 ----------
-check('PageSink.onPcm 透传 atMs', 'onPcm(samples: Float32Array, seq: number, atMs?: number): void' in record and
-      'this.host.handlePcm(samples, seq, atMs);' in record)
-check('handlePcm 接收 atMs 并随 AudioMsg 发给 worker', 'handlePcm(samples: Float32Array, seq: number, atMs?: number): void' in record and
-      "const msg: AudioMsg = { msgType: 'audio', samples: samples, seq: seq, atMs: atMs };" in record)
+check('PageSink.onPcm 透传 atMs', 'onPcm(samples: Float32Array, seq: number, atMs?: number, card?: LiveOrigin): void' in record and
+      'this.host.handlePcm(samples, seq, atMs, card);' in record)
+check('handlePcm 接收 atMs 并随 AudioMsg 发给 worker', 'handlePcm(samples: Float32Array, seq: number, atMs?: number, card?: LiveOrigin): void' in record and
+      "const msg: AudioMsg = { msgType: 'audio', samples: samples, seq: seq, atMs: atMs, card: card };" in record)
 check('Record 使用共享的 SegmentAudioMsg 与 spoolAck', "from '../capture/AsrMessages'" in record and
       'private onSegmentAudio(m: SegmentAudioMsg)' in record and
       'private spoolAck(ctx: common.UIAbilityContext, spoolId: string): void' in record and
@@ -212,8 +212,14 @@ check('保存 WAV+pending 成功才 ack；savePending 失败保留 .pcm', 'const
       osa.find('const pendingSaved: boolean') < osa.find('if (pendingSaved) {') <
       osa.find('this.spoolAck(ctx, spoolId);', osa.find('if (pendingSaved) {')))
 check('保存段先 SegmentStore.save 再 savePending 再 ack',
-      osa.find('SegmentStore.save(ctx, boosted, epoch, m.index)') < osa.find('const pendingSaved: boolean') <
+      0 <= osa.find("SegmentStore.save(ctx, boosted, epoch, m.index, m.card?.kind ?? '')") < osa.find('const pendingSaved: boolean') <
       osa.find('if (pendingSaved) {') < osa.find('this.spoolAck(ctx, spoolId);', osa.find('if (pendingSaved) {')))
+check('录音卡已处理范围必须在原声和入队确认后登记',
+      0 <= osa.find('if (pendingSaved) {') < osa.find('savedLive(ctx, m.card, m.samples.length);') <
+      osa.find('this.spoolAck(ctx, spoolId);', osa.find('if (pendingSaved) {')))
+check('切换来源必须分段，崩溃恢复不得复用其他来源的 WAV',
+      'differentInput(activeInput, card, historyWrite)' in feed and
+      "if ((live ? live[1] : '') !== card) continue;" in seg)
 # 导入、重试可以在 await 期间插入队首，磁盘重载后的对象引用也会变化。
 queue = read(os.path.join(SRC, 'core', 'AsrQueue.ets'))
 pump = block(record, 'private async pumpUploads(', 'private async writeSegmentResult(')

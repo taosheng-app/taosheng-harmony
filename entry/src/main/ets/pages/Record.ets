@@ -22,6 +22,8 @@ import { SpeakerResult } from '../capture/SpeakerMessages';
 import { SpeakerAnalysis } from '../capture/SpeakerAnalysis';
 import { Recorder, PcmSink, SAMPLE_RATE_HZ } from '../core/Recorder';
 import { SessionStore } from '../core/SessionStore';
+import { LiveOrigin } from '../core/devices/LiveOrigin';
+import { savedLive } from '../core/devices/LiveLedger';
 import { RecorderHub } from '../core/devices/RecorderHub';
 import { recoverCard } from '../core/devices/CardQueue';
 import { recorderLabel } from '../core/devices/Discovery';
@@ -343,8 +345,8 @@ class PageSink implements PcmSink {
     this.host = host;
   }
 
-  onPcm(samples: Float32Array, seq: number, atMs?: number): void {
-    this.host.handlePcm(samples, seq, atMs);
+  onPcm(samples: Float32Array, seq: number, atMs?: number, card?: LiveOrigin): void {
+    this.host.handlePcm(samples, seq, atMs, card);
   }
 }
 
@@ -452,7 +454,7 @@ export struct RecordView {
   @State status: string = '初始化中…';
   /** 手动暂停的到点时刻（0 = 没暂停）。暂停期间状态行只认它，不被「已停止 / 整理中」等消息盖掉。 */
   @State pauseUntilUi: number = 0;
-  @StorageProp('playbackPaused') playbackPaused: boolean = false;
+  @StorageProp('playbackPaused') @Watch('inputPlayback') playbackPaused: boolean = false;
   @StorageProp('playbackSwitchFailed') playbackError: boolean = false;
   @State segments: SegItem[] = [];
   @State cloudLines: CloudLine[] = [];
@@ -4240,7 +4242,13 @@ export struct RecordView {
     this.speakers.start(ctx);
   }
 
-  handlePcm(samples: Float32Array, seq: number, atMs?: number): void {
+  private inputPlayback(): void {
+    if (!this.recording) return;
+    RecorderHub.use(getContext() as common.UIAbilityContext)
+      .capture(this.playbackPaused ? undefined : this.recorder, this.playbackPaused);
+  }
+
+  handlePcm(samples: Float32Array, seq: number, atMs?: number, card?: LiveOrigin): void {
     this.lastPcmAt = Date.now();
     this.store.appendPcm(samples);
     let sum: number = 0;
@@ -4271,7 +4279,7 @@ export struct RecordView {
       this.peakAbs = 0;
     }
     if (this.workerInstance) {
-      const msg: AudioMsg = { msgType: 'audio', samples: samples, seq: seq, atMs: atMs };
+      const msg: AudioMsg = { msgType: 'audio', samples: samples, seq: seq, atMs: atMs, card: card };
       this.workerInstance.postMessage(msg);
     }
   }
@@ -4327,20 +4335,23 @@ export struct RecordView {
       // 所以这里不再预判，spkName 留空，由 writeSegmentResult 的分组/整段判人一次性给出。
       const who: string = '';
       log('seg_who', `pending:0:${durSec.toFixed(1)}s`);
-      const f: SegFile = SegmentStore.save(ctx, boosted, epoch, m.index);
+      const f: SegFile = SegmentStore.save(ctx, boosted, epoch, m.index, m.card?.kind ?? '');
       if (clipPolicy(f.path).skip) {
         this.spoolAck(ctx, spoolId);
         return;
       }
       const job: PendingJob = {
         id: f.id, path: f.path, day: f.day, startMs: f.startMs, attempts: 0, spkName: who,
-        spkScore: 0, overlap: false, peakDb: f.peakDb,
+        spkScore: 0, overlap: false, peakDb: f.peakDb, cardKind: m.card?.kind,
         night: this.sleeping && AppFlags.nightParallel,
       };
       this.pending.push(job);
       this.pendingCount = this.pending.length;
       const pendingSaved: boolean = SegmentStore.savePending(ctx, this.pending);
       if (pendingSaved) {
+        if (m.card) {
+          try { savedLive(ctx, m.card, m.samples.length); } catch (_) { log('live_coverage_pending', 1); }
+        }
         // WAV 与待上传队列都已落盘才删暂存；失败则留着 .pcm 下次启动恢复重试。
         this.spoolAck(ctx, spoolId);
       } else {
@@ -4862,7 +4873,8 @@ export struct RecordView {
     const joined: TranscriptRow[] = ShortLines.merge(rows);
     if (job.cardKind) {
       for (const row of joined) row.cardKind = job.cardKind;
-    } else {
+    }
+    if (!job.cardKind || job.path.includes('live-')) {
       applyPlayback(job, joined, res.durationMs);
     }
     if (persist && job.importId) {
@@ -5012,7 +5024,8 @@ export struct RecordView {
     const joined: TranscriptRow[] = ShortLines.merge(rows);
     if (job.cardKind) {
       for (const row of joined) row.cardKind = job.cardKind;
-    } else {
+    }
+    if (!job.cardKind || job.path.includes('live-')) {
       applyPlayback(job, joined, res.durationMs);
     }
     for (let i = 0; i < joined.length; i++) {
@@ -5821,6 +5834,7 @@ export struct RecordView {
       AppStorage.setOrCreate<number>('homeMicLevel', 0);
       this.recording = true;
       TabNav.markRecording(true);
+      this.inputPlayback();
       CaptureMark.markActive(ctx, this.store.dir);
       this.status = '录音中…';
       LocationTracker.start(ctx).catch((e: Error) => {
@@ -7126,6 +7140,7 @@ export struct RecordView {
     this.clearState();
     const stopped: Recorder = this.recorder;
     const sink: PcmSink | undefined = this.currentSink;
+    RecorderHub.use(getContext() as common.UIAbilityContext).capture();
     stopped.finishSink(sink);
     if (this.recordingShared) {
       // 只摘普通录音这个消费者；常驻采集和睡眠检测继续跑。

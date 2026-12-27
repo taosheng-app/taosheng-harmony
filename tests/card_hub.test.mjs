@@ -12,7 +12,24 @@ function environment(t){
   const runtime={now:1e9,source:'local',ready:true,ask:[],open:[],auth:[],copied:[],devices:[d],cancel:false,
     files:[{name:'one',revision:'1',format:'wav',size:9},{name:'two',revision:'2',format:'wav',size:9}]}
   const vault=new Map(),confirmed=new Set()
-  const h={ctx,...discovery,...driver,util:{generateRandomUUID:randomUUID},fileIo:{...io,fsyncSync:fs.fsyncSync},
+  runtime.controls=[]
+  runtime.outputs=[]
+  class Stream {
+    constructor(row,driver,input,hooks){Object.assign(this,{row,driver,input,hooks})}
+    async start(allowed){
+      this.canStart=allowed()
+      runtime.controls.push(this.canStart?'start':'listen')
+      this.hooks.state('waiting')
+      this.hooks.state('active')
+    }
+    detach(){this.detached=true}
+    canResume(){return !!this.canStart && !this.detached}
+    disconnected(){this.hooks.state('lost');this.stopped=true}
+    async close(){this.stopped=true;runtime.controls.push('close');this.hooks.state('')}
+  }
+  const h={ctx,LiveStream:Stream,AudioInputs:{
+    choice:'auto',external:(key,name)=>runtime.outputs.push(key),change(key){this.choice=key}
+  },consumedLive(){},...discovery,...driver,util:{generateRandomUUID:randomUUID},fileIo:{...io,fsyncSync:fs.fsyncSync},
     hilog:{info(){}},AppStorage:{setOrCreate(){}},
     DeviceVault:{
       get:(_,k)=>vault.get(k),
@@ -65,7 +82,7 @@ function environment(t){
     }
     async unpair(){runtime.unpaired=true}
     async refresh(){this.status.percent=72}
-    async files(){return runtime.files}
+    async files(){if(runtime.listing)await runtime.listing();return runtime.files}
     async close(){this.link.close()}
   }
   Object.assign(h,{BeanDriver:Driver,SoniDriver:Driver,TagDriver:Driver})
@@ -213,4 +230,68 @@ test('取消和断连不再处理下一条，损坏的设备记录不会触发�
   assert.equal(blocked.view.readOnly,true)
   assert.deepEqual(runtime.ask,[true])
   assert.equal(fs.readFileSync(path,'utf8'),'broken')
+})
+
+const settled=async hub=>{
+  for(let i=0;i<15 && hub.view.action;i++)await new Promise(r=>setImmediate(r))
+  assert.equal(hub.view.action,'')
+}
+
+test('实时输入优先于自动补传，手动访问文件结束按最新偏好恢复，暂停外放不自动补传',async t=>{
+  const {hub,h,runtime,d}=environment(t)
+  const peer={...d,kind:h.SONI,name:'QS668',identity:''}
+  await hub.pair(peer)
+  const id=hub.view.connected
+  hub.automatic(id,'local')
+  const input={}
+  h.AudioInputs.choice='card:'+id
+  hub.capture(input)
+  await settled(hub)
+  assert.deepEqual(runtime.controls,['start'])
+  await hub.foreground()
+  assert.deepEqual(runtime.copied,[])
+  await hub.list()
+  await settled(hub)
+  assert.deepEqual(runtime.controls,['start','close','start'])
+  hub.capture(undefined,true)
+  await settled(hub)
+  assert.deepEqual(runtime.controls,['start','close','start','close'])
+  assert.equal(runtime.copied.length,0)
+  hub.capture(input)
+  await settled(hub)
+  runtime.listing=()=>{h.AudioInputs.choice='phone';hub.preference()}
+  await hub.list()
+  await settled(hub)
+  assert.equal(runtime.controls.at(-1),'close')
+  assert.equal(runtime.outputs.at(-1),'')
+  assert.equal(hub.usingInput(),false)
+})
+
+test('蓝牙连接期间暂停不会在配对完成后启动卡，重连仅监听，主动断开不自动恢复',async t=>{
+  const {hub,h,runtime,d}=environment(t)
+  const peer={...d,kind:h.SONI,name:'QS668',identity:''}
+  runtime.devices=[peer]
+  await hub.pair(peer)
+  const id=hub.view.connected
+  const input={}
+  h.AudioInputs.choice='card:'+id
+  hub.capture(input)
+  hub.capture()
+  await settled(hub)
+  assert.deepEqual(runtime.controls,[])
+  hub.capture(input)
+  await settled(hub)
+  hub.driver.link.close()
+  assert.equal(hub.view.liveState,'lost')
+  hub.clearRetry()
+  await hub.foreground()
+  await settled(hub)
+  assert.deepEqual(runtime.controls,['start','listen'])
+  await hub.disconnect()
+  await settled(hub)
+  assert.equal(hub.usingInput(),false)
+  runtime.now+=180000
+  await hub.foreground()
+  await settled(hub)
+  assert.equal(hub.view.connected,'')
 })

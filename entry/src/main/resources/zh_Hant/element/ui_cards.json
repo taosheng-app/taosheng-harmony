@@ -71,6 +71,21 @@
     {"name": "ui_cr_err_queue", "value": "無法儲存到轉寫隊列，請檢查本機儲存空間後重試"},
     {"name": "ui_cr_err_auth", "value": "無法確認配對，請檢查設備綁定狀態"},
     {"name": "ui_cr_err_driver", "value": "設備或固件暫不支持此操作"},
-    {"name": "ui_cr_err_btdata", "value": "設備未響應，請喚醒設備並重試"}
+    {"name": "ui_cr_err_btdata", "value": "設備未響應，請喚醒設備並重試"},
+    {"name": "ui_lc_test", "value": "優先用 {0}（試用）"},
+    {"name": "ui_lc_bean", "value": "請用錄音豆按鍵開始錄音。接收到有效聲音前，使用手機麥克風。"},
+    {"name": "ui_lc_soni", "value": "收音時可啓動空閒的錄音卡。沒有收到聲音時使用手機麥克風。"},
+    {"name": "ui_lc_choose", "value": "使用 {0} 收音？"},
+    {"name": "ui_lc_ask", "value": "濤聲開始收音時，如果設備處於停止狀態，會嘗試讓錄音卡同步開始錄音。已在錄音或已暫停時不會另開錄音。請留意設備指示燈，斷開後設備可能繼續錄音。"},
+    {"name": "ui_lc_ok", "value": "優先使用"},
+    {"name": "ui_lc_pause", "value": "暫停錄音卡輸入？"},
+    {"name": "ui_lc_switch", "value": "查看或補傳設備檔案時，暫時使用手機麥克風。操作結束後將按目前偏好恢復。"},
+    {"name": "ui_lc_paused", "value": "設備已暫停或停止。請按設備上的錄音鍵恢復。"},
+    {"name": "ui_lc_wait", "value": "等待設備聲音，目前使用手機麥克風"},
+    {"name": "ui_lc_live", "value": "正在使用這台設備收音"},
+    {"name": "ui_lc_unknown", "value": "未能確認設備是否停止錄音，請檢查設備指示燈。"},
+    {"name": "ui_lc_lost", "value": "設備聲音中斷，暫用手機麥克風"},
+    {"name": "ui_lc_refresh", "value": "更新狀態時會暫時使用手機麥克風。"},
+    {"name": "ui_lc_warn", "value": "切換或斷開設備後，將暫時使用手機麥克風。請檢查錄音卡是否仍在錄音。"}
   ]
 }

@@ -32,6 +32,7 @@ export struct RecorderSection {
     next.checked = view.checked;
     next.info = view.info;
     next.action = view.action;
+    next.liveState = view.liveState;
     next.name = view.name;
     next.error = view.error;
     next.bytes = view.bytes;
@@ -59,6 +60,18 @@ export struct RecorderSection {
     });
   }
 
+  private duringInput(warning: Resource, run: () => void): void {
+    if (!this.hub.usingInput()) {
+      run();
+      return;
+    }
+    AlertDialog.show({
+      title: UiLanguage.text($r('app.string.ui_lc_pause')), message: UiLanguage.text(warning),
+      primaryButton: { value: $r('app.string.ui_cancel'), action: () => {} },
+      secondaryButton: { value: $r('app.string.ui_continue'), action: run }
+    });
+  }
+
   private ask(row: SavedRecorder, auto: boolean, picked?: RecordingChoice): void {
     if (auto && row.auto) {
       this.hub.automatic(row.id, '');
@@ -70,6 +83,7 @@ export struct RecorderSection {
       return;
     }
     let message = UiLanguage.text(auto ? $r('app.string.ui_card_auto_offer') : $r('app.string.ui_card_offer'), [AsrRouter.label(source)]);
+    if (!auto && this.hub.usingInput()) message += '\n\n' + UiLanguage.text($r('app.string.ui_lc_switch'));
     if (AsrRouter.isCloud(source)) message += '\n\n' + UiLanguage.text($r('app.string.ui_card_cloud'));
     if (row.kind === TAG) message += '\n\n' + UiLanguage.text($r('app.string.ui_card_tag_warn'));
     AlertDialog.show({
@@ -144,9 +158,9 @@ export struct RecorderSection {
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       if (!this.data.action && !this.data.readOnly) {
         if (this.data.connected === row.id) {
-          this.action($r('app.string.ui_card_disconnect'), () => { this.hub.disconnect(); })
+          this.action($r('app.string.ui_card_disconnect'), () => this.duringInput($r('app.string.ui_lc_warn'), () => { this.hub.disconnect(); }))
         } else {
-          this.action($r('app.string.ui_card_connect'), () => { this.hub.connect(row.id); })
+          this.action($r('app.string.ui_card_connect'), () => this.duringInput($r('app.string.ui_lc_warn'), () => { this.hub.connect(row.id); }))
         }
       }
     }.width('100%')
@@ -167,8 +181,8 @@ export struct RecorderSection {
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center, justifyContent: FlexAlign.SpaceBetween }) {
         if (this.data.connected === row.id) {
           this.action($r('app.string.ui_card_sync'), () => this.ask(row, false))
-          this.action($r('app.string.ui_imp_pick'), () => { this.hub.list(); })
-          this.action($r('app.string.ui_card_refresh'), () => { this.hub.refresh(); })
+          this.action($r('app.string.ui_imp_pick'), () => this.duringInput($r('app.string.ui_lc_switch'), () => { this.hub.list(); }))
+          this.action($r('app.string.ui_card_refresh'), () => this.duringInput($r('app.string.ui_lc_refresh'), () => { this.hub.refresh(); }))
         }
         if (row.kind !== TAG || this.data.connected === row.id) {
           this.action($r('app.string.ui_card_forget'), () => this.forget(row), true)

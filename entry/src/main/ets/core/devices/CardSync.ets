@@ -7,6 +7,7 @@ import { audioInfo } from '../imports/ImportManager';
 import { SavedRecorder, TAG } from './Discovery';
 import { RecorderDriver, CardRecording } from './RecorderDriver';
 import { cardDirectory, readCardState, partialPath } from './RecorderBook';
+import { confirmedLive } from './LiveLedger';
 import { TransferFile, packetAudio, yieldTransfer } from './TransferFile';
 import { CardCommit, CardPart, publishCard, receipt, recoverCard, reloadCardQueue } from './CardQueue';
 import { ConfirmedRange, mergeCoverage, missingSamples, placeSamples, wavSlice } from './Timeline';
@@ -160,7 +161,9 @@ export class CardSync {
         this.decoding = work;
         const info = await audioInfo(input, work);
         this.decoding = '';
-        const parts = await split(file, key, work, info.count, coverage, stopped);
+        // The previous live worker may have saved its last utterance while this file was in transit.
+        const known = mergeCoverage(coverage.concat(confirmedLive(ctx, record, file)));
+        const parts = await split(file, key, work, info.count, known, stopped);
         check(stopped);
         const plan: CardCommit = { file: key, kind: record.kind, source: source, parts: parts,
           start: file.start, bytes: bytes, finished: Date.now() };

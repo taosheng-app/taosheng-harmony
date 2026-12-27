@@ -45,6 +45,7 @@ function validate(rows: SavedRecorder[]): void {
       ![BEAN, SONI, TAG].includes(row.kind) || typeof row.name !== 'string' || typeof row.handle !== 'string' ||
       !row.handle || typeof row.identity !== 'string' || typeof row.auto !== 'boolean' ||
       (row.auto && !['local', 'custom', 'doubao', 'official'].includes(row.autoSource ?? '')) ||
+      (row.held !== undefined && typeof row.held !== 'boolean') ||
       (row.autoTarget && !/^[0-9a-f]{64}$/.test(row.autoTarget)) ||
       !Number.isSafeInteger(row.lastSync) || !Number.isSafeInteger(row.pairedAt) ||
       (row.vaultRef !== undefined && !/^[0-9a-f-]{36}$/.test(row.vaultRef)) ||

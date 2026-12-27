@@ -43,6 +43,7 @@ export interface SavedRecorder {
   auto: boolean;
   autoSource?: string;
   autoTarget?: string;
+  held?: boolean;
 }
 
 /** 安克 / 飞书录音豆。与安卓 D3200 驱动一致，只接受唯一的厂商字段。 */
