@@ -56,6 +56,7 @@ import { Rhythm, DayRhythm } from '../core/Rhythm';
 import { Stars, StarRec } from '../core/Stars';
 import { TabNav } from '../common/BottomDock';
 import { HomeWave } from '../common/HomeWave';
+import { HomeConnections } from '../common/claw/HomeConnections';
 import { StartChecklist } from '../onboarding/StartChecklist';
 import { AppMotion } from '../common/AppMotion';
 import { ShellNav } from '../common/ShellNav';
@@ -9395,6 +9396,7 @@ export struct RecordView {
     if (row.kind === 'hero') {
       Column() {
         if (this.dayOffset === 0) {
+          HomeConnections({ active: this.active })
           StartChecklist({ active: this.active, showSeq: this.showSeq })
         }
         this.recordHero()

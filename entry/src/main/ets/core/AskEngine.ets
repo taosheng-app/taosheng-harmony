@@ -285,7 +285,8 @@ export class AskEngine {
    * 返回落盘用的 { text, srcs, provider }；调用方负责 patch 到消息上。
    */
   static async answer(ctx: common.Context, question: string,
-    pack: PromptPack = new PromptPack(ctx)): Promise<AskAnswer> {
+    pack: PromptPack = new PromptPack(ctx), readGuard?: () => void): Promise<AskAnswer> {
+    readGuard?.();
     const now: number = Date.now();
     const bundle: AskBundle = AskFind.collect(ctx, question, now);
     log('ask_round', `${question.length}:${bundle.hits.length}:${bundle.missing.length}:${bundle.scanned}`);
@@ -297,8 +298,10 @@ export class AskEngine {
       };
     }
     const block: string = evidenceBlock(bundle.hits);
+    readGuard?.();
     const reply: AskReply = await Digest.ask(ctx, AskEngine.systemPrompt(dayOf(now), ctx, pack),
       AskEngine.userPrompt(block, question, pack), '问问');
+    readGuard?.();
     let body: string = AskEngine.stripFence(reply.content);
     // 原版：寒暄必须以 [无需记录] 开头且不带出处。剥掉标记再显示，出处也清空。
     const noRecord: boolean = body.startsWith(NO_RECORD_MARK);
@@ -394,7 +397,8 @@ export class AskEngine {
    *   - 工具参数不合法 → 按原版把 `ask.invalid_tool_arguments` 回给模型，让它改参数。
    */
   static async answerTools(ctx: common.Context, question: string,
-    onProgress?: (p: string) => void): Promise<AskAnswer> {
+    onProgress?: (p: string) => void, readGuard?: () => void): Promise<AskAnswer> {
+    readGuard?.();
     const now: number = Date.now();
     const today: string = dayOf(now);
     const srcs: AskSrc[] = [];
@@ -404,7 +408,7 @@ export class AskEngine {
     const usr: ChatTurn = { role: 'user', content: question };
     turns.push(sys);
     turns.push(usr);
-    let tools: string = AskTools.definitions();
+    let tools: string = readGuard ? AskTools.readDefinitions() : AskTools.definitions();
     let calls: number = 0;
     let rounds: number = 0;
     let provider: string = '';
@@ -415,14 +419,16 @@ export class AskEngine {
     try {
       while (rounds < AskTools.MAX_ROUNDS) {
         rounds++;
+        readGuard?.();
         const reply: ChatReply = await Digest.chat(ctx, turns, tools);
+        readGuard?.();
         provider = reply.provider;
         if (reply.calls.length === 0) {
           const d: AskDraft = AskEngine.draftOf(reply.content, srcs, pack);
           // 一次工具都没调、也没有出处、又不是寒暄：模型把资料题当闲聊答了，回落到程序先查。
           if (rounds === 1 && calls === 0 && srcs.length === 0 && !d.casual) {
             log('ask_tools_nolookup', `${d.text.length}`);
-            const out: AskAnswer = await AskEngine.answer(ctx, question, pack);
+            const out: AskAnswer = await AskEngine.answer(ctx, question, pack, readGuard);
             if (onProgress !== undefined) {
               onProgress('');
             }
@@ -456,6 +462,10 @@ export class AskEngine {
         let proposeFail: boolean = false;
         for (let i = 0; i < reply.calls.length; i++) {
           const c = reply.calls[i];
+          if (readGuard) {
+            readGuard();
+            if (!AskTools.readable(c.name)) throw new Error('ask_read_only');
+          }
           if (c.name === 'propose_change') {
             if (act !== undefined) {
               const dup: ChatTurn = {
@@ -530,7 +540,7 @@ export class AskEngine {
       const reason: string = `${e}`;
       if (reason.indexOf(ASK_TOOLS_UNSUPPORTED) >= 0) {
         log('ask_tools_fallback', `${provider}:unsupported`);
-        const out: AskAnswer = await AskEngine.answer(ctx, question, pack);
+        const out: AskAnswer = await AskEngine.answer(ctx, question, pack, readGuard);
         return out;
       }
       log('ask_tools_error', `chars=${reason.length}`);

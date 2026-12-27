@@ -129,7 +129,24 @@ interface ToolThingOut {
   scope: string;
 }
 
+interface ToolName {
+  name: string;
+}
+
+interface ToolSchema {
+  function: ToolName;
+}
+
 export class AskTools {
+  static readable(name: string): boolean {
+    return ['search_lines', 'search_events', 'list_items', 'get_day', 'find_things'].includes(name);
+  }
+
+  static readDefinitions(): string {
+    const schema = JSON.parse(AskTools.definitions()) as ToolSchema[];
+    return JSON.stringify(schema.filter((tool: ToolSchema): boolean => AskTools.readable(tool.function.name)));
+  }
+
   /** 原版 MAX_TOOLS：一次提问内最多真正查几次（不含 propose_change）。 */
   static readonly MAX_TOOLS: number = 6;
   /** 原版 MAX_ROUNDS：模型能来回几轮（含最终作答那一轮）。 */

@@ -151,6 +151,18 @@ export class LinkDocuments {
     if (this.enabled.places) readDates(ctx.filesDir + '/location', 'points-', this.days);
   }
 
+  /** 只返回当天可见的整理结果。转写仅用于换算事件时间，不导出逐字稿或附件。 */
+  dailyMemory(day: string): string {
+    this.check();
+    if (!validDay(day) || day > this.today) throw new Error('link_scope');
+    if (!this.days.has(day)) return '';
+    const doc = dailyDoc({ date: day, events: MemoryStore.loadDay(this.ctx, day, true).events,
+      rows: SegmentStore.loadTranscripts(this.ctx, day, true), items: this.items.get(day) ?? [],
+      cards: this.cards.get(day) ?? [], stars: this.stars, review: Diary.load(this.ctx, day, true) }, false, this.now);
+    if (!(doc.reviews.length + doc.events.length + doc.items.length + doc.media.length + doc.cards.length)) return '';
+    return dailyMarkdown(doc);
+  }
+
   async specs(): Promise<PackSpec[]> {
     this.check();
     if (this.enabled.screen && !this.screen) {

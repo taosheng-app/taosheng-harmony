@@ -24,6 +24,7 @@ import { Sched } from '../core/Sched';
 import { MemoryStore } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { Settings } from '../core/Settings';
+import { ClawService } from '../core/claw/ClawService';
 import { AgentLink } from '../core/link/AgentLink';
 import { OfficialAccount } from '../core/official/OfficialAccount';
 import { AtomicBatch } from '../core/AtomicBatch';
@@ -385,6 +386,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    try { ClawService.shutdown(); } catch (_) {}
     try { AgentLink.shutdown(); } catch (_) {}
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onDestroy');
     // 正常走到这里才算“上次正常退出”；崩溃或被强杀时标记会留着，下次启动能看到。
@@ -501,6 +503,7 @@ export default class EntryAbility extends UIAbility {
       try { await OfficialAccount.get(this.context).foreground(); } catch (_) {}
     }
     if (AppStorage.get<boolean>('appForeground') && !this.recoveryBlocked) {
+      ClawService.current()?.refresh();
       await AgentLink.foreground(this.context);
     }
   }
