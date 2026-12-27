@@ -15,6 +15,8 @@ export interface OfficialRequest {
   timeout?: number;
   allowRegistration?: boolean;
   headers?: Record<string, string>;
+  beforeSend?: () => void;
+  receive?: (raw: string) => void;
 }
 
 /** 用户主动发起的操作才可建立身份。定时刷新只读已存在的身份。 */
@@ -80,15 +82,17 @@ export class OfficialSession {
       if (input.headers) {
         const keys = Object.keys(input.headers);
         for (const key of keys) {
-          if (!/^X-TaoEcho-[a-zA-Z0-9-]+$/.test(key) || /[\r\n]/.test(input.headers[key])) {
+          if ((key !== 'X-TS-Run' && !/^X-TaoEcho-[a-zA-Z0-9-]+$/.test(key)) || /[\r\n]/.test(input.headers[key])) {
             throw new ServiceFailure('INVALID_REQUEST');
           }
           headers[key] = input.headers[key];
         }
       }
+      input.beforeSend?.();
       const reply = await ServiceTransport.send(api.api + path, headers, body, 4 * 1024 * 1024, input.timeout ?? 20000);
       const text = asText(reply.data);
       const error = serviceFailure(reply.status, text, reply.ref);
+      if (error?.code !== 'CLOCK_SKEW') input.receive?.(text);
       if (!error) return text;
       if (attempt === 0 && error.code === 'CLOCK_SKEW' && error.serverTime > 0) {
         this.offset = error.serverTime - Date.now();

@@ -366,7 +366,7 @@ export class Settings {
       AppFlags.startChecklistDismissed = p.getSync(KEY_CHECKLIST_DISMISSED, false) as boolean;
       AppFlags.playerSpeed = Settings.cleanSpeed(p.getSync(KEY_PLAYER_SPEED, 1) as number);
       const src: string = p.getSync(KEY_ASR_SOURCE, 'local') as string;
-      AppFlags.asrSource = src === 'doubao' ? 'doubao' : (src === 'custom' ? 'custom' : 'local');
+      AppFlags.asrSource = ['official', 'custom', 'doubao'].includes(src) ? src : 'local';
       AppFlags.doubaoPlan = p.getSync(KEY_DOUBAO_PLAN, true) as boolean;
       AppFlags.asrWifiOnly = p.getSync(KEY_ASR_WIFI_ONLY, false) as boolean;
       AppFlags.customUseLocal = p.getSync('customUseLocal', true) !== false;
@@ -481,7 +481,7 @@ export class Settings {
 
   /** 转写来源：custom / doubao / local，无法识别时保持离线。 */
   static saveAsrSource(ctx: common.Context, source: string): void {
-    AppFlags.asrSource = source === 'doubao' || source === 'custom' ? source : 'local';
+    AppFlags.asrSource = ['official', 'custom', 'doubao'].includes(source) ? source : 'local';
     Settings.put(ctx, KEY_ASR_SOURCE, AppFlags.asrSource);
   }
 

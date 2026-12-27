@@ -2,6 +2,10 @@ import { common } from '@kit.AbilityKit';
 import { router } from '@kit.ArkUI';
 import { AppColors, AppHeader, AppMetrics, SectionCard } from '../common/AppUi';
 import { Nav } from '../common/Nav';
+import { AppFlags, Settings } from '../core/Settings';
+import { Digest } from '../core/Digest';
+import { Runtime } from '../core/Runtime';
+import { ServiceChoices } from '../common/official/ServiceChoices';
 import { BalanceCard } from '../common/official/BalanceCard';
 import { DisclosureCard } from '../common/official/DisclosureCard';
 import { StoreCard } from '../common/official/StoreCard';
@@ -28,6 +32,11 @@ struct OfficialPage {
   private returning: boolean = false;
   private redeemRequested: boolean = false;
   @StorageProp('appForeground') @Watch('focusChanged') foreground: boolean = true;
+  @State digest: boolean = false;
+  @State ask: boolean = false;
+  @State paused: boolean = false;
+  @State speech: boolean = false;
+  @State cap: number = 0;
   @State page: string = '';
   @State wallet: Wallet = blankWallet();
   @State accepted: boolean = false;
@@ -75,6 +84,11 @@ struct OfficialPage {
 
   private sync(): void {
     this.accepted = this.account.accepted;
+    this.paused = this.account.needsReview;
+    this.digest = this.account.selected('digest');
+    this.ask = this.account.selected('ask');
+    this.speech = this.account.selected('asr') && AppFlags.asrSource === 'official';
+    this.cap = this.account.asrCap;
     this.removed = this.account.removed;
     this.moved = this.account.moved;
     this.wallet = this.account.wallet;
@@ -83,6 +97,33 @@ struct OfficialPage {
     this.hasCode = this.account.recovery.canView(this.wallet.supportId);
     this.interrupted = this.account.recovery.uncertain();
     this.messages = this.account.announcements(this.page === 'announcements');
+  }
+
+  private change(scope: string, on: boolean): void {
+    try {
+      this.account.choose(scope, on);
+      Digest.refreshProviders(this.ctx);
+      if (scope === 'asr' && (on || AppFlags.asrSource === 'official')) {
+        Settings.saveAsrSource(this.ctx, on ? 'official' : 'local');
+        Runtime.asrHook?.('settings');
+      }
+      this.error = '';
+    } catch (e) { this.error = explain(e as Error); }
+    this.sync();
+  }
+
+  private resumeOwn(): void {
+    for (const p of ['asr', 'digest', 'ask']) {
+      if (this.account.paused(p)) this.change(p, false);
+    }
+  }
+
+  private limit(value: number): void {
+    try {
+      this.account.setAsrCap(value);
+      this.cap = this.account.asrCap;
+      Runtime.asrHook?.('settings');
+    } catch (e) { this.error = explain(e as Error); }
   }
 
   private show(page: string): void {
@@ -345,6 +386,16 @@ struct OfficialPage {
       BalanceCard({ wallet: this.wallet, trial: this.trial, binding: this.binding, busy: this.busy || this.offline,
         onClaim: () => { this.reload('claim'); }, onBind: () => { this.show('bind'); },
         onLedger: () => { this.ledger(false); } })
+      if (this.paused) {
+        SectionCard() {
+          Text($r('app.string.ui_oc_reselect')).fontSize(14).lineHeight(21).fontColor(AppColors.text).width('100%')
+          Button($r('app.string.ui_oc_use_own')).fontSize(13).fontColor(AppColors.primary).backgroundColor(AppColors.primarySoft)
+            .width('100%').onClick(() => { this.resumeOwn(); })
+        }
+      }
+      ServiceChoices({ speech: this.speech, digest: this.digest, ask: this.ask, cap: this.cap, busy: this.busy || this.offline,
+        onSelect: (scope: string, on: boolean) => { this.change(scope, on); },
+        onLimit: (n: number) => { this.limit(n); } })
       if (this.pending) {
         SectionCard() {
           Text($r('app.string.ui_of_pending')).fontSize(14).lineHeight(21).width('100%').fontColor(AppColors.sub)
@@ -399,7 +450,7 @@ struct OfficialPage {
           if (this.page === 'privacy') {
             DisclosureCard({ info: this.info, accepted: this.accepted && this.wallet.revision >= 0, busy: this.busy,
               onAgree: () => { this.reload('consent'); }, onUrl: (url: string) => { this.open(url); },
-              onRevoke: () => { this.account.revoke(); this.show(''); this.sync(); } })
+              onRevoke: () => { this.account.revoke(); this.change('asr', false); this.show(''); } })
           } else if (this.page === 'ledger') {
             AccountHistory({ days: this.days, busy: this.busy, more: !!this.before, onNext: () => { this.ledger(true); } })
           } else if (this.page === 'announcements') {

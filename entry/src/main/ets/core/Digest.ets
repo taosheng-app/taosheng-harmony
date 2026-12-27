@@ -19,6 +19,9 @@ import { SituationStore } from './SituationStore';
 import { PromptPack } from '../i18n/ContentLanguage';
 import { Prompts, promptStamp } from './Prompts';
 import { LlmBudget } from './LlmBudget';
+import { OfficialBatch, OfficialChat, OFFICIAL_MODEL, officialPurpose } from './official/OfficialChat';
+import { explain } from './official/OfficialText';
+import { UiLanguage } from '../i18n/UiLanguage';
 import { Providers, ProviderRec } from './Providers';
 import { Usage } from './Usage';
 import { Marks, MarkRec, MarkRegion } from './Marks';
@@ -309,6 +312,8 @@ interface MmSecrets {
 
 /** 一个可用的整理模型；按数组顺序尝试，前一个失败自动切下一个。 */
 export interface DigestProvider {
+  official?: boolean;
+  explicit?: boolean;
   /** ProviderRec.id；重做/单次整理指定模型时按它定位。 */
   id: string;
   name: string;
@@ -466,6 +471,7 @@ interface RawDoneHint {
 }
 
 class DigestSession {
+  billing?: OfficialBatch;
   providers: DigestProvider[] = [];
   spent: Set<string> = new Set();
   rowNo: Map<string, number> = new Map();
@@ -568,7 +574,11 @@ export class Digest {
   }
 
   /** 把 Providers 的当前顺序映射成整理链路用的列表；主用第一，其余按顺序兜底。 */
-  private static candidates(ctx: common.Context, prefer: string = ''): DigestProvider[] {
+  private static candidates(ctx: common.Context, prefer: string = '', purpose: string = 'digest'): DigestProvider[] {
+    if (OfficialChat.handles(ctx, purpose, prefer)) {
+      return [{ id: OFFICIAL_MODEL, official: true, explicit: prefer === OFFICIAL_MODEL,
+        name: UiLanguage.text($r('app.string.ui_of_title')), baseUrl: '', apiKey: '', model: 'TaoSheng' }];
+    }
     Providers.load(ctx);
     const list: ProviderRec[] = Providers.ordered();
     const ps: DigestProvider[] = [];
@@ -738,10 +748,24 @@ export class Digest {
     Digest.loaded = false;
     Digest.load(ctx);
     const empty: DigestResult = { events: [], items: [], doneIds: [] };
-    if (!Digest.loaded || rows.length === 0) {
+    if ((!Digest.loaded && !preferProviderId) || rows.length === 0) {
       return empty;
     }
     const session = new DigestSession(Digest.candidates(ctx, preferProviderId ?? ''), dayRows ?? rows, ctx, day, pack);
+    if (session.providers[0]?.official) session.billing = new OfficialBatch(ctx);
+    let success = false;
+    try {
+      const result = await Digest.compose(session, ctx, rows, day, todos, ignored, marksOverride, persist, tracked, dayRows);
+      success = true;
+      return result;
+    } finally {
+      session.billing?.finish(success);
+    }
+  }
+
+  private static async compose(session: DigestSession, ctx: common.Context, rows: TranscriptRow[], day: string,
+    todos: DigestTodo[], ignored: DigestIgnored[], marksOverride?: MarkRec[], persist?: boolean,
+    tracked?: boolean, dayRows?: TranscriptRow[]): Promise<DigestResult> {
     // A 层归属：只把“屋里人说的”喂给整理。
     // 原来是“整段媒体一律跳过”，电视开着聊天时会把真人的话一起丢掉；
     // 现在改成逐句判定——媒体段里的注册人/对话链救回来，单一音源连播整段不要。
@@ -776,6 +800,10 @@ export class Digest {
       log('digest_batch', `${bi + 1}/${plan.length} ${start + 1}-${end} ${b0.chars}字`);
       if (tracked === true) {
         DigestRun.beginBatch(bi + 1);
+      }
+      if (session.billing) {
+        session.billing.total = plan.length;
+        session.billing.part = bi + 1;
       }
       const b: BatchOutcome = await Digest.runRange(session, ctx, feed, day, start, end, todos, ignored, media, marksOverride);
       if (!b.ok) {
@@ -905,7 +933,7 @@ export class Digest {
     start: number, end: number, todos: DigestTodo[], ignored: DigestIgnored[],
     media: MediaRange[], marksOverride?: MarkRec[]): Promise<BatchOutcome> {
     const b: BatchOutcome = await Digest.runBatch(session, ctx, rows, day, start, end, todos, ignored, media, marksOverride);
-    if (b.ok) {
+    if (b.ok || session.billing) {
       return b;
     }
     // 拆到 12 行还超时，就不是批次大小的问题了（模型或网络真的不通），继续拆只会多打几次空请求。
@@ -1121,7 +1149,7 @@ export class Digest {
         max_tokens: 12000,
         stream: !Digest.streamDisabled,
       };
-      applyModelOptions(provider.baseUrl, body, deep, true);
+      if (!provider.official) applyModelOptions(provider.baseUrl, body, deep, true);
       const out: BatchOutcome = await Digest.callProvider(session, ctx, provider, body, rows, start, end);
       if (out.ok) {
         if (pi > 0) {
@@ -1151,8 +1179,13 @@ export class Digest {
    */
   static async ask(ctx: common.Context, system: string, user: string,
     purpose: string = '问问', preferProviderId: string = ''): Promise<AskReply> {
-    const providers: DigestProvider[] = Digest.candidates(ctx, preferProviderId);
-    if (!Digest.loaded || providers.length === 0) {
+    const feature = officialPurpose(purpose);
+    const providers: DigestProvider[] = Digest.candidates(ctx, preferProviderId, feature);
+    if (providers[0]?.official) {
+      const result = await OfficialChat.text(ctx, feature, system, user, providers[0].explicit);
+      return { content: result.content, provider: result.provider };
+    }
+    if (!providers.length) {
       throw new Error('整理模型未配置');
     }
     let last: string = '';
@@ -1236,11 +1269,19 @@ export class Digest {
    * 抛 `ASK_TOOLS_UNSUPPORTED`，让调用方回落到 Prefetch 一支（原版 AskPrefetchRequired 的位置）。
    */
   static async chat(ctx: common.Context, turns: ChatTurn[], tools: string): Promise<ChatReply> {
-    const providers: DigestProvider[] = Digest.candidates(ctx);
-    if (!Digest.loaded || providers.length === 0) {
+    const providers: DigestProvider[] = Digest.candidates(ctx, '', 'ask');
+    if (!providers.length) {
       throw new Error('整理模型未配置');
     }
     const schema: Object[] = tools !== '' ? JSON.parse(tools) as Object[] : [];
+    if (providers[0].official) {
+      const result = await OfficialChat.reply(ctx, 'ask', turns, false, schema);
+      const converted: ChatToolCall[] = [];
+      for (const tool of result.calls) {
+        converted.push({ id: tool.id, name: tool.name, arguments: tool.arguments });
+      }
+      return { content: result.content, calls: converted, provider: result.provider };
+    }
     let last: string = '';
     for (let pi = 0; pi < providers.length; pi++) {
       const provider: DigestProvider = providers[pi];
@@ -1348,6 +1389,7 @@ export class Digest {
       chars = (body.messages[1].content as string).length;
     }
     const out: BatchOutcome = await Digest.callProviderRaw(session, ctx, provider, body, feed, start, end);
+    if (provider.official) return out;
     Usage.record(ctx, {
       at: t0, provider: provider.name, ok: out.ok, ms: Date.now() - t0, chars: chars,
       events: out.events.length, items: out.items.length, failKind: out.failKind,
@@ -1363,7 +1405,13 @@ export class Digest {
     try {
       const t0: number = Date.now();
       const tag: string = `${start + 1}-${end}`;
-      const fr: FetchReply = await Digest.fetchReply(provider, body, tag);
+      let fr: FetchReply;
+      if (provider.official) {
+        const raw = await OfficialChat.complete(ctx, 'digest', body.messages, provider.explicit === true, [], session.billing);
+        fr = { ok: true, status: 200, raw: raw, content: '', finish: '', sse: false, errorText: '', errMsg: '', reasoningChars: 0 };
+      } else {
+        fr = await Digest.fetchReply(provider, body, tag);
+      }
       const ms: number = Date.now() - t0;
       if (!fr.ok) {
         log('digest_net_error', `${tag}:${provider.name}:${fr.errMsg}`);
@@ -1479,6 +1527,7 @@ export class Digest {
         promptTokens: pt, completionTokens: ct, totalTokens: pt + ct,
         provider: provider.name, providerModel: provider.model };
     } catch (e) {
+      if (provider.official) throw new Error(explain(e as Error));
       const err = e as BusinessError;
       log('digest_net_error', `${start + 1}-${end}:${provider.name}:${err.code}`);
       return { ok: false, events: [], items: [], doneIds: [], failKind: 'net',

@@ -26,7 +26,8 @@ export function serviceError(code: string): string {
     case 'RECOVERY_PENDING': return UiLanguage.text($r('app.string.ui_of_uncertain'));
     case 'INSUFFICIENT_TOKENS': return UiLanguage.text($r('app.string.ui_of_low_credit'));
     case 'TRIAL_UNAVAILABLE': return UiLanguage.text($r('app.string.ui_of_no_trial'));
-    case 'TRIAL_RESTRICTED': return UiLanguage.text($r('app.string.ui_of_no_trial'));
+    case 'CHOICE_PAUSED': return UiLanguage.text($r('app.string.ui_oc_paused'));
+    case 'TRIAL_RESTRICTED': return UiLanguage.text($r('app.string.ui_oc_trial_denied'));
     case 'LOCAL_STATE_INVALID': return UiLanguage.text($r('app.string.ui_of_local'));
     case 'INVALID_REQUEST': return UiLanguage.text($r('app.string.ui_of_failed'));
     case 'PRIVACY_FAILED': return UiLanguage.text($r('app.string.ui_of_private'));
@@ -44,6 +45,11 @@ export function serviceError(code: string): string {
     case 'NOT_FOUND': return UiLanguage.text($r('app.string.ui_of_disabled'));
     case 'CLOCK_SKEW': return UiLanguage.text($r('app.string.ui_of_time'));
     case 'PROCESSORS_CHANGED': return UiLanguage.text($r('app.string.ui_of_revision'));
+    case 'TEXT_INVALID': return UiLanguage.text($r('app.string.ui_oc_chat_format'));
+    case 'TEXT_UNCERTAIN': return UiLanguage.text($r('app.string.ui_oc_chat_interrupted'));
+    case 'INVALID_RECEIPT': return UiLanguage.text($r('app.string.ui_oc_charge'));
+    case 'AUDIO_INVALID': return UiLanguage.text($r('app.string.ui_oc_invalid'));
+    case 'AUDIO_UNCERTAIN': return UiLanguage.text($r('app.string.ui_oc_uncertain'));
     case 'CONSENT_REQUIRED': return UiLanguage.text($r('app.string.ui_of_login'));
     default: return UiLanguage.text($r('app.string.ui_of_failed'));
   }

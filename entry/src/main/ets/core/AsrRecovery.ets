@@ -14,6 +14,7 @@ interface Outage {
 }
 
 export function localPolicy(source: string): boolean {
+  if (source === 'official') return true;
   if (source === 'custom') return AppFlags.customUseLocal;
   if (source === 'doubao') return AppFlags.doubaoUseLocal;
   return false;
@@ -116,16 +117,16 @@ export class AsrRecovery {
     let failure: AsrResult | undefined = undefined;
     if (!blocked) {
       if (source === 'local' && automatic && this.window.defer(Date.now(), idle)) return { waiting: UiLanguage.text($r('app.string.ui_ar_batch')) };
-      const result = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind);
+      const result = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind, automatic, allowed);
       if (!cloud) return { result: result };
-      if (result.unsent) this.window.failed(source, Date.now());
+      if (result.unsent || result.hold) this.window.failed(source, Date.now());
       else this.window.recovered(source);
       if (result.ok) return { result: result };
-      if (!result.unsent && (!canSwitch || !retryLocal(result, job.attempts + 1))) return { result: result };
+      if (!result.unsent && !result.hold && (!canSwitch || !retryLocal(result, job.attempts + 1))) return { result: result };
       if (!result.unsent && canSwitch) this.window.failed(source, Date.now());
       failure = result;
     }
-    const held: TranscribeOutcome = failure && !failure.unsent ? { result: failure } :
+    const held: TranscribeOutcome = failure?.hold ? { waiting: failure.err } : failure && !failure.unsent ? { result: failure } :
       { waiting: wifiBlocked ? UiLanguage.text($r('app.string.ui_ar_wifi')) : UiLanguage.text($r('app.string.ui_ar_deferred')) };
     if (!canSwitch || !allowed() || AsrRouter.current() !== source || !localPolicy(source)) return held;
     if (this.window.defer(Date.now(), idle)) return { waiting: UiLanguage.text($r('app.string.ui_ar_batch')) };

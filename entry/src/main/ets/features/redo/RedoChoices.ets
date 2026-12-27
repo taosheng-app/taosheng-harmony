@@ -1,6 +1,8 @@
 import { common } from '@kit.AbilityKit';
-import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../../core/AsrRouter';
+import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../../core/AsrRouter';
 import { AppFlags } from '../../core/Settings';
+import { OfficialAccount } from '../../core/official/OfficialAccount';
+import { OFFICIAL_MODEL } from '../../core/official/OfficialChat';
 import { Providers, ProviderRec } from '../../core/Providers';
 import { RedoEstimate, RedoOutcome, REDO_DIGEST, REDO_MERGE, REDO_TRANS, REDO_TRANS_DIGEST } from '../../core/Redo';
 import { UiLanguage } from '../../i18n/UiLanguage';
@@ -18,10 +20,10 @@ export const LOCAL_MERGE: string = 'merge:on-device';
 
 export function speechChoices(ctx: common.Context): RedoChoice[] {
   const choices: RedoChoice[] = [];
-  for (const id of [ASR_LOCAL, ASR_CUSTOM, ASR_DOUBAO]) {
+  for (const id of [ASR_LOCAL, ASR_OFFICIAL, ASR_CUSTOM, ASR_DOUBAO]) {
     const ready = AsrRouter.ready(ctx, id);
     const current: boolean = id === AsrRouter.current();
-    const label: Resource = id === ASR_LOCAL ? $r('app.string.ui_redo_offline') :
+    const label: Resource = id === ASR_OFFICIAL ? $r('app.string.ui_oc_asr') : id === ASR_LOCAL ? $r('app.string.ui_redo_offline') :
       (id === ASR_DOUBAO ? $r('app.string.ui_redo_doubao') :
         (AppFlags.asrApi === 'qwen' ? $r('app.string.ui_redo_bailian') : $r('app.string.ui_asr_cloud')));
     const note: string[] = [];
@@ -31,7 +33,7 @@ export function speechChoices(ctx: common.Context): RedoChoice[] {
     if (!ready) {
       note.push(UiLanguage.text($r('app.string.ui_redo_unset')));
     } else {
-      note.push(UiLanguage.text(id === ASR_LOCAL ? $r('app.string.ui_redo_offline_note') :
+      note.push(UiLanguage.text(id === ASR_OFFICIAL ? $r('app.string.ui_oc_asr_one') : id === ASR_LOCAL ? $r('app.string.ui_redo_offline_note') :
         $r('app.string.ui_redo_cloud_note')));
       if (id === ASR_DOUBAO && AppFlags.doubaoFallback) {
         note.push(UiLanguage.text($r('app.string.ui_redo_doubao_fallback')));
@@ -47,15 +49,20 @@ export function modelChoices(ctx: common.Context, merge: boolean, preferLocal: b
   const enabled: ProviderRec[] = Providers.ordered();
   const choices: RedoChoice[] = [];
   const readyIds = new Set<string>(enabled.map((r: ProviderRec): string => r.id));
-  const local: boolean = merge && (preferLocal || enabled.length === 0);
+  const account = OfficialAccount.get(ctx);
+  const available = account.accepted && !account.removed && !account.paused('digest') && account.wallet.revision >= 0;
+  const official = account.selected('digest') || account.paused('digest');
+  const local: boolean = merge && (preferLocal || (enabled.length === 0 && !official));
   if (merge) {
     choices.push({ id: LOCAL_MERGE, title: UiLanguage.text($r('app.string.ui_redo_edit_local')),
       note: UiLanguage.text($r('app.string.ui_redo_edit_local_note')), ready: true, current: local });
   }
+  choices.push({ id: OFFICIAL_MODEL, title: UiLanguage.text($r('app.string.ui_oc_chat_service')),
+    note: available ? UiLanguage.text($r('app.string.ui_oc_text_one')) : UiLanguage.text($r('app.string.ui_redo_unset')), ready: available, current: official && !local });
   const ordered = enabled.concat(Providers.items.filter((r: ProviderRec): boolean => !readyIds.has(r.id)));
   for (const provider of ordered) {
     const ready = readyIds.has(provider.id);
-    const primary: boolean = provider.id === enabled[0]?.id;
+    const primary: boolean = !official && provider.id === enabled[0]?.id;
     const note: string = ready ? (primary ? UiLanguage.text($r('app.string.ui_redo_normal_llm')) : '') :
       UiLanguage.text(provider.enabled ? $r('app.string.ui_redo_unset') : $r('app.string.ui_provider_off'));
     const title: string = provider.model && provider.model !== provider.name ?

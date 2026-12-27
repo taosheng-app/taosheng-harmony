@@ -9,7 +9,7 @@ export const wire = arkts('core/official/OfficialWire', ['ServiceFailure','parse
 const manifestKey = Buffer.from(readFileSync(new URL('../entry/src/main/resources/rawfile/device-cards-public-key.hex',
   import.meta.url),'utf8').trim(), 'hex')
 
-export function serviceHost({ signed, send } = {}) {
+export function serviceHost({ signed, send, switches } = {}) {
   const records = new Map(), requests = []
   const ctx = {
     filesDir: '/private', getApplicationContext() { return ctx },
@@ -17,7 +17,7 @@ export function serviceHost({ signed, send } = {}) {
   }
   const local = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
   const publicDer = signed ? manifestKey : local.publicKey.export({ format: 'der', type: 'spki' })
-  const config = signed?.config ?? Buffer.from(JSON.stringify({ api: 'https://service.example.invalid' }))
+  const config = signed?.config ?? Buffer.from(JSON.stringify({ api: 'https://service.example.invalid', switches }))
   const signature = signed?.signature ?? sign('sha256', config, local.privateKey)
   const state = { key: null, config, signature, registrations: 0, generators: 0, signed: 0, device: randomUUID() }
   const slots = new Map()
@@ -125,11 +125,31 @@ export function accountHost(host = serviceHost(), options = {}) {
   const use = (file, names) => Object.assign(globals, arkts('core/official/' + file, names.split(' '), globals))
   use('Wallet','blankWallet validAmount validWallet readWallet settledWallet amount serviceDate')
   use('ServiceInfo','purposeGroup notices trialInfo disclosure')
-  use('AccountLedger','AccountLedger parseLedger parseUsage')
+  use('AccountLedger','AccountLedger parseLedger parseUsage localMidnight')
   use('Checkout','Checkout Distribution catalog readCatalog safeWebsite emptyStore')
   use('Toolbox','Toolbox blankCode')
   use('AccountRecovery','AccountRecovery recoveryCode redeemCode groupedCode')
   use('OfficialAccount','OfficialAccount')
   const fresh = () => new globals.OfficialAccount(host.ctx, options.checkout)
   return { account: fresh(), fresh, vault, helpers: globals, host }
+}
+
+export function workHost(host, audio, opts = {}) {
+  const a = accountHost(host)
+  const g = a.helpers
+  const use = (file,names) => Object.assign(g,arkts('core/official/'+file,names.split(' '),g))
+  Object.assign(g, {
+    fileIo: {
+      OpenMode:{READ_ONLY:0},openSync:path=>({fd:path}),statSync:()=>({size:audio?.length ?? 0}),
+      readSync(_,buffer){new Uint8Array(buffer).set(audio);return audio.length},closeSync(){}
+    },
+    AppFlags:{hotwordFix:false, asrWifiOnly:false},
+    AsrSchedule:{onWifi:()=>true}, explain:err=>err.code, UiLanguage:{text:key=>key}, $r:x=>x, ...opts
+  })
+  use('WorkJournal','WorkJournal newWorkId')
+  use('OfficialMeter','OfficialMeter verifyReceipt')
+  use('OfficialAudio','OfficialAudio audioEstimate audioMillis audioResult')
+  use('OfficialChat','OfficialChat OfficialBatch officialPurpose readCompletion OFFICIAL_MODEL')
+  const account = g.OfficialAccount.get(host.ctx)
+  return { ...a,account,meter:g.OfficialMeter.get(host.ctx) }
 }

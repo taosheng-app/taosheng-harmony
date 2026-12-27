@@ -2328,7 +2328,7 @@ export struct RecordView {
   /**
    * 主卡整理状态的数据底座：
    *  - DigestRun 持久化的上次整理结果（首次升级从 digest/<day>.json 的 mtime 迁移）；
-   *  - hasKey 以真实模型配置为准（Digest.load + Providers.ordered）；
+   *  - hasKey 以实际启用的整理来源为准；
    *  - 待整理原话数用「今天未归专题的原话数 - 上次成功整理覆盖的原话数」；
    *  - 下次整理只在按时间点定时且开启时给。
    */
@@ -2348,7 +2348,7 @@ export struct RecordView {
         log('hero_outside_error', `${e}`);
       }
       DigestRun.seedFromDigestFile(ctx, today, outside);
-      this.heroHasKey = Digest.load(ctx) && Providers.ordered().length > 0;
+      this.heroHasKey = Digest.load(ctx);
       this.heroPendingLines = DigestRun.pendingLines(today, outside);
       this.heroNextDigest = this.nextDigestLabel(Date.now());
     } catch (e) {
@@ -2510,6 +2510,7 @@ export struct RecordView {
       return this.heroDigestProvider;
     }
     const tick: number = this.modelTick;
+    if (Digest.providers[0]?.official) return UiLanguage.text($r('app.string.ui_of_title'));
     let name: string = '';
     for (let i = 0; i < Providers.items.length; i++) {
       if (Providers.items[i].id === Providers.primary) {
@@ -4626,7 +4627,7 @@ export struct RecordView {
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
       if (!AsrQueue.selectReady(this.pending, AsrRouter.current(),
-        (provider: string): boolean => AsrRouter.ready(ctx, provider), false, eligible)) {
+        (provider: string): boolean => provider === 'official' || AsrRouter.ready(ctx, provider), false, eligible)) {
         if (this.pending.some((item: PendingJob) => !eligible(AsrRouter.resolve(item.source), item))) {
           this.asrStatus = UiLanguage.text($r('app.string.ui_ar_deferred'));
         }
@@ -4658,7 +4659,7 @@ export struct RecordView {
     }
     const job: PendingJob = this.pending[0];
     const source = AsrRouter.resolve(job.source);
-    if (!source || !AsrRouter.ready(ctx, source)) {
+    if (!source || (source !== 'official' && !AsrRouter.ready(ctx, source))) {
       Runtime.asrRunning = false;
       return;
     }
@@ -4720,7 +4721,7 @@ export struct RecordView {
       Runtime.asrLastDoneAt = Date.now();
       // #247 只记云端成功转写（本地离线不花钱，不计入）；千问等带 token 一并落盘。
       const usedSource: string = res.source !== undefined ? res.source : AsrRouter.current();
-      if (AsrRouter.isCloud(usedSource)) {
+      if (usedSource !== 'official' && AsrRouter.isCloud(usedSource)) {
         const usedMs: number = res.durationMs > 0 ? res.durationMs : Math.round(audioSec * 1000);
         AsrUsage.record(ctx, {
           at: Date.now(), ms: usedMs, day: job.day !== undefined && job.day !== '' ? job.day : SegmentStore.dayOf(Date.now()),

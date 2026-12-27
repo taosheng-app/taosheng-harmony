@@ -59,6 +59,7 @@ export interface Storefront {
 export interface Catalog {
   notices?: ServiceNotice[];
   payments: string[];
+  minutesPerCredit?: Record<string, number>;
   products: Product[];
   storefront?: Storefront;
 }

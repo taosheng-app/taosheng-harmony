@@ -5,7 +5,6 @@ import { SheetAction } from '../common/SheetAction';
 import { Digest, DigestEvent, DigestResult } from '../core/Digest';
 import { MemoryStore } from '../core/MemoryStore';
 import { Pause } from '../core/Pause';
-import { Providers } from '../core/Providers';
 import { Quiet } from '../core/Quiet';
 import { SegmentStore, TranscriptRow } from '../core/SegmentStore';
 import { AppFlags } from '../core/Settings';
@@ -47,7 +46,7 @@ export struct TrySpeech {
 
   aboutToAppear(): void {
     this.alive = true;
-    this.ready = Providers.ordered().length > 0;
+    this.ready = Digest.load(getContext(this) as common.UIAbilityContext);
     this.refresh();
     this.poll = setInterval(() => this.refresh(), 1100);
   }

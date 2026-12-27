@@ -5,7 +5,7 @@ import { ShellNav } from '../common/ShellNav';
 import { AsrRouter } from '../core/AsrRouter';
 import { MailCfg, MailPush, mailReady } from '../core/MailPush';
 import { Nutstore } from '../core/Nutstore';
-import { Providers } from '../core/Providers';
+import { Digest } from '../core/Digest';
 import { AppFlags, Settings } from '../core/Settings';
 import { GuideCard } from './GuideLayout';
 
@@ -64,7 +64,7 @@ export struct StartChecklist {
     if (!AsrRouter.ready(ctx)) {
       steps.push({ label: $r('app.string.ui_guide_asr'), detail: $r('app.string.ui_guide_asr_help'), page: 'transcript', done: false });
     }
-    if (Providers.ordered().length === 0) {
+    if (!Digest.load(ctx)) {
       steps.push({ label: $r('app.string.ui_guide_summary'), detail: $r('app.string.ui_guide_summary_help'), page: 'model', done: false });
     }
     if (AsrRouter.isLocal()) {

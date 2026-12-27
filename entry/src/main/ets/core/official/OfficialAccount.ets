@@ -13,9 +13,11 @@ interface LocalAccount {
   consent: string;
   removed: boolean;
   moved?: boolean;
+  asrCap?: number;
   wallet: Wallet;
   dismissed: string[];
   purposes: string[];
+  paused?: string[];
 }
 
 function initial(): LocalAccount {
@@ -59,6 +61,8 @@ export class OfficialAccount {
     const v = JSON.parse(raw) as LocalAccount;
     if (!v || typeof v.consent !== 'string' || typeof v.removed !== 'boolean' ||
       !Array.isArray(v.dismissed) || !Array.isArray(v.purposes) ||
+      (v.paused !== undefined && !Array.isArray(v.paused)) ||
+      (v.asrCap !== undefined && (!Number.isInteger(v.asrCap) || v.asrCap < 0 || v.asrCap > 9999)) ||
       !v.wallet || (v.wallet.revision !== -1 && !validWallet(v.wallet))) throw new ServiceFailure('LOCAL_STATE_INVALID');
     if (v.wallet.revision === -1) v.wallet = blankWallet();
     return v;
@@ -78,6 +82,7 @@ export class OfficialAccount {
   get moved(): boolean { return this.state.moved === true; }
   get removed(): boolean { return this.state.removed; }
   get consent(): string { return this.state.consent; }
+  get asrCap(): number { return this.state.asrCap ?? 0; }
   get version(): number { return this.generation; }
   get store(): StoreView { return this.sale; }
 
@@ -104,6 +109,7 @@ export class OfficialAccount {
 
   revoke(): void {
     this.state.consent = '';
+    this.state.paused = [];
     this.state.purposes = [];
     this.generation++;
     this.save();
@@ -113,12 +119,32 @@ export class OfficialAccount {
     return this.state.purposes.includes(purposeGroup(purpose));
   }
 
+  paused(purpose: string): boolean {
+    return this.state.paused?.includes(purposeGroup(purpose)) === true;
+  }
+
+  get needsReview(): boolean { return (this.state.paused?.length ?? 0) > 0; }
+
+  /** 换绑后暂停原选择，不能悄悄把内容转交给本机已保存的其他服务。 */
+  private pauseChoices(): void {
+    this.state.paused = Array.from(new Set<string>((this.state.paused ?? []).concat(this.state.purposes)));
+    this.state.purposes = [];
+  }
+
   choose(purpose: string, enabled: boolean): void {
     const group = purposeGroup(purpose);
     if (!group) throw new ServiceFailure('INVALID_REQUEST');
     if (enabled) this.requireAccount();
+    if (this.selected(group) === enabled && !this.paused(group)) return;
+    this.state.paused = (this.state.paused ?? []).filter(p => p !== group);
     this.state.purposes = this.state.purposes.filter(p => p !== group);
     if (enabled) this.state.purposes.push(group);
+    this.save();
+  }
+
+  setAsrCap(n: number): void {
+    if (!Number.isInteger(n) || n < 0 || n > 9999) throw new ServiceFailure('INVALID_REQUEST');
+    this.state.asrCap = n;
     this.save();
   }
 
@@ -133,7 +159,7 @@ export class OfficialAccount {
       this.generation++;
       this.sale = emptyStore();
       this.state.dismissed = [];
-      this.state.purposes = [];
+      this.pauseChoices();
     }
     if (moved || different || next.revision >= this.wallet.revision) this.state.wallet = next;
     this.state.removed = false;
@@ -145,7 +171,7 @@ export class OfficialAccount {
     this.state.removed = code === 'DEVICE_REMOVED';
     this.state.moved = !this.state.removed;
     this.state.wallet = blankWallet();
-    this.state.purposes = [];
+    this.pauseChoices();
     this.generation++;
     this.sale = emptyStore();
     this.save();

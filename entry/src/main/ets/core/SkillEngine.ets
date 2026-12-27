@@ -17,6 +17,7 @@ import {
 } from './Skills';
 import { Hotwords } from './Hotwords';
 import { MemoryStore, TodoItem, StoredItem, TodoState } from './MemoryStore';
+import { OfficialChat, officialPurpose } from './official/OfficialChat';
 import { Providers, ProviderRec } from './Providers';
 import { AppFlags } from './Settings';
 import { Usage } from './Usage';
@@ -723,6 +724,11 @@ export class SkillEngine {
 
   private static async callWithPreset(ctx: common.Context, presetId: string, system: string, user: string,
     purpose: string): Promise<ModelReply> {
+    const feature = officialPurpose(purpose);
+    if (OfficialChat.handles(ctx, feature, presetId)) {
+      const reply = await OfficialChat.text(ctx, feature, system, user, !!presetId);
+      return { content: reply.content, tokens: 0, provider: reply.provider, promptTokens: 0, completionTokens: 0 };
+    }
     Providers.load(ctx);
     const ordered: ProviderRec[] = Providers.ordered();
     if (ordered.length === 0) {
@@ -1445,7 +1451,7 @@ export class SkillEngine {
         }
       }
       Providers.load(ctx);
-      if (Providers.ordered().length === 0) {
+      if (!OfficialChat.handles(ctx, 'skill', d.presetId) && Providers.ordered().length === 0) {
         result = SkillEngine.failResult('还没填写大模型密钥', false, 0);
       } else {
         const runs: SkillRunRec[] = Skills.runs(ctx);

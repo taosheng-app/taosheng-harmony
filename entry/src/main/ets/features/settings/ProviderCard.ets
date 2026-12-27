@@ -1,5 +1,7 @@
 import { common } from '@kit.AbilityKit';
-import { AppColors, SectionCard } from '../../common/AppUi';
+import { router } from '@kit.ArkUI';
+import { OfficialAccount } from '../../core/official/OfficialAccount';
+import { AppColors, AppMetrics, SectionCard } from '../../common/AppUi';
 import { AppMotion } from '../../common/AppMotion';
 import { Providers, ProviderRec } from '../../core/Providers';
 import { AppFlags, Settings } from '../../core/Settings';
@@ -22,6 +24,9 @@ interface ProviderRow {
 export struct ProviderCard {
   onChanged: () => void = () => {};
   @State rows: ProviderRow[] = [];
+  @StorageProp('officialAccountRefresh') @Watch('serviceStatus') accountRefresh: number = 0;
+  @State summary: ResourceStr = $r('app.string.ui_oc_none');
+  @State hasOfficial: boolean = false;
   @State primary: string = '';
   @State usable: number = 0;
   @State failover: boolean = true;
@@ -56,7 +61,19 @@ export struct ProviderCard {
     return getContext(this) as common.UIAbilityContext;
   }
 
+  private serviceStatus(): void {
+    try {
+      const a = OfficialAccount.get(this.ctx());
+      const digest = a.selected('digest');
+      const ask = a.selected('ask');
+      this.hasOfficial = digest || ask;
+      this.summary = a.needsReview ? $r('app.string.ui_oc_paused') : digest ? (ask ? $r('app.string.ui_oc_both') : $r('app.string.ui_oc_digest_on')) :
+        (ask ? $r('app.string.ui_oc_ask_on') : $r('app.string.ui_oc_none'));
+    } catch (_) { this.summary = $r('app.string.ui_of_local'); }
+  }
+
   private load(): void {
+    this.serviceStatus();
     this.revision++;
     this.balance = '';
     this.fetching = false;
@@ -219,61 +236,70 @@ export struct ProviderCard {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_provider_title'), hint: $r('app.string.ui_provider_help'), stacked: true }) {
-      if (this.readFailed) {
-        Text($r('app.string.ui_provider_locked')).fontSize(14).lineHeight(20).fontColor(AppColors.danger)
-        Text($r('app.string.ui_try_again')).fontSize(15).fontColor(AppColors.primary).onClick(() => this.load())
-      } else {
-        if (this.rows.length === 0) {
-          Text($r('app.string.ui_provider_empty')).fontSize(14).lineHeight(20).fontColor(AppColors.sub).width('100%')
-        }
-        ForEach(this.rows, (item: ProviderRow, index: number) => {
-          if (index > 0) {
-            Divider().color(AppColors.line).strokeWidth(0.5)
-          }
-          this.row(item, index)
-        }, (item: ProviderRow, index: number) => `${index}${item.id}/${item.name}/${item.model}/${item.enabled}/${this.locale}`)
-        if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
-          Row({ space: 10 }) {
-            Text(this.balance).fontSize(13).lineHeight(18).fontColor(AppColors.sub).layoutWeight(1)
-            Text(this.fetching ? $r('app.string.ui_loading') : $r('app.string.ui_provider_balance_refresh'))
-              .fontSize(14).fontColor(AppColors.primary).enabled(!this.fetching).padding({ top: 8, bottom: 8 })
-              .onClick(() => { this.queryBalance(); })
-          }.width('100%')
-        }
-        Text($r('app.string.ui_provider_add_button')).fontSize(15).fontWeight(FontWeight.Medium)
-          .fontColor(AppColors.primary).textAlign(TextAlign.Center)
-          .width('100%').constraintSize({ minHeight: 44 }).borderRadius(16).backgroundColor(AppColors.primarySoft)
-          .clickEffect(AppMotion.press()).onClick(() => this.show(''))
-          .bindSheet($$this.open, this.editor(), {
-            height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
-          })
-        if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
-          this.reminder()
-        }
-        if (this.status !== '') {
-          Text(this.status).fontSize(13).lineHeight(18).fontColor(AppColors.sub).width('100%')
-        }
-        Row({ space: 10 }) {
-          Column({ space: 4 }) {
-            Text($r('app.string.ui_provider_fallback')).fontSize(15).fontColor(AppColors.text)
-            Text(!this.failover ? $r('app.string.ui_provider_fallback_off') : this.usable < 2 ?
-              $r('app.string.ui_provider_backup_add') : $r('app.string.ui_provider_fallback_tip'))
-              .fontSize(13).lineHeight(18).fontColor(AppColors.sub)
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Toggle({ type: ToggleType.Switch, isOn: this.failover }).selectedColor(AppColors.primary)
-            .onChange((on: boolean) => {
-              if (this.failover !== on) {
-                Settings.saveDigestFailover(this.ctx(), on);
-                this.refresh('');
-              }
-            })
-        }.width('100%')
-        if (this.failover && this.lastSwitch !== '') {
-          Text(this.lastSwitch).fontSize(12).lineHeight(17).fontColor(AppColors.amber).width('100%')
-        }
-        Text($r('app.string.ui_provider_secure')).fontSize(12).lineHeight(17).fontColor(AppColors.faint).width('100%')
+    Column({ space: AppMetrics.gap }) {
+      SectionCard({ title: $r('app.string.ui_of_title'), hint: $r('app.string.ui_oc_chat_options'), stacked: true }) {
+        Row({ space: 8 }) {
+          Text(this.summary).fontSize(14).lineHeight(20).fontColor(AppColors.text).layoutWeight(1)
+          Text($r('app.string.ui_oc_manage_use')).fontSize(14).fontColor(AppColors.primary).padding(6)
+        }.width('100%').constraintSize({ minHeight: 44 }).onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
       }
-    }
+      SectionCard({ title: this.hasOfficial ? $r('app.string.ui_oc_own') : $r('app.string.ui_provider_title'),
+        hint: this.hasOfficial ? $r('app.string.ui_oc_own_hint') : $r('app.string.ui_provider_help'), stacked: true }) {
+        if (this.readFailed) {
+          Text($r('app.string.ui_provider_locked')).fontSize(14).lineHeight(20).fontColor(AppColors.danger)
+          Text($r('app.string.ui_try_again')).fontSize(15).fontColor(AppColors.primary).onClick(() => this.load())
+        } else {
+          if (this.rows.length === 0) {
+            Text($r('app.string.ui_provider_empty')).fontSize(14).lineHeight(20).fontColor(AppColors.sub).width('100%')
+          }
+          ForEach(this.rows, (item: ProviderRow, index: number) => {
+            if (index > 0) {
+              Divider().color(AppColors.line).strokeWidth(0.5)
+            }
+            this.row(item, index)
+          }, (item: ProviderRow, index: number) => `${index}${item.id}/${item.name}/${item.model}/${item.enabled}/${this.locale}`)
+          if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
+            Row({ space: 10 }) {
+              Text(this.balance).fontSize(13).lineHeight(18).fontColor(AppColors.sub).layoutWeight(1)
+              Text(this.fetching ? $r('app.string.ui_loading') : $r('app.string.ui_provider_balance_refresh'))
+                .fontSize(14).fontColor(AppColors.primary).enabled(!this.fetching).padding({ top: 8, bottom: 8 })
+                .onClick(() => { this.queryBalance(); })
+            }.width('100%')
+          }
+          Text($r('app.string.ui_provider_add_button')).fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor(AppColors.primary).textAlign(TextAlign.Center)
+            .width('100%').constraintSize({ minHeight: 44 }).borderRadius(16).backgroundColor(AppColors.primarySoft)
+            .clickEffect(AppMotion.press()).onClick(() => this.show(''))
+            .bindSheet($$this.open, this.editor(), {
+              height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+            })
+          if (this.rows.length && this.rows[0].canQuery && this.primary !== '') {
+            this.reminder()
+          }
+          if (this.status !== '') {
+            Text(this.status).fontSize(13).lineHeight(18).fontColor(AppColors.sub).width('100%')
+          }
+          Row({ space: 10 }) {
+            Column({ space: 4 }) {
+              Text($r('app.string.ui_provider_fallback')).fontSize(15).fontColor(AppColors.text)
+              Text(!this.failover ? $r('app.string.ui_provider_fallback_off') : this.usable < 2 ?
+                $r('app.string.ui_provider_backup_add') : $r('app.string.ui_provider_fallback_tip'))
+                .fontSize(13).lineHeight(18).fontColor(AppColors.sub)
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: this.failover }).selectedColor(AppColors.primary)
+              .onChange((on: boolean) => {
+                if (this.failover !== on) {
+                  Settings.saveDigestFailover(this.ctx(), on);
+                  this.refresh('');
+                }
+              })
+          }.width('100%')
+          if (this.failover && this.lastSwitch !== '') {
+            Text(this.lastSwitch).fontSize(12).lineHeight(17).fontColor(AppColors.amber).width('100%')
+          }
+          Text($r('app.string.ui_provider_secure')).fontSize(12).lineHeight(17).fontColor(AppColors.faint).width('100%')
+        }
+      }
+    }.width('100%')
   }
 }

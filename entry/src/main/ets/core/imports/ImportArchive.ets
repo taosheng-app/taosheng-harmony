@@ -21,7 +21,7 @@ function archived(entry: ImportEntry): ImportEntry {
     androidFingerprint: entry.androidFingerprint, fromAndroid: entry.fromAndroid === true,
     sourceFailed: entry.sourceFailed === true, sourceByChannel: entry.sourceByChannel === true,
     sourceRevision: Number.isSafeInteger(entry.sourceRevision) ? entry.sourceRevision : 0,
-    kind: entry.kind, source: ['local', 'custom', 'doubao'].includes(entry.source) ? entry.source : '',
+    kind: entry.kind, source: ['local', 'custom', 'doubao', 'official'].includes(entry.source) ? entry.source : '',
     state: 'imported', received: entry.received, startMs: entry.startMs, durationMs: entry.durationMs,
     timeOrigin: ['filename', 'metadata', 'modified', 'manual'].includes(entry.timeOrigin) ? entry.timeOrigin : 'received',
     error: '', folderId: '', parts: entry.parts, days: entry.days, organize: false,

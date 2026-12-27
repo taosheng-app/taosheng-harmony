@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
-function setup() {
+function setup(selected = 'custom') {
   let response = { ok:false,unsent:true,httpCode:0 }
   const calls = []
   const flags = { customUseLocal:true, doubaoUseLocal:false }
@@ -12,7 +12,7 @@ function setup() {
     AppFlags:flags, Runtime:{}, UiLanguage:{text:key=>key}, $r:x=>x,
     connection:{getDefaultNetSync:()=>network},
     AsrRouter:{
-      current:()=> 'custom', isCloud:s=>s!=='local',
+      current:()=>selected, isCloud:s=>s!=='local',
       async transcribe(ctx,path,source) {calls.push(source);return response}
     },
     LocalAsr:{
@@ -24,7 +24,7 @@ function setup() {
   const { AsrQueue } = arkts('core/AsrQueue',['AsrQueue'],{})
   const recovery = new AsrRecovery()
   const job = {id:'one',path:'local.wav',attempts:0}
-  const run = async (item=job,options={}) => recovery.run({},item,item.source??'custom',!!options.blocked,!!options.idle,()=>true)
+  const run = async (item=job,options={}) => recovery.run({},item,item.source??selected,!!options.blocked,!!options.idle,()=>true)
   recovery.updateNetwork()
   return { recovery,run,flags,job,calls,network,AsrQueue,reply:r=>{ response=r } }
 }
@@ -107,4 +107,18 @@ test('backup carries both per-source preferences without turning on cloud upload
   assert.equal(restored.customUseLocal,false)
   assert.equal(restored.doubaoUseLocal,true)
   assert.equal(restored.asrSource,undefined)
+})
+
+test('official account pause goes local only for automatic audio, pins are never sent elsewhere',async()=>{
+  const { run,reply,calls,job,recovery }=setup('official')
+  reply({ok:false,hold:true,httpCode:0,err:'held'})
+  assert.ok((await run()).fallback)
+  assert.deepEqual(calls,['official','local'])
+  recovery.window.reset()
+  const pinned={...job,source:'official',importId:'file'}
+  assert.equal((await run(pinned)).waiting,'held')
+  assert.deepEqual(calls,['official','local','official'])
+  assert.ok((await run(pinned)).waiting)
+  assert.deepEqual(calls,['official','local','official'])
+  assert.equal(job.attempts,0)
 })

@@ -304,7 +304,8 @@ test('面板仅提供可用来源，只给出展示字段，缺少配置或原�
   h.asr.ready = (_ctx, id) => id !== 'doubao'
   const choice = arkts('features/redo/RedoChoices', ['modelChoices', 'speechChoices', 'canRedo', 'LOCAL_MERGE'], {
     ...h, Providers: { load() {}, items: [a, b], ordered: () => [a] },
-    ASR_LOCAL: 'local', ASR_DOUBAO: 'doubao', ASR_CUSTOM: 'custom',
+    OfficialAccount:{get:()=>({accepted:true,wallet:{revision:1},selected:()=>false,paused:()=>false})},OFFICIAL_MODEL:'service:taosheng',
+    ASR_LOCAL: 'local', ASR_OFFICIAL: 'official', ASR_DOUBAO: 'doubao', ASR_CUSTOM: 'custom',
     REDO_DIGEST: 'digest', REDO_TRANS: 'transcribe', REDO_MERGE: 'merge', REDO_TRANS_DIGEST: 'both'
   })
   const speech = choice.speechChoices({})
@@ -318,6 +319,7 @@ test('面板仅提供可用来源，只给出展示字段，缺少配置或原�
   assert.equal(ready('both', 'local', 'off'), false)
   assert.equal(ready('transcribe', 'doubao', ''), false)
   assert.equal(ready('transcribe', 'local', ''), true)
+  assert.equal(ready('transcribe', 'official', ''), true)
   est.expiredParts = 2
   assert.equal(ready('both', 'local', 'one'), false)
   assert.equal(ready('digest', '', 'one'), true)

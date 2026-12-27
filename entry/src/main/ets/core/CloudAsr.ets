@@ -81,6 +81,7 @@ export interface AsrResult {
   err: string;
   elapsedMs: number;
   source?: string;
+  hold?: boolean;
   unsent?: boolean;
   timedOut?: boolean;
   protocolError?: boolean;

@@ -92,6 +92,23 @@ export function parseUsage(raw: string): Usage[] {
   return list.sort((a: Usage, b: Usage): number => b.date.localeCompare(a.date));
 }
 
+interface WalletEntry {
+  id: string;
+  kind: string;
+  at: number;
+  feature?: string;
+  deltaMillicredits: number;
+}
+
+interface RecentEntries {
+  entries: WalletEntry[];
+}
+
+export function localMidnight(now: number): number {
+  const date = new Date(now);
+  return date.setHours(0, 0, 0, 0);
+}
+
 export class AccountLedger {
   private readonly api: OfficialSession;
 
@@ -103,6 +120,36 @@ export class AccountLedger {
     if (next && !day(next)) throw new ServiceFailure('INVALID_REQUEST');
     const path = '/v1/ledger?limit=14' + (next ? '&before=' + next : '');
     return parseLedger(await this.api.request({ path: path }), next);
+  }
+
+  /** 按设备本地日界计算。多来源拆分的流水用完整游标续页。 */
+  async asrSpent(start: number, stopAbove: number): Promise<number> {
+    let before = '';
+    let spent = 0;
+    let lastAt = Number.MAX_SAFE_INTEGER;
+    const end = new Date(start);
+    end.setDate(end.getDate() + 1);
+    const seen = new Set<string>();
+    while (true) {
+      const raw = await this.api.request({ path: '/v1/wallet?limit=100' + (before ? '&before=' + before : '') });
+      const rows = (JSON.parse(raw) as RecentEntries).entries;
+      if (!Array.isArray(rows) || rows.length > 100) throw new ServiceFailure('INVALID_REPLY');
+      for (const entry of rows) {
+        if (!entry || !validAmount(entry.at) || !Number.isSafeInteger(entry.deltaMillicredits) ||
+          entry.at > lastAt || !/^[1-9]\d*(?:\.[12])?$/.test(entry.id) || seen.has(entry.id)) {
+          throw new ServiceFailure('INVALID_REPLY');
+        }
+        lastAt = entry.at;
+        if (lastAt < start) return spent;
+        seen.add(entry.id);
+        if (lastAt < end.getTime() && entry.feature === 'asr' && entry.kind === 'chat' && entry.deltaMillicredits < 0) {
+          spent -= entry.deltaMillicredits;
+          if (spent > stopAbove) return spent;
+        }
+      }
+      if (rows.length < 100) return spent;
+      before = rows[rows.length - 1].id;
+    }
   }
 
   async usage(): Promise<Usage[]> {

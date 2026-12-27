@@ -801,7 +801,7 @@ export class TopicDigest {
     const sections: TopicSection[] = [];
     if (t.kind === KIND_NORMAL) {
       const user = topicHeader(t, pack) + '\n' + pack.text('topic_material') + '\n' + block;
-      const reply = await Digest.ask(ctx, pack.text('topic_summary'), user, '整理');
+      const reply = await Digest.ask(ctx, pack.text('topic_summary'), user, '专题');
       const parsed = JSON.parse(TopicDigest.jsonOf(reply.content)) as SummaryOut;
       const text: string = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
       return { summary: text || block.trim(), sections: sections, points: points, provider: reply.provider };
@@ -856,7 +856,7 @@ export class TopicDigest {
     const input: TopicInput = { id: t.id, name: t.name, kind: t.kind };
     const user: string = topicHeader(input, pack) + '\n' + TopicDigest.markedRanges(t, rows, pack) +
       '\n' + pack.text('transcript') + '\n' + TopicDigest.lines(rows, pack);
-    const reply = await Digest.ask(ctx, pack.template('script'), user, '整理');
+    const reply = await Digest.ask(ctx, pack.template('script'), user, '专题');
     const parsed: ScriptOut = JSON.parse(TopicDigest.jsonOf(reply.content)) as ScriptOut;
     const organized: string = parsed.organized !== undefined ? parsed.organized.trim() : '';
     const verbatim: string = parsed.verbatim !== undefined ? parsed.verbatim.trim() : '';
@@ -873,7 +873,7 @@ export class TopicDigest {
       ruleLine(fields, pack), pack.text('topic_criteria'), pack.text('topic_json'), skeletonOf(fields),
       pack.text('output')].join('\n');
     const user = topicHeader(t, pack) + '\n' + (hot ? hot + '\n' : '') + pack.text('topic_material') + '\n' + block;
-    const reply = await Digest.ask(ctx, system, user, '整理');
+    const reply = await Digest.ask(ctx, system, user, '专题');
     const raw: SummaryRaw = new SummaryRaw(TopicDigest.jsonOf(reply.content));
     raw.provider = reply.provider;
     return raw;

@@ -77,7 +77,7 @@ export function parseEndpoint(payload: string): ServiceEndpoint {
 }
 
 export function servicePath(path: string): string {
-  if (!/^\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9_=&%-]+)?$/.test(path) || path.length > 1024) {
+  if (!/^\/v1\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*(?:\?[A-Za-z0-9_=&%.-]+)?$/.test(path) || path.length > 1024) {
     throw new ServiceFailure('INVALID_REQUEST');
   }
   return path;

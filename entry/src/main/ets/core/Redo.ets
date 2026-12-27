@@ -483,7 +483,7 @@ export class Redo {
     if (selected.length === 0) {
       return fail(UiLanguage.text($r('app.string.ui_redo_empty')));
     }
-    if (scope !== REDO_TRANS && !Digest.load(ctx)) {
+    if (scope !== REDO_TRANS && !Digest.load(ctx) && !llm) {
       return fail(UiLanguage.text($r('app.string.ui_redo_no_model')));
     }
     const sel = scope === REDO_DIGEST ? selected : RedoRows.expand(rows0, selected);
@@ -625,7 +625,7 @@ export class Redo {
         merged.endMs = endMs;
       }
     } else {
-      if (!Digest.load(ctx)) {
+      if (!Digest.load(ctx) && !llmProviderId) {
         return fail(UiLanguage.text($r('app.string.ui_redo_no_model')));
       }
       const pack = new PromptPack(ctx);

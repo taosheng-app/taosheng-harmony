@@ -16,7 +16,9 @@ import { LocationFootprintView } from './LocationFootprintView';
 import { LocationStore } from '../core/LocationStore';
 import { BackupHistory, BackupEntry } from '../core/BackupHistory';
 import { AsrPolicy } from '../common/AsrPolicy';
-import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL } from '../core/AsrRouter';
+import { OfficialAccount } from '../core/official/OfficialAccount';
+import { OfficialAudio } from '../core/official/OfficialAudio';
+import { AsrRouter, ASR_CUSTOM, ASR_DOUBAO, ASR_LOCAL, ASR_OFFICIAL } from '../core/AsrRouter';
 import { AsrQueue, QueueState } from '../core/AsrQueue';
 import { AsrUsage, AsrUsageStats, AsrPrice } from '../core/AsrUsage';
 import { inspectEndpoint, transcriptionUrls, endpointError, EndpointCheck, QWEN_ENDPOINT, QWEN_MODEL, EP_LOCAL_HTTP, EP_PUBLIC_HTTP, EP_INVALID } from '../core/AsrEndpoint';
@@ -911,6 +913,7 @@ export struct SettingsView {
 
   /** 刷新设置首页/二级页可见摘要与体检（不包含切页请求消费）。 */
   private refreshVisibleData(): void {
+    this.asrSource = AppFlags.asrSource;
     // 从“整理模型”页改完返回，摘要要立刻反映新的主备顺序，不能等退出重进设置。
     const ctx = getContext() as common.UIAbilityContext;
     Digest.refreshProviders(ctx);
@@ -1272,7 +1275,9 @@ export struct SettingsView {
     const customReady: boolean = CloudAsr.endpoint !== '' && CloudAsr.apiKey !== '';
     const doubaoReady: boolean = DoubaoAsr.ready();
     const when: string = this.asrRealtime ? '实时' : `每 ${this.asrIntervalMin} 分钟`;
-    if (this.asrSource === ASR_DOUBAO) {
+    if (this.asrSource === ASR_OFFICIAL) {
+      this.transcriptLine = UiLanguage.text($r('app.string.ui_oc_asr')) + ' · ' + when;
+    } else if (this.asrSource === ASR_DOUBAO) {
       this.transcriptLine = doubaoReady ? `豆包 · ${when}` : '豆包 · 未配置密钥';
     } else if (this.asrSource === ASR_LOCAL) {
       this.localBackend = LocalAsr.backend();
@@ -1406,6 +1411,9 @@ export struct SettingsView {
   private pickAsrSource(ctx: common.UIAbilityContext, src: string): void {
     this.asrSource = src;
     this.asrAdvanced = false;
+    if (AppFlags.asrSource === ASR_OFFICIAL && src !== ASR_OFFICIAL) {
+      try { OfficialAccount.get(ctx).choose('asr', false); } catch (_) {}
+    }
     Settings.saveAsrSource(ctx, src);
     Runtime.asrHook?.('settings');
     this.clearAsrCheck();
@@ -4294,24 +4302,28 @@ export struct SettingsView {
       }
     }
 
-    // #247 转写服务四卡之一：本地 / 豆包 / 自建（官方云端按用户决定暂不做）
-    SectionCard({ title: '转写服务', hint: '换来源后下一段生效；密钥只存本机' }) {
+    SectionCard({ title: $r('app.string.ui_oc_service'), hint: $r('app.string.ui_oc_service_hint') }) {
       Row({ space: 6 }) {
-        Text('本地').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+        Text($r('app.string.ui_bk_local')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor(this.asrSource === ASR_LOCAL ? AppColors.onAccent : AppColors.sub)
           .backgroundColor(this.asrSource === ASR_LOCAL ? AppColors.primary : AppColors.cardSoft)
           .padding({ top: 7, bottom: 7 }).borderRadius(14)
           .onClick(() => {
             this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_LOCAL);
           })
-        Text('豆包').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+        Text($r('app.string.ui_oc_short')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+          .fontColor(this.asrSource === ASR_OFFICIAL ? AppColors.onAccent : AppColors.sub)
+          .backgroundColor(this.asrSource === ASR_OFFICIAL ? AppColors.primary : AppColors.cardSoft)
+          .padding({ top: 7, bottom: 7 }).borderRadius(14)
+          .onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
+        Text($r('app.string.ui_redo_doubao')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor(this.asrSource === ASR_DOUBAO ? AppColors.onAccent : AppColors.sub)
           .backgroundColor(this.asrSource === ASR_DOUBAO ? AppColors.primary : AppColors.cardSoft)
           .padding({ top: 7, bottom: 7 }).borderRadius(14)
           .onClick(() => {
             this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_DOUBAO);
           })
-        Text('自建').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
+        Text($r('app.string.ui_oc_custom')).fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
           .fontColor(this.asrSource === ASR_CUSTOM ? AppColors.onAccent : AppColors.sub)
           .backgroundColor(this.asrSource === ASR_CUSTOM ? AppColors.primary : AppColors.cardSoft)
           .padding({ top: 7, bottom: 7 }).borderRadius(14)
@@ -4319,7 +4331,16 @@ export struct SettingsView {
             this.pickAsrSource(getContext() as common.UIAbilityContext, ASR_CUSTOM);
           })
       }.width('100%')
-      Text('本机转写无需联网。在线测试只发送 3 秒内置样音，不发送你的录音或热词。').fontSize(10).fontColor(AppColors.faint).width('100%')
+      if (this.asrSource === ASR_OFFICIAL) {
+        Text($r('app.string.ui_oc_asr_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+        if (OfficialAudio.reason) {
+          Text(OfficialAudio.reason).fontSize(12).lineHeight(18).fontColor(AppColors.amber).width('100%')
+        }
+        Button($r('app.string.ui_oc_manage')).fontSize(13).backgroundColor(AppColors.primarySoft)
+          .fontColor(AppColors.primary).width('100%').onClick(() => { router.pushUrl({ url: 'pages/OfficialPage' }); })
+      } else {
+        Text($r('app.string.ui_oc_test_hint')).fontSize(10).fontColor(AppColors.faint).width('100%')
+      }
 
       if (this.asrSource === ASR_LOCAL) {
         Divider().color(AppColors.line)
