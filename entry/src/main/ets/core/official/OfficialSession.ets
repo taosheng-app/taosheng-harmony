@@ -1,10 +1,11 @@
 import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
+import { BuildInfo } from '../BuildInfo';
 import { ServiceIdentity } from './ServiceIdentity';
-import { DeviceSigner, asText, hexDigest, uniqueNonce, utf8 } from './OfficialCrypto';
+import { asText, hexDigest, uniqueNonce, utf8 } from './OfficialCrypto';
 import { ServiceDiscovery } from './ServiceDiscovery';
 import { ServiceTransport } from './ServiceTransport';
-import { ServiceFailure, serviceFailure, servicePath, signatureMessage } from './OfficialWire';
+import { ServiceEndpoint, ServiceFailure, serviceFailure, servicePath, signatureMessage } from './OfficialWire';
 
 export interface OfficialRequest {
   path: string;
@@ -33,15 +34,36 @@ export class OfficialSession {
     return OfficialSession.instance;
   }
 
+  replaceIdentity(): void {
+    this.identity.replace();
+  }
+
   registered(): boolean {
     return this.identity.registered();
+  }
+
+  async endpoint(): Promise<ServiceEndpoint> {
+    const target = await this.discovery.resolve();
+    if (target.minimum && target.minimum > BuildInfo.versionCode()) throw new ServiceFailure('UPDATE_REQUIRED');
+    return target;
+  }
+
+  async readPublic(path: string): Promise<string> {
+    if (!['/v1/catalog', '/v1/processors'].includes(path)) throw new ServiceFailure('INVALID_REQUEST');
+    const api = await this.endpoint();
+    const response = await ServiceTransport.send(api.api + path,
+      { 'Accept-Language': UiLanguage.locale, 'Accept': 'application/json' });
+    const raw = asText(response.data);
+    const failure = serviceFailure(response.status, raw, response.ref);
+    if (failure) throw failure;
+    return raw;
   }
 
   async request(input: OfficialRequest): Promise<string> {
     const path = servicePath(input.path);
     const allow = input.allowRegistration === true;
     if (!allow && !this.registered()) throw new ServiceFailure('REGISTRATION_REQUIRED');
-    const api = await this.discovery.resolve();
+    const api = await this.endpoint();
     const id = await this.identity.resolve(api, allow);
     const body = input.data ?? (input.body === undefined ? undefined : utf8(input.body));
     const method = body === undefined ? 'GET' : 'POST';
@@ -49,7 +71,7 @@ export class OfficialSession {
     for (let attempt = 0; attempt < 2; attempt++) {
       const now = Date.now() + this.offset;
       const nonce = uniqueNonce();
-      const signed = await DeviceSigner.sign(signatureMessage(method, api.prefix + path, now, nonce, digest));
+      const signed = await this.identity.sign(id, signatureMessage(method, api.prefix + path, now, nonce, digest));
       const headers: Record<string, string> = {
         'X-TS-Device': id, 'X-TS-Time': String(now), 'X-TS-Nonce': nonce, 'X-TS-Signature': signed,
         'Accept-Language': UiLanguage.locale, 'Accept': 'application/json'

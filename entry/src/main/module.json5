@@ -76,6 +76,7 @@
       }
     ],
     "requestPermissions": [
+      { "name": "ohos.permission.PRIVACY_WINDOW" },
       {
         "name": "ohos.permission.FILE_ACCESS_PERSIST"
       },

@@ -19,6 +19,7 @@
     "pages/ProviderPage",
     "pages/UpdatePage",
     "pages/FeedbackPage",
+    "pages/OfficialPage",
     "pages/ChannelPage",
     "pages/AboutPage",
     "pages/QuietPage",

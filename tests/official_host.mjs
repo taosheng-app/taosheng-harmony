@@ -20,20 +20,24 @@ export function serviceHost({ signed, send } = {}) {
   const config = signed?.config ?? Buffer.from(JSON.stringify({ api: 'https://service.example.invalid' }))
   const signature = signed?.signature ?? sign('sha256', config, local.privateKey)
   const state = { key: null, config, signature, registrations: 0, generators: 0, signed: 0, device: randomUUID() }
+  const slots = new Map()
+  const keyAt = alias => alias.endsWith('.v1') ? state.key : slots.get(alias)
   const huks = {
     HuksKeyAlg: {}, HuksKeyPurpose: {}, HuksKeySize: {}, HuksTag: {}, HuksKeyDigest: {},
-    async hasKeyItem() { return !!state.key },
-    async generateKeyItem() {
-      assert.ok(!state.key)
+    async hasKeyItem(alias) { return !!keyAt(alias) },
+    async generateKeyItem(alias) {
+      assert.ok(!keyAt(alias))
       state.generators++
-      state.key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
+      if (alias.endsWith('.v1')) state.key = key
+      else slots.set(alias, key)
     },
-    async exportKeyItem() { return { outData: state.key.publicKey.export({ format:'der', type:'spki' }) } },
-    async initSession() { return { handle: 1 } },
+    async exportKeyItem(alias) { return { outData: keyAt(alias).publicKey.export({format:'der',type:'spki'}) } },
+    async initSession(alias) { return { handle: alias } },
     async abortSession() {},
-    async finishSession(_, options) {
+    async finishSession(alias, options) {
       state.signed++
-      return { outData: sign('sha256', options.inData, state.key.privateKey) }
+      return { outData: sign('sha256', options.inData, keyAt(alias).privateKey) }
     }
   }
   const cryptoFramework = {
@@ -58,7 +62,7 @@ export function serviceHost({ signed, send } = {}) {
       encodeToStringSync(bytes, type) { return Buffer.from(bytes).toString(type ?? 'base64') }
       decodeSync(s) { return Buffer.from(s, 'base64') }
     },
-    Type: { BASIC_URL_SAFE: 'base64url' }, generateRandomUUID: randomUUID
+    Type: { BASIC_URL_SAFE: 'base64url' }, generateRandomUUID: () => randomUUID()
   }
   const crypto = arkts('core/official/OfficialCrypto', ['utf8','asText','base64','unbase64','uniqueNonce',
     'hexDigest','verifyServiceFile','DeviceSigner'], { huks, cryptoFramework, util, ...wire })
@@ -67,7 +71,7 @@ export function serviceHost({ signed, send } = {}) {
     AtomicFile: { writeText(path, data) { records.set(path,data) }, readText(path) { return records.get(path) ?? '' } }
   })
   const ServiceTransport = {
-    async send(url, headers, data, limit) {
+    async send(url, headers, data, limit=4*1024*1024) {
       const target = new URL(url)
       const path = target.pathname + target.search
       const method = data === undefined ? 'GET' : 'POST'
@@ -82,7 +86,7 @@ export function serviceHost({ signed, send } = {}) {
       return { status: answer.status ?? 200, data: bytes, ref: '' }
     }
   }
-  const deps = { ...wire, ...files, ...crypto, ServiceTransport, UiLanguage: { locale: 'zh-Hans' }, util }
+  const deps = { ...wire, ...files, ...crypto, ServiceTransport, UiLanguage: { locale: 'zh-Hans' }, BuildInfo: { versionCode: () => 1000000 }, util }
   Object.assign(deps, arkts('core/official/ServiceDiscovery', ['ServiceDiscovery'], deps))
   Object.assign(deps, arkts('core/official/ServiceIdentity', ['ServiceIdentity'], deps))
   Object.assign(deps, arkts('core/official/OfficialSession', ['OfficialSession'], deps))
@@ -97,4 +101,35 @@ export function feedbackStore(host) {
     'canSend','validDraft','ticketId','feedbackDue','decodeFeedback','mergePull','acknowledge'], globals))
   const { FeedbackStore } = arkts('core/feedback/FeedbackStore',['FeedbackStore'],globals)
   return { store: new FeedbackStore(host.ctx), helpers: globals }
+}
+
+export function accountHost(host = serviceHost(), options = {}) {
+  const vault = new Map()
+  const globals = { ...host.deps,
+    deviceInfo: { productModel: 'Example Device' },
+    AppStorage: { setOrCreate: (k,v) => { host.state[k] = v } },
+    DeviceVault: {
+      put(scope, value) {
+        const id = randomUUID()
+        vault.set(id, { scope, value })
+        return id
+      },
+      get(scope, id) {
+        const item = vault.get(id)
+        assert.equal(item?.scope, scope)
+        return item.value
+      },
+      release: id => vault.delete(id)
+    }
+  }
+  const use = (file, names) => Object.assign(globals, arkts('core/official/' + file, names.split(' '), globals))
+  use('Wallet','blankWallet validAmount validWallet readWallet settledWallet amount serviceDate')
+  use('ServiceInfo','purposeGroup notices trialInfo disclosure')
+  use('AccountLedger','AccountLedger parseLedger parseUsage')
+  use('Checkout','Checkout Distribution catalog readCatalog safeWebsite emptyStore')
+  use('Toolbox','Toolbox blankCode')
+  use('AccountRecovery','AccountRecovery recoveryCode redeemCode groupedCode')
+  use('OfficialAccount','OfficialAccount')
+  const fresh = () => new globals.OfficialAccount(host.ctx, options.checkout)
+  return { account: fresh(), fresh, vault, helpers: globals, host }
 }

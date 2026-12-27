@@ -5,7 +5,20 @@ export interface RawReply {
   ref: string;
 }
 
+export interface ServiceNotice {
+  id: string;
+  text: string;
+  title?: string;
+  level?: string;
+  effectiveAt?: number;
+  endsAt?: number;
+  audience?: string;
+}
+
 export interface ServiceEndpoint {
+  switches?: Record<string, boolean>;
+  minimum?: number;
+  notices?: ServiceNotice[];
   api: string;
   prefix: string;
 }
@@ -43,6 +56,9 @@ export class ServiceFailure extends Error {
 
 interface DiscoveryDocument {
   api: string;
+  minVersionCode?: number;
+  notices?: ServiceNotice[];
+  switches?: Record<string, boolean>;
 }
 
 export function parseEndpoint(payload: string): ServiceEndpoint {
@@ -53,7 +69,11 @@ export function parseEndpoint(payload: string): ServiceEndpoint {
   }
   const api = doc.api.replace(/\/$/, '');
   const offset = api.indexOf('/', 8);
-  return { api: api, prefix: offset < 0 ? '' : api.substring(offset) };
+  if (doc.minVersionCode !== undefined && (!Number.isSafeInteger(doc.minVersionCode) || doc.minVersionCode < 0)) {
+    throw new ServiceFailure('CONFIG_INVALID');
+  }
+  return { api: api, prefix: offset < 0 ? '' : api.substring(offset),
+    switches: doc.switches, minimum: doc.minVersionCode, notices: doc.notices };
 }
 
 export function servicePath(path: string): string {

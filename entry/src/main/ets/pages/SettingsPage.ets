@@ -3625,6 +3625,8 @@ export struct SettingsView {
     Column() {
       this.groupTitle($r('app.string.ui_settings_digest'))
       Column() {
+        this.menuRow(SettingsGlyph.Cloud, SettingsTints.model, $r('app.string.ui_of_title'),
+          $r('app.string.ui_of_sub'), true, () => { router.pushUrl({ url: 'pages/OfficialPage' }); })
         this.modelMenuRow()
         this.skillMenuRow()
         this.menuRow(SettingsGlyph.Send, SettingsTints.push, $r('app.string.ui_push'),

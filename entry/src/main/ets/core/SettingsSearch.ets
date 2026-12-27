@@ -6,7 +6,7 @@
  * 暂无统一锚点滚动，本版只落到“所属页/真实子页”，anchor 定位留待后续（见遗留清单）。
  *
  * 铁律：每条索引的 page 必须是 SettingsPage 真实存在的二级页键，route 必须是真实页面，
- * 不允许索引打不开的功能（原版有而鸿蒙未迁移的 Credits 等一律不建）。
+ * 不允许索引打不开的功能。
  */
 
 export interface SettingsEntry {
@@ -106,6 +106,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
   toRoute('屏幕时间', '线索', 'pages/ScreenTimePage', '屏幕用时 应用使用时长 播放记录 安卓历史 Screen time Usage Playback'),
   toRoute('存储空间', '通用', 'pages/StoragePage', '录音占用 原声保留 清理 缓存 安全副本 空间 Storage Cache Recordings'),
   toRoute('备份历史/加密/恢复', '备份恢复', 'pages/DataPage', '备份历史 加密 口令 恢复 还原 换机 导入 导出 zip'),
+  toRoute('官方服务', '整理', 'pages/OfficialPage', '会员 余额 点数 购买 绑定 微信 工具箱 兑换 恢复码 官方服务 用量 official credits wallet purchase'),
   toRoute('问题反馈', '帮助与关于', 'pages/FeedbackPage', '反馈 回复 消息 提交问题 建议 截图 feedback support'),
   inPage('高级诊断', '帮助与关于', 'advanced', '隐私 诊断 隐私与诊断 删除 这段别记 重建归档 维护 每日统计 守护记录 导出问题记录'),
   inPage('整理要求', '高级诊断', 'advanced', '提示词 整理指令 模型 整理要求'),

@@ -64,24 +64,24 @@ function signingOptions(generate: boolean): huks.HuksOptions {
 
 /** 私钥只通过 HUKS 的签名会话使用，不写入应用文件。 */
 export class DeviceSigner {
-  static async exists(): Promise<boolean> {
-    return huks.hasKeyItem(KEY_ALIAS, { properties: [] });
+  static async exists(slot: string = ''): Promise<boolean> {
+    return huks.hasKeyItem(KEY_ALIAS + slot, { properties: [] });
   }
 
-  static async generate(): Promise<void> {
-    if (await DeviceSigner.exists()) throw new ServiceFailure('KEY_ALREADY_EXISTS');
-    await huks.generateKeyItem(KEY_ALIAS, signingOptions(true));
+  static async generate(slot: string = ''): Promise<void> {
+    if (await DeviceSigner.exists(slot)) throw new ServiceFailure('KEY_ALREADY_EXISTS');
+    await huks.generateKeyItem(KEY_ALIAS + slot, signingOptions(true));
   }
 
-  static async publicKey(): Promise<string> {
-    const result = await huks.exportKeyItem(KEY_ALIAS, { properties: [] });
+  static async publicKey(slot: string = ''): Promise<string> {
+    const result = await huks.exportKeyItem(KEY_ALIAS + slot, { properties: [] });
     if (!result.outData || result.outData.length !== 91) throw new ServiceFailure('KEY_UNAVAILABLE');
     return base64(result.outData);
   }
 
-  static async sign(message: string): Promise<string> {
+  static async sign(message: string, slot: string = ''): Promise<string> {
     const options = signingOptions(false);
-    const session = await huks.initSession(KEY_ALIAS, options);
+    const session = await huks.initSession(KEY_ALIAS + slot, options);
     try {
       options.inData = utf8(message);
       const result = await huks.finishSession(session.handle, options);
