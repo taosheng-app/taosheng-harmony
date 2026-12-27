@@ -1455,8 +1455,16 @@ export struct MemoryView {
       if (seq !== this.extrasSeq || this.byDay || this.cat !== 10) {
         return;
       }
-      this.buildExtras();
-      this.extrasLoading = false;
+      this.buildExtras().then(() => {
+        if (seq === this.extrasSeq) {
+          this.extrasLoading = false;
+        }
+      }).catch((e: Error) => {
+        log('memory_extras_error', `${e}`);
+        if (seq === this.extrasSeq) {
+          this.extrasLoading = false;
+        }
+      });
     }, 30);
   }
 
@@ -2469,7 +2477,8 @@ export struct MemoryView {
   }
 
   /** 文档页才需要的那一批重活：当日节律、7 天基线、昨日回顾、文档正文。 */
-  private buildExtras(): void {
+  private async buildExtras(): Promise<void> {
+    const seq: number = this.extrasSeq;
     const t0: number = Date.now();
     const ctx = getContext() as common.UIAbilityContext;
     this.rhythm = Rhythm.ofDay(this.day, this.rows, this.events, this.items);
@@ -2480,7 +2489,12 @@ export struct MemoryView {
     // 推送记录只在文档页展示，跟着文档一起按需加载（#232）。
     this.pushLog = PushDaily.history(ctx);
     // 我的重点：跨天一份，和推坚果云的那份同源；只在需要时拼，默认折叠不占屏。
-    this.highlightText = Highlights.build(ctx);
+    // buildCatalog 现在会让出主线程时间片，等回来时若已切走页/日，不能把旧结果写回页面。
+    const hl: string = await Highlights.build(ctx);
+    if (seq !== this.extrasSeq || this.byDay || this.cat !== 10) {
+      return;
+    }
+    this.highlightText = hl;
     this.buildDoc();
     log('memory_extras', `${this.day}:${t1 - t0}/${t2 - t1}/${Date.now() - t2}ms`);
   }
