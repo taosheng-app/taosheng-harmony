@@ -1,24 +1,12 @@
+import { directory, sized, groupReady } from './NpuFiles';
 import { Modules, Part } from './modules/Modules';
 import { fileIo, hash, statfs } from '@kit.CoreFileKit';
 import { rcp } from '@kit.RemoteCommunicationKit';
-import { GENERAL, SHORT, NpuShard } from './NpuManifest';
+import { GENERAL, SHORT, Q8_GENERAL, Q8_SHORT, NpuShard } from './NpuManifest';
 import { LocalAsr } from './LocalAsr';
 
 const SOURCE: string = 'https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU/resolve/master/';
 const RESERVE: number = 2 * 1000 * 1000 * 1000;
-
-function directory(root: string, short: boolean): string {
-  return root + (short ? '/om128' : '/om');
-}
-
-function sized(path: string, shard: NpuShard): boolean {
-  try {
-    const st = fileIo.statSync(path);
-    return st.isFile() && st.size === shard.size;
-  } catch (_) {
-    return false;
-  }
-}
 
 async function valid(path: string, shard: NpuShard): Promise<boolean> {
   return sized(path, shard) && (await hash.hash(path, 'sha256')).toLowerCase() === shard.sha;
@@ -33,8 +21,13 @@ export class NpuPacks {
   private static interrupt: () => void = () => {};
 
   static ready(root: string, short: boolean): boolean {
-    const shards = short ? SHORT : GENERAL;
-    return shards.every((s: NpuShard, i: number) => sized(directory(root, short) + '/sv_chunk' + i + '.om', s));
+    const compact = groupReady(root, false, true);
+    if (!compact && !groupReady(root, false, false)) return false;
+    return !short || groupReady(root, true, compact);
+  }
+
+  static legacy(root: string): boolean {
+    return !groupReady(root, false, true) && groupReady(root, false, false);
   }
 
   // Leave recordings, bundled models and any unrelated files untouched.
@@ -45,6 +38,7 @@ export class NpuPacks {
     for (const short of groups) {
       const dir = directory(root, short);
       const names = (short ? SHORT : GENERAL).map((s: NpuShard, i: number) => 'sv_chunk' + i + '.om');
+      for (let i = 0; i < Q8_GENERAL.length; i++) names.push('sv_chunk' + i + '.q8');
       names.push('download.part');
       for (const name of names) {
         const path = dir + '/' + name;
@@ -94,7 +88,11 @@ export class NpuPacks {
     NpuPacks.error = '';
     const dir = directory(root, short);
     const temp = dir + '/download.part';
-    const shards = short ? SHORT : GENERAL;
+    // Keep existing complete OM installations on their matching short graph.
+    const legacy = NpuPacks.legacy(root);
+    const shards = legacy ? (short ? SHORT : GENERAL) : (short ? Q8_SHORT : Q8_GENERAL);
+    const remote = legacy ? (short ? 'npu_om128/' : 'npu_om/') : (short ? 'q8-v1/128/' : 'q8-v1/404/');
+    const extension = legacy ? '.om' : '.q8';
     let done = 0;
     let total = 0;
     try {
@@ -103,17 +101,17 @@ export class NpuPacks {
       let need = RESERVE;
       for (let i = 0; i < shards.length; i++) {
         total += shards[i].size;
-        if (!sized(dir + '/sv_chunk' + i + '.om', shards[i])) need += shards[i].size;
+        if (!sized(dir + '/sv_chunk' + i + extension, shards[i])) need += shards[i].size;
       }
       if (await statfs.getFreeSize(root) < need) throw new Error('space');
       for (let i = 0; i < shards.length; i++) {
         if (NpuPacks.cancelled) return;
-        const name = 'sv_chunk' + i + '.om';
+        const name = 'sv_chunk' + i + extension;
         const target = dir + '/' + name;
         const shard = shards[i];
         if (!await valid(target, shard)) {
           if (NpuPacks.cancelled) return;
-          await NpuPacks.fetch(SOURCE + (short ? 'npu_om128/' : 'npu_om/') + name, temp, shard, done, total);
+          await NpuPacks.fetch(SOURCE + remote + name, temp, shard, done, total);
           if (NpuPacks.cancelled) return;
           fileIo.renameSync(temp, target);
         }

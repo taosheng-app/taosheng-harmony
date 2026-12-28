@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
+function issue({ compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage: m => sent.push(m) }
   const bytes = Buffer.alloc(44 + 3200)
@@ -15,7 +15,12 @@ function issue({ flags = '', supported = true, missing = false, reject = '', fai
     worker: { workerPort: port }, hilog: { info() {} }, TIER_SENSE_VOICE: 15,
     util: { TextDecoder: { create: () => ({ decodeToString: () => 'tokens' }) } },
     npuStatus: () => supported ? 'loaded=0' : 'ERR\tbackend_unavailable',
-    npuInit(dir, tokens, flags, short) { calls.push(['init', dir, flags, short]); return reject || 'OK\t20' },
+    groupReady: (root, short, packed) => packed && compact && (!short || shortReady),
+    npuInit(dir, tokens, flags, short, ...base) {
+      calls.push(['init', dir, flags, short, ...base])
+      if (throws) throw Error('bad descriptor')
+      return reject || 'OK\t20'
+    },
     npuTranscribe() { calls.push(['npu']); return fail ? 'ERR\trun' : 'OK\tzh\t样音' },
     tierModelConfig: () => ({ senseVoice: {} }), tierModelPath: () => '',
     OfflineRecognizerConfig: class {},
@@ -37,6 +42,12 @@ function issue({ flags = '', supported = true, missing = false, reject = '', fai
     }
   })
   const context = { filesDir: 'local', resourceManager: {
+    getRawFdSync(name) {
+      assert.match(name, /sense-voice-.*\/model\.int8\.onnx$/)
+      calls.push(['open'])
+      return { fd: 21, offset: 412, length: 239233841 }
+    },
+    closeRawFdSync() { calls.push(['close']) },
     getRawFileContentSync(name) {
       if (!name.endsWith('tokens.txt')) throw Error('no model')
       return new Uint8Array(1)
@@ -76,4 +87,16 @@ test('短句包缺失时仍能使用标准七段模型，严格参数传给原�
     assert.equal(result.provider, 'npu')
     assert.equal(result.text, '样音')
   }
+})
+
+test('compact init borrows the ONNX file region and closes it even if native init throws', () => {
+  for (const shortReady of [false, true]) {
+    const { calls, result } = issue({ compact: true, shortReady, flags })
+    assert.equal(result.provider, 'npu')
+    assert.deepEqual(calls, [['open'], ['init', 'local/om', flags, shortReady ? 'local/om128' : '',
+      21, 412, 239233841], ['close'], ['npu']])
+  }
+  const { calls, result } = issue({ compact: true, throws: true })
+  assert.equal(result.provider, 'cpu')
+  assert.deepEqual(calls.slice(-2), [['close'], ['cpu']])
 })

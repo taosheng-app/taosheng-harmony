@@ -1,3 +1,4 @@
+import { groupReady } from '../core/NpuFiles';
 import { Modules, Part } from '../core/modules/Modules';
 /**
  * 本地离线整段转写 worker（对齐原版 TranscribeSource.Local）：
@@ -479,6 +480,17 @@ function ensureNpuShortModels(ctx: Context): string {
   return omDir;
 }
 
+function initCompact(ctx: Context, tokens: string): string {
+  const path = TOKENS_RAWFILE.replace('tokens.txt', 'model.int8.onnx');
+  const shortDir = groupReady(ctx.filesDir, true, true) ? ctx.filesDir + '/om128' : '';
+  const raw = ctx.resourceManager.getRawFdSync(path);
+  try {
+    return npuInit(ctx.filesDir + '/om', tokens, initNpuFlags, shortDir, raw.fd, raw.offset, raw.length);
+  } finally {
+    ctx.resourceManager.closeRawFdSync(path);
+  }
+}
+
 function ensureNpu(ctx: Context): boolean {
   if (npuLoaded) {
     return true;
@@ -495,18 +507,17 @@ function ensureNpu(ctx: Context): boolean {
       return false;
     }
     npuFailure = 'om_missing_or_invalid';
-    if (!ensureNpuModels(ctx)) {
+    const compact = groupReady(ctx.filesDir, false, true);
+    if (!compact && !ensureNpuModels(ctx)) {
       log('local_asr_npu_init', 'om_missing_in_package');
       return false;
     }
     npuFailure = 'tokens_unavailable';
     const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(TOKENS_RAWFILE);
     const tokensText: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
-    const omDir: string = `${ctx.filesDir}/om`;
-    const shortDir: string = ensureNpuShortModels(ctx);
-    log('local_asr_npu_short_dir', shortDir !== '' ? shortDir : 'missing');
     npuFailure = 'init_failed';
-    const res: string = npuInit(omDir, tokensText, initNpuFlags, shortDir);
+    const res: string = compact ? initCompact(ctx, tokensText) :
+      npuInit(ctx.filesDir + '/om', tokensText, initNpuFlags, ensureNpuShortModels(ctx));
     log('local_asr_npu_init', `${res.length > 180 ? res.substring(0, 180) : res}:${Date.now() - t0}ms`);
     if (res.indexOf('OK\t') === 0) {
       npuLoaded = true;

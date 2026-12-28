@@ -23,6 +23,8 @@
 - 默认路径是 CPU ONNX（sherpa-onnx SenseVoice / Paraformer 等）；CPU 小模型不随仓库分发，由 `scripts/fetch_models.py` 下载校验。
 - 麒麟生产转写走 CANN Kit / HiAI 的离线 OM（`OH_NN*`，设备名通常为 `HIAI_F`），模型被拆为固定形状 chunk（如 404 帧、运行时上限 23.5s）。OM 依赖特定机型/固件并体积极大，不在仓库分发；缺少时本地转写必须自动回退 CPU，不能静默失败。
 - 设置 → 语音转写 → 本地 → 自动识别。检测到 HIAI_F 后显示可选下载。应用按需从[魔搭](https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU)取通用模型和可选短句加速，每个分片先下载到临时文件，经长度与内置 SHA-256 校验后再改名。重试复用已验证分片。下载后预留 2 GB 给更新和录音，模型不参与备份。设置 → 存储空间 → 离线模型可移除短句加速或两组模型。下一次转写按当前模型重新选择引擎。
+- 新下载使用 `q8-v1`。通用约 5.4 MB，短句另加约 4.8 MB。两者共用随包的 SenseVoice INT8 权重。加载时逐片还原浮点 OM 并核验摘要，应用不写出完整 OM。设备驱动决定运算精度和内存占用。旧版完整 OM 可继续使用，旧版短句包与原通用包配套。若要换用小包，先在存储空间移除旧的 NPU 模型，再重新下载。
+- 复现加速文件需要 Python、NumPy 和 ONNX。运行 `python3 scripts/kirin_q8.py <含两个原始OM目录的路径> <model.int8.onnx路径> <仓库外输出目录>`。脚本检查输入摘要、量化参数、图分片和还原结果。打包时保留基础 ONNX 的直接读取能力。
 - 社区原版只在华为 YEW-AL80、Kirin 8020A、HarmonyOS 7.0.0.130 验证。HIAI_F 表示设备提供后端，加载成功与实际使用需分别确认。先用通用模型运行样音，再决定是否下载短句加速。
 - 如需随包验证，基础包为 `resources/rawfile/npu_om/sv_chunk0.om` 至 `sv_chunk6.om`（T404，937,776,562 字节），支持全部句长，超长录音分段。可选的 `npu_om128/` 使用相同文件名（T128，937,158,322 字节），仅优化短句。词表与标准 SenseVoice 包共用。使用 `python3 scripts/check_hap.py --npu-sha256 SHA256SUMS` 核对原始提供者的校验清单，行格式为 `<64 位 SHA-256>  npu_om/sv_chunk0.om`。大小相同不能证明两个文件相同。工具不上传或下载任何文件。
 - 日常使用选择本地 SenseVoice 和自动识别说话语言。显式语种、轻量中文、模型缺失或设备不兼容均保留 CPU 路径。界面测试使用随包的合成样音，显示本次实际返回的推理后端。

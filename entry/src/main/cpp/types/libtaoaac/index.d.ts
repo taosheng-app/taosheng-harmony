@@ -37,7 +37,7 @@ export const cannDyn1: (dynDir: string, dir128: string, dir404: string, mode: st
  * 生产：加载 SenseVoice NPU 7 段 .om（dir/sv_chunk0..6.om）与 tokens 文本。
  * 返回 "OK\t<loadMs>" 或 "ERR\t<reason>"。
  */
-export const npuInit: (omDir: string, tokensText: string, flags?: string, shortDir?: string) => string;
+export const npuInit: (omDir: string, tokensText: string, flags?: string, shortDir?: string, baseFd?: number, baseOffset?: number, baseLength?: number) => string;
 
 /**
  * 生产：对一段 16k 单声道归一化样本（最长约 24s）做 NPU 离线识别。

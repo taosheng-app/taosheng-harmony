@@ -49,6 +49,8 @@ class NpuPackage(unittest.TestCase):
     def test_shapes_and_trust(self):
         base, short = [[f"{key}/sv_chunk{i}.om" for i in range(7)] for key in check_hap.OM_LAYOUT]
         self.run_check([], manifest=False)
+        with self.assertRaises(ValueError):
+            self.run_check(["q8/404/sv_chunk0.q8"], manifest=False)
         self.run_check(base)
         self.run_check(base + short)
         for files in [[], short, base[:-1], base + short[:4], base + ["extra.om"]]:

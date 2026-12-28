@@ -26,6 +26,7 @@
 
 #include <CryptoArchitectureKit/crypto_digest.h>
 #include "kirin_ctc.h"
+#include "kirin_q8.h"
 #include "sv_frontend.h"
 
 namespace {
@@ -387,7 +388,8 @@ bool Sha256(uint8_t *data, size_t size, uint8_t out[32])
 }
 
 bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId, ChunkRunner *r,
-               std::string *log, bool *buildFailed = nullptr, bool folded = false)
+               std::string *log, bool *buildFailed = nullptr, bool folded = false,
+               const uint8_t *decoded = nullptr, size_t decodedSize = 0)
 {
     char buf[512];
     const bool strict = HasFlag("strictnpu");
@@ -397,7 +399,9 @@ bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId
     // NNRt borrows this buffer until OH_NNCompilation_Destroy. Keep it
     // scoped to compilation rather than retaining both frame buckets.
     std::unique_ptr<uint8_t[]> ctcModel;
-    if (folded) {
+    if (decoded != nullptr) {
+        comp = OH_NNCompilation_ConstructWithOfflineModelBuffer(decoded, decodedSize);
+    } else if (folded) {
         if (!kirin::ctc::Load(path, ctcModel, Sha256)) {
             *log += "|ctc_unverified";
             return false;
@@ -1302,7 +1306,22 @@ bool LoadEngineChunk(size_t i, const std::string &path, size_t devId, ChunkRunne
     return ok;
 }
 
+// The decoded buffer is borrowed until LoadChunk destroys the compilation.
+bool LoadPackedChunk(size_t i, const std::string &directory, bool shortGraph,
+                     kirin::q8::Base cpu, size_t devId, ChunkRunner *runner, std::string *log)
+{
+    const auto path = directory + "/sv_chunk" + std::to_string(i) + ".q8";
+    std::unique_ptr<uint8_t[]> decoded;
+    if (!kirin::q8::Load(path, shortGraph, i, cpu, decoded, Sha256)) {
+        *log += "|q8_decode_failed";
+        return false;
+    }
+    return LoadChunk(path, "buffer", devId, runner, log, nullptr, false,
+                     decoded.get(), kirin::q8::models[shortGraph][i].decoded);
+}
+
 struct NpuEngine {
+    bool compact = false;
     std::mutex mu;
     bool loaded = false;
     bool failed = false;
@@ -1386,16 +1405,18 @@ struct NpuEngine {
         return true;
     }
 
-    bool InitLocked(const std::string &omDir, const std::string &tokensText, std::string *e, long long *loadMs)
+    bool InitLocked(const std::string &omDir, const std::string &tokensText, std::string *e, long long *loadMs,
+                    kirin::q8::Base cpu = {}, bool shortGraph = false)
     {
+        if (loaded && compact != (cpu.fd >= 0)) DestroyLocked();
         if (loaded) {
             *loadMs = 0;
             return true;
         }
-        if (failed) {
-            *e = err;
-            return false;
-        }
+        // The worker limits retries within a session. A fresh init may
+        // have repaired a missing shard or changed the installed format.
+        failed = false;
+        err.clear();
         const long long t0 = NowMs();
         svfe::ParseTokens(tokensText, &tokens);
         if (tokens.size() < 100 || tokens[0].empty()) {
@@ -1415,8 +1436,10 @@ struct NpuEngine {
         devId = dev;
         this->omDir = omDir;
         std::string log = "sv_npu_load dir=" + omDir + " dev=" + std::to_string(devId) + " flags=" + gFlags;
+        // Keep only one expanded shard alive, through compilation.
+        compact = cpu.fd >= 0;
         bool parOk = false;
-        if (HasFlag("par")) {
+        if (!compact && HasFlag("par")) {
             // #256：7 段 OM 互不依赖，并行构造编译/执行器把首句等待从 ~4.7s 压到 ~3.7s（设备侧编译在驱动内仍是串行的，
             // 收益来自 IO/执行器构造重叠）；任一段失败就整体销毁、退回串行重试，再失败才回退 CPU。
             std::vector<std::string> clogs(kSvChunkCount);
@@ -1452,7 +1475,10 @@ struct NpuEngine {
                 std::string path = omDir + "/sv_chunk" + std::to_string(i) + ".om";
                 std::string clog;
                 const long long tc = NowMs();
-                if (!LoadEngineChunk(i, path, devId, &chunks[i], &clog)) {
+                const bool ok = compact
+                    ? LoadPackedChunk(i, omDir, shortGraph, cpu, devId, &chunks[i], &clog)
+                    : LoadEngineChunk(i, path, devId, &chunks[i], &clog);
+                if (!ok) {
                     *e = "load_fail@" + std::to_string(i) + clog;
                     log += "|c" + std::to_string(i) + "_fail";
                     LogI(log);
@@ -1614,6 +1640,10 @@ NpuEngine gNpu;
 // 输入 LFR 帧数 <=124（valid=nLfr+4<=128，约 8s 内短句）路由到这里；超长句仍走 404。
 // 启动时先让 404 就绪并立即返回，T128 在后台线程加载，未就绪期间短句照常走 404（不会等 4s 预加载）。
 NpuEngine gNpuShort;
+// Worker shutdown can arrive after the next worker initialized. Compare
+// environment identity only, never dereference another worker's N-API env.
+std::mutex gLifecycle;
+napi_env gOwner = nullptr;
 std::thread gShortLoadThread;
 std::atomic<bool> gShortReady{false};
 std::atomic<bool> gShortLoading{false};
@@ -1643,9 +1673,14 @@ std::string RunNpuEngine(NpuEngine &eng, const float *samples, int numSamples)
     return "OK\t" + lang + "\t" + text;
 }
 
-std::string NpuInit(const std::string &omDir, const std::string &tokensText, const std::string &flags,
-                    const std::string &shortDir)
+void ReleaseLocked();
+
+std::string NpuInit(napi_env owner, const std::string &omDir, const std::string &tokensText, const std::string &flags,
+                    const std::string &shortDir, kirin::q8::Base cpu)
 {
+    std::lock_guard<std::mutex> lifecycle(gLifecycle);
+    if (gOwner && gOwner != owner) ReleaseLocked();
+    gOwner = owner;
     if (gShortLoadThread.joinable()) {
         gShortLoadThread.join();
     }
@@ -1660,21 +1695,31 @@ std::string NpuInit(const std::string &omDir, const std::string &tokensText, con
             return "ERR\tstrict_requires_cold_start";
         }
         gFlags = requested;
-        if (!gNpu.InitLocked(omDir, tokensText, &e, &ms)) {
+        if (!gNpu.InitLocked(omDir, tokensText, &e, &ms, cpu)) {
             LogI("sv_npu_init fail:" + e);
             return "ERR\t" + e;
         }
     }
     if (!shortDir.empty()) {
+        // ArkTS releases its raw resource when npuInit returns. Give the
+        // background loader an independent descriptor with the same offset.
+        if (cpu.fd >= 0) {
+            cpu.fd = dup(cpu.fd);
+            if (cpu.fd < 0) {
+                LogI("sv_npu_bucket disabled dup_failed");
+                return "OK\t" + std::to_string(ms);
+            }
+        }
         gShortLoading.store(true);
-        gShortLoadThread = std::thread([shortDir, tokensText]() {
+        gShortLoadThread = std::thread([shortDir, tokensText, cpu]() {
             std::string se;
             long long sms = 0;
             bool ok = false;
             int frames = 0;
             {
                 std::lock_guard<std::mutex> lk(gNpuShort.mu);
-                ok = gNpuShort.InitLocked(shortDir, tokensText, &se, &sms);
+                ok = gNpuShort.InitLocked(shortDir, tokensText, &se, &sms, cpu, true);
+                if (cpu.fd >= 0) close(cpu.fd);
                 frames = gNpuShort.maxFrames;
                 if (ok && frames != 128) {
                     se = "frames:" + std::to_string(frames);
@@ -1697,8 +1742,10 @@ std::string NpuInit(const std::string &omDir, const std::string &tokensText, con
     return "OK\t" + std::to_string(ms);
 }
 
-std::string NpuTranscribe(const float *samples, int numSamples)
+std::string NpuTranscribe(napi_env owner, const float *samples, int numSamples)
 {
+    std::lock_guard<std::mutex> lifecycle(gLifecycle);
+    if (owner != gOwner) return "ERR\tstale_worker";
     const int nLfr = LfrFromSamples(numSamples);
     std::string r;
     bool triedShort = false;
@@ -1720,6 +1767,7 @@ std::string NpuTranscribe(const float *samples, int numSamples)
 
 std::string NpuStatus()
 {
+    std::lock_guard<std::mutex> lifecycle(gLifecycle);
     std::lock_guard<std::mutex> lock(gNpu.mu);
     return std::string("loaded=") + (gNpu.loaded ? "1" : "0") + " failed=" + (gNpu.failed ? "1" : "0") +
            " tokens=" + std::to_string(gNpu.tokens.size()) + " shortReady=" + (gShortReady.load() ? "1" : "0") +
@@ -1728,12 +1776,13 @@ std::string NpuStatus()
            " err=" + gNpu.err;
 }
 
-void NpuRelease()
+void ReleaseLocked()
 {
-    gShortReady.store(false);
+    gOwner = nullptr;
     if (gShortLoadThread.joinable()) {
         gShortLoadThread.join();
     }
+    gShortReady.store(false);
     gShortLoading.store(false);
     {
         std::lock_guard<std::mutex> lock(gNpu.mu);
@@ -2369,17 +2418,25 @@ napi_value MakeString(napi_env env, const std::string &s)
 
 napi_value NpuInitNapi(napi_env env, napi_callback_info info)
 {
-    size_t argc = 4;
-    napi_value args[4] = {nullptr, nullptr, nullptr, nullptr};
+    size_t argc = 7;
+    napi_value args[7] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     std::string omDir = argc >= 1 ? GetUtf8Arg(env, args[0]) : std::string();
     std::string tokensText = argc >= 2 ? GetUtf8Arg(env, args[1]) : std::string();
     std::string flags = argc >= 3 ? GetUtf8Arg(env, args[2]) : std::string();
     std::string shortDir = argc >= 4 ? GetUtf8Arg(env, args[3]) : std::string();
+    kirin::q8::Base cpu;
+    int64_t length = 0;
+    if (argc > 4 && (argc != 7 || napi_get_value_int32(env, args[4], &cpu.fd) != napi_ok ||
+        napi_get_value_int64(env, args[5], &cpu.offset) != napi_ok ||
+        napi_get_value_int64(env, args[6], &length) != napi_ok ||
+        cpu.fd < 0 || length != kirin::q8::kBaseSize || cpu.offset < 0 || cpu.offset > INT64_MAX - length)) {
+        return MakeString(env, "ERR\tbad_base");
+    }
     if (omDir.empty() || tokensText.empty()) {
         return MakeString(env, "ERR\tbad_args");
     }
-    return MakeString(env, NpuInit(omDir, tokensText, flags, shortDir));
+    return MakeString(env, NpuInit(env, omDir, tokensText, flags, shortDir, cpu));
 }
 
 napi_value NpuTranscribeNapi(napi_env env, napi_callback_info info)
@@ -2417,7 +2474,7 @@ napi_value NpuTranscribeNapi(napi_env env, napi_callback_info info)
         return MakeString(env, "ERR\tempty_samples");
     }
     std::vector<float> samples(static_cast<const float *>(data), static_cast<const float *>(data) + count);
-    return MakeString(env, NpuTranscribe(samples.data(), static_cast<int>(samples.size())));
+    return MakeString(env, NpuTranscribe(env, samples.data(), static_cast<int>(samples.size())));
 }
 
 napi_value NpuDeviceNapi(napi_env env, napi_callback_info)
@@ -2435,7 +2492,10 @@ napi_value NpuStatusNapi(napi_env env, napi_callback_info info)
 napi_value NpuReleaseNapi(napi_env env, napi_callback_info info)
 {
     (void)info;
-    NpuRelease();
+    {
+        std::lock_guard<std::mutex> lifecycle(gLifecycle);
+        if (gOwner == env) ReleaseLocked();
+    }
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);
     return undef;

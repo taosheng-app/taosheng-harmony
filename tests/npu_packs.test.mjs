@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
-const { GENERAL, SHORT } = arkts('core/NpuManifest', ['GENERAL', 'SHORT'])
+const manifest = arkts('core/NpuManifest', ['GENERAL', 'SHORT', 'Q8_GENERAL', 'Q8_SHORT'])
+const { GENERAL, SHORT, Q8_GENERAL, Q8_SHORT } = manifest
 function setup() {
   const files = new Map(), calls = [], LocalAsr = { modelRevision: 0 }
   const options = { corrupt: -1, free: 3e9, pause: -1 }
@@ -15,15 +16,19 @@ function setup() {
     Request: class { constructor(url) { this.url = url } },
     createSession: () => ({ close() {}, cancel() {}, async fetch(req) {
       calls.push(req.url)
-      const [, short, index] = req.url.match(/\/npu_om(128)?\/sv_chunk(\d).om$/)
-      const shard = (short ? SHORT : GENERAL)[index]
+      const compact = req.url.endsWith('.q8')
+      const [, group, index] = req.url.match(compact ? /\/q8-v1\/(128|404)\/sv_chunk(\d)\.q8$/ :
+        /\/npu_om(128)?\/sv_chunk(\d)\.om$/)
+      const short = group === '128'
+      const shard = (compact ? (short ? Q8_SHORT : Q8_GENERAL) : (short ? SHORT : GENERAL))[index]
       files.set(req.destination.file, +index === options.corrupt ? { ...shard, sha: 'wrong' } : shard)
       if (+index === options.pause) NpuPacks.cancel()
       return { statusCode: 200 }
     } })
   }
   const { NpuPacks } = arkts('core/NpuPacks', ['NpuPacks'], {
-    GENERAL, SHORT, fileIo, LocalAsr, rcp, statfs: { getFreeSize: async () => options.free },
+    ...manifest, ...arkts('core/NpuFiles', ['directory', 'sized', 'groupReady'], { ...manifest, fileIo }),
+    fileIo, LocalAsr, rcp, statfs: { getFreeSize: async () => options.free },
     hash: { hash: async p => files.get(p).sha }
   })
   return { packs: NpuPacks, files, calls, options, LocalAsr }
@@ -84,4 +89,30 @@ test('storage removal only clears requested shards, preserving bundled CPU and u
   assert.equal(packs.remove('app', false), true)
   assert.deepEqual([...files.keys()], ['app/om/unrelated', 'app/segments/record.wav'])
   assert.equal(LocalAsr.modelRevision, 4)
+})
+
+test('compact graphs share the bundled weights and never pair with old OM shards', async () => {
+  const { packs, calls, files } = setup()
+  SHORT.forEach((file, i) => files.set('app/om128/sv_chunk' + i + '.om', file))
+  await packs.install('app', false)
+  assert.equal(packs.ready('app', true), false)
+  await packs.install('app', true)
+  assert.equal(packs.ready('app', true), true)
+  assert.equal(calls.length, 14)
+  assert.ok(calls.every(url => url.includes('/q8-v1/')))
+  assert.equal([...Q8_GENERAL, ...Q8_SHORT].reduce((n, s) => n + s.size, 0), 10125872)
+  assert.equal(packs.remove('app', false), true)
+  assert.equal(files.size, 0)
+})
+
+test('an existing general OM keeps its compatible short download', async () => {
+  const { packs, calls, files } = setup()
+  GENERAL.forEach((file, i) => files.set('app/om/sv_chunk' + i + '.om', file))
+  Q8_SHORT.forEach((file, i) => files.set('app/om128/sv_chunk' + i + '.q8', file))
+  assert.equal(packs.legacy('app'), true)
+  assert.equal(packs.ready('app', true), false)
+  await packs.install('app', true)
+  assert.equal(packs.ready('app', true), true)
+  assert.equal(calls.length, 7)
+  assert.ok(calls.every(url => url.includes('/npu_om128/')))
 })

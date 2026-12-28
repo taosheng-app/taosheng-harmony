@@ -37,6 +37,8 @@ RAW = "resources/rawfile/"
 
 
 def check_npu(hap: zipfile.ZipFile, sums: Path | None) -> None:
+    if any(name.lower().endswith(".q8") for name in hap.namelist()):
+        raise ValueError("麒麟加速分片只应按需下载")
     entries = [f for f in hap.infolist()
                if f.filename.startswith(RAW) and f.filename.lower().endswith(".om")]
     if not entries and sums is None:
@@ -105,6 +107,9 @@ def check_hap(path: Path, sums: Path | None = None) -> None:
         for group in GROUPS:
             for model in group.files:
                 name = "resources/rawfile/" + model.path
+                if (group.name == "sensevoice" and name.endswith(".onnx")
+                        and hap.getinfo(name).compress_type != zipfile.ZIP_STORED):
+                    raise ValueError("共享权重需要可直接读取的 SenseVoice 模型")
                 if hap.getinfo(name).file_size != model.size:
                     raise ValueError(f"{name} 大小不符")
                 digest = hashlib.sha256()
