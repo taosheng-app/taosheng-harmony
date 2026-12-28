@@ -508,7 +508,8 @@ export struct ItemSheetHost {
       this.beginEdit(false);
       return;
     }
-    const id: number = await PhoneCalendar.add(ctx, this.item.id, this.item.content, this.item.due, this.item.who);
+    const id: number = await PhoneCalendar.add(ctx, this.item.id, this.item.content, this.item.due, this.item.who,
+      PhoneCalendar.wantsSystemReminder(this.item, Reminders.cooling(ctx)));
     if (id !== 0) {
       this.calId = id;
       promptAction.showToast({ message: '已加到手机日历' });

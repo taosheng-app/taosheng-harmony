@@ -26,7 +26,7 @@ import { DailyDocBuilder, DailyDoc } from '../core/DailyDoc';
 import { TodoReminder } from '../core/TodoReminder';
 import { QuickVoice } from '../core/QuickVoice';
 import { ManualTodo, ManualTodoDraft, ManualTodoDrafts } from '../core/ManualTodo';
-import { Reminders, hasClock } from '../core/Reminders';
+import { Reminders, hasClock, parseDueMs } from '../core/Reminders';
 import { PhoneCalendar, StrongCalendarSync } from '../core/PhoneCalendar';
 import { Rhythm, DayRhythm, RhythmBaseline } from '../core/Rhythm';
 import { checkMerge, mergeEvents, undoHint, MERGE_MAX_GAP_MS, MergeSpan } from '../core/Merge';
@@ -2982,11 +2982,17 @@ export struct MemoryView {
     if (wantCal && anyStrong) {
       // #282：同时加手机日历 + 强提醒时，两者共用一次日历权限申请；都完成后给一条汇总结果，
       // 不让强提醒自检 toast 在几十毫秒内把“已同时加到手机日历”顶掉，也不把内部术语“代理提醒”抛给用户。
+      // 顺序执行：先把默认日历日程建好（需要系统日历兜底时直接把 reminderTime 写进同一条日程），
+      // 再 syncStrong；syncStrong 看到已有默认日历关联就只复用/挂提醒，不再另建独立日历日程，杜绝重复两条。
       const cooling: boolean = Reminders.cooling(ctx);
-      const calTask: Promise<number> = PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho);
-      const strongTask: Promise<StrongCalendarSync | undefined> = this.syncReminders(true);
-      calTask.then((eid: number) => {
-        strongTask.then((res: StrongCalendarSync | undefined) => {
+      const remind: boolean = cooling && cards[0].strong && ManualTodo.hasClock(calDue) &&
+        parseDueMs(calDue) - Date.now() >= 60 * 1000;
+      PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho, remind).then((eid: number) => {
+        if (eid <= 0 && !PhoneCalendar.hasPerm()) {
+          promptAction.showToast({ message: '没加进手机日历，强提醒也需要允许日历权限' });
+          return;
+        }
+        this.syncReminders(true).then((res: StrongCalendarSync | undefined) => {
           if (eid > 0 && cooling && res !== undefined && res.permission && res.wanted > 0 &&
             res.linked >= res.wanted) {
             promptAction.showToast({ message: '已同时加到手机日历，强提醒由系统日历到点提醒' });
@@ -3667,7 +3673,8 @@ export struct MemoryView {
       promptAction.showToast({ message: '先补上到期时间，日历里才有时间点' });
       return;
     }
-    const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who);
+    const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who,
+      PhoneCalendar.wantsSystemReminder(it, Reminders.cooling(ctx)));
     if (id > 0) {
       this.etEventId = id;
       log('ui_todo_calendar_add', `${it.id}:${id}`);
@@ -4968,7 +4975,8 @@ export struct MemoryView {
         skip++;
         continue;
       }
-      const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who);
+      const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who,
+        PhoneCalendar.wantsSystemReminder(it, Reminders.cooling(ctx)));
       if (id !== 0) {
         ok++;
       } else {
@@ -5045,7 +5053,8 @@ export struct MemoryView {
         skip++;
         continue;
       }
-      const id: number = await PhoneCalendar.add(ctx, all[i].id, all[i].content, all[i].due, all[i].who);
+      const id: number = await PhoneCalendar.add(ctx, all[i].id, all[i].content, all[i].due, all[i].who,
+        PhoneCalendar.wantsSystemReminder(all[i], Reminders.cooling(ctx)));
       if (id !== 0) {
         ok++;
       }
