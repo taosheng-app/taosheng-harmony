@@ -10,7 +10,8 @@ import { DiarySections } from '../features/timeline/DiarySections';
 import { unchangedIndex } from '../features/timeline/RawLinks';
 import { UiLanguage } from '../i18n/UiLanguage';
 import { TimelineSource } from '../features/timeline/TimelineSource';
-import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
+import { FilterChips } from '../features/timeline/FilterChips';
+import { eventPeople, filterOptions, TimelineScope, toggleFilter } from '../features/timeline/TimelineFilters';
 import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
   eventSummary, eventCategories, hasEventCategory, groupEvents } from '../features/timeline/TimelineEvents';
 import { promptAction, router } from '@kit.ArkUI';
@@ -114,7 +115,7 @@ function todoFp(items: TodoItem[]): string {
   let s: string = '';
   for (let i = 0; i < items.length; i++) {
     const t: TodoItem = items[i];
-    s += `${t.id}:${t.done ? 1 : 0}:${t.due}:${t.content}~`;
+    s += `${t.id}:${t.done ? 1 : 0}:${t.due}:${t.category}:${t.kind}:${t.srcRowId}:${t.who}:${t.content}~`;
   }
   return s;
 }
@@ -244,28 +245,6 @@ function memDueMs(due: string): number {
     }
   }
   return dt.getTime();
-}
-
-/** 原版 formatStamp：今天/昨天/前天/今年 M月d日/跨年 yyyy年M月d日 + HH:mm。 */
-function memStamp(ms: number): string {
-  const dt: Date = new Date(ms);
-  const now: Date = new Date();
-  const d: Date = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
-  const t: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const days: number = Math.round((t.getTime() - d.getTime()) / 86400000);
-  let day: string = '';
-  if (days === 0) {
-    day = '今天';
-  } else if (days === 1) {
-    day = '昨天';
-  } else if (days === 2) {
-    day = '前天';
-  } else if (dt.getFullYear() === now.getFullYear()) {
-    day = `${dt.getMonth() + 1}月${dt.getDate()}日`;
-  } else {
-    day = `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日`;
-  }
-  return `${day} ${two(dt.getHours())}:${two(dt.getMinutes())}`;
 }
 
 @Component
@@ -2123,21 +2102,6 @@ export struct MemoryView {
     // this.events 保持时间正序：文档编号、from/to 行号换算都依赖原顺序。
     // viewEvents 只用于“整理”页展示，最新事件排最上面。
     this.events = dg.events;
-    // 人物筛选键 p:旧名 在改名/重新整理后可能已不存在：自动回到「全部」，
-    // 否则会出现“这一天没有 p:旧名 的事”的清空假象（选项标签已换新名）。
-    if (this.dayFilter.startsWith('p:')) {
-      const nm: string = this.dayFilter.substring(2);
-      let still: boolean = false;
-      for (let i = 0; i < this.events.length; i++) {
-        if (this.events[i].people.indexOf(nm) >= 0) {
-          still = true;
-          break;
-        }
-      }
-      if (!still) {
-        this.dayFilter = 'all';
-      }
-    }
     this.viewEvents = dg.events.slice().sort((a: DigestEvent, b: DigestEvent) =>
       (b.to - a.to) || (b.from - a.from));
     // 提取项以永久归档为准：模型只回新增项、配额失败时都不会把当天旧条目弄丢。
@@ -3754,9 +3718,7 @@ export struct MemoryView {
       Column({ space: 4 }) {
         Text(it.content).fontSize(15).lineHeight(21).fontColor(AppColors.text).width('100%')
           .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.rowMeta(it, true))
-          .fontSize(11).fontColor(AppColors.sub).width('100%').maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        this.todoMeta(it, true)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         .onClick(() => {
           ItemSheetStore.open(it.day !== '' ? it.day : this.day, it.content, it.id);
@@ -3788,14 +3750,13 @@ export struct MemoryView {
   /** 待确认栏普通行（原版 ItemRow checkable=false）：无完成圈，左滑接受 / 右滑两次删除。 */
   @Builder
   pendingPlainRow(it: TodoItem) {
-    Column({ space: 4 }) {
-      Text(it.content).fontSize(15).lineHeight(21).fontColor(AppColors.text).width('100%')
+    Column({ space: 5 }) {
+      Text(it.content).fontSize(16).lineHeight(23).fontColor(AppColors.text).width('100%')
         .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
-      Text(this.rowMeta(it, true)).fontSize(11).fontColor(AppColors.sub).width('100%').maxLines(2)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      this.todoMeta(it, true)
     }
     .width('100%').alignItems(HorizontalAlign.Start)
-    .padding({ left: 16, right: 16, top: 13, bottom: 13 })
+    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
     .onClick(() => {
       ItemSheetStore.open(it.day !== '' ? it.day : this.day, it.content, it.id);
     })
@@ -3836,7 +3797,7 @@ export struct MemoryView {
               Divider().color(AppColors.line).strokeWidth(0.5).margin({ left: 16, right: 16 })
             }
           }.width('100%')
-        }, (it: TodoItem) => `pg_${g.day}_${it.id}|${it.due}|${it.done ? 1 : 0}|${it.content}`)
+        }, (it: TodoItem) => `pg_${g.day}_${it.id}|${it.category}|${it.kind}|${it.srcRowId}|${it.who}|${it.due}|${it.done ? 1 : 0}|${it.content}`)
       }
       .width('100%').backgroundColor(AppColors.card).borderRadius(16).clip(true)
     }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: 16 })
@@ -3973,9 +3934,7 @@ export struct MemoryView {
               .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
               .fontColor(it.done ? AppColors.faint : AppColors.text)
               .decoration({ type: it.done ? TextDecorationType.LineThrough : TextDecorationType.None })
-            Text(this.rowMeta(it, compact))
-              .fontSize(11).fontColor(AppColors.sub).width('100%').maxLines(2)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            this.todoMeta(it, compact)
             if (it.done && it.doneHint !== '') {
               Text(`可能做完了 · ${it.doneHint}`).fontSize(10).fontColor(AppColors.success)
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -4312,33 +4271,18 @@ export struct MemoryView {
     promptAction.showToast({ message: `已把 ${n} 条改到今天` });
   }
 
-  /** 行里的元信息：完整版给老位置用，紧凑版给逐天卡（日期头已经写了哪天，别再重复一遍）。 */
-  private rowMeta(it: TodoItem, compact: boolean): string {
-    const cat: string = `${it.category}${it.kind !== '' ? `/${it.kind}` : ''}`;
-    if (!compact) {
-      return `${it.day} · ${cat}${it.due !== '' ? ` · 到期 ${it.due}` : ''}${it.who !== '' ? ` · ${it.who}` : ''}`;
-    }
-    const bits: string[] = [];
-    if (it.due !== '') {
-      bits.push(`到期 ${this.dueShort(it.due)}`);
-    }
-    bits.push(cat);
-    if (it.who !== '') {
-      bits.push(it.who);
-    }
-    return bits.join(' · ');
-  }
-
-  /** `2026-12-16 09:00` -> `12-16 09:00`；只有日子就 `12-16`。 */
-  private dueShort(due: string): string {
-    const s: string = due.trim();
-    if (s.length >= 16) {
-      return `${s.substring(5, 7)}-${s.substring(8, 10)} ${s.substring(11, 16)}`;
-    }
-    if (s.length >= 10) {
-      return `${s.substring(5, 7)}-${s.substring(8, 10)}`;
-    }
-    return s;
+  @Builder
+  todoMeta(it: TodoItem, compact: boolean) {
+    Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+      Text(it.kind && it.kind !== it.category ? it.category + ' · ' + it.kind : it.category)
+        .fontSize(11).fontWeight(FontWeight.Medium).fontColor(categoryColor(it.category))
+        .backgroundColor(categoryBackground(it.category)).borderRadius(10)
+        .padding({ left: 8, right: 8, top: 3, bottom: 3 }).margin({ right: 7 })
+      if (this.dayTaskMeta(it, compact) !== '') {
+        Text(this.dayTaskMeta(it, compact)).fontSize(12).lineHeight(18)
+          .fontColor(this.dayTaskMetaColor(it))
+      }
+    }.width('100%')
   }
 
   private dueDay(it: TodoItem): string {
@@ -6368,7 +6312,7 @@ export struct MemoryView {
       } else if (this.dayFilter === 'media') {
         keep = e.scene === '媒体';
       } else if (this.dayFilter.startsWith('p:')) {
-        keep = e.people.indexOf(this.dayFilter.substring(2)) >= 0;
+        keep = eventPeople(e).includes(this.dayFilter.substring(2));
       }
       if (keep) {
         out.push(e);
@@ -6933,21 +6877,13 @@ export struct MemoryView {
             this.newestFirst = !this.newestFirst;
           })
         }.width('100%').padding({ left: 4, right: 4, bottom: 8 }).alignItems(VerticalAlign.Center)
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.dayFilterOptions(), (o: TimelineFilter) => {
-              Text(`${o.label} ${o.count}`).fontSize(12).fontWeight(FontWeight.Medium)
-                .fontColor(this.dayFilter === o.key ? AppColors.onSelected : AppColors.sub)
-                .backgroundColor(this.dayFilter === o.key ? AppColors.selected : AppColors.card)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(16)
-                .onClick(() => {
-                  this.dayFilter = o.key;
-                })
-            }, (o: TimelineFilter) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
-          }
+        if (this.dayFilterOptions().length > 1) {
+          FilterChips({ options: this.dayFilterOptions(), current: this.dayFilter,
+            onPick: (key: string) => {
+              this.dayFilter = toggleFilter(this.dayFilter, key);
+              this.rebuildDiaryRows();
+            } }).margin({ bottom: 10 })
         }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).width('100%')
-        .margin({ bottom: 10 })
       }
       if (this.events.length > 0 && this.filteredDayEvents().length === 0) {
         Text(`这一天没有“${this.dayFilterLabel()}”的事`)
@@ -6985,16 +6921,23 @@ export struct MemoryView {
   }
 
   /** 原版 ItemRow 的 meta：到期友好时间 · 对方（不含「我」）· 何时提到。 */
-  private dayTaskMeta(t: TodoItem): string {
+  private dayTaskMeta(t: TodoItem, compact: boolean = true): string {
     const bits: string[] = [];
+    if (!compact && t.day !== '') {
+      bits.push(t.day);
+    }
     if (t.due !== '') {
       bits.push(memFriendlyDue(t.due));
     }
     if (t.who !== '' && t.who !== '我') {
       bits.push(t.who);
     }
-    if (t.createdAt > 0) {
-      bits.push(`${memStamp(t.createdAt)} 提到`);
+    // 仅使用已载入的原话时间，避免用提取时间替代或逐行读取其他日期。
+    if (t.day === this.day && t.srcRowId) {
+      const row = this.rows[(this.rowNoById.get(t.srcRowId) ?? 0) - 1];
+      if (row && row.id === t.srcRowId && row.startMs > 0) {
+        bits.push(UiLanguage.text($r('app.string.ui_tl_mentioned'), [clock(row.startMs)]));
+      }
     }
     return bits.join(' · ');
   }
@@ -7354,7 +7297,9 @@ export struct MemoryView {
       Column({ space: 3 }) {
         Text($r('app.string.ui_rev_missing')).fontSize(15).fontWeight(600).fontColor(AppColors.text)
         Text(this.reviewStatusDay === this.day && this.reviewMsg !== '' ? this.reviewMsg
-          : UiLanguage.text($r('app.string.ui_rev_no_history')))
+          : (this.day === MemoryStore.today() && AppFlags.autoDiary
+            ? UiLanguage.text($r('app.string.ui_tl_auto'), [AppFlags.autoDiaryAt])
+            : UiLanguage.text($r('app.string.ui_tl_manual'))))
           .fontSize(12).fontColor(AppColors.sub).lineHeight(16)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
       Text(this.reviewBusy ? UiLanguage.text($r('app.string.ui_rev_busy_do')) : UiLanguage.text($r('app.string.ui_rev_now')))
@@ -7418,6 +7363,9 @@ export struct MemoryView {
     }
     const opts: TimelineFilter[] = this.dayFilterOptions();
     this.diaryFilterOpts = opts;
+    if (!opts.some((o: TimelineFilter) => o.key === this.dayFilter)) {
+      this.dayFilter = 'all';
+    }
     const shown: DigestEvent[] = this.filteredDayEvents();
     this.diaryFilteredN = shown.length;
     if (this.events.length > 0) {
@@ -7514,22 +7462,13 @@ export struct MemoryView {
             this.rebuildDiaryRows();
           })
         }.width('100%').padding({ left: 4, right: 4, bottom: 8 }).alignItems(VerticalAlign.Center)
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.diaryFilterOpts, (o: TimelineFilter) => {
-              Text(`${o.label} ${o.count}`).fontSize(12).fontWeight(FontWeight.Medium)
-                .fontColor(this.dayFilter === o.key ? AppColors.onSelected : AppColors.sub)
-                .backgroundColor(this.dayFilter === o.key ? AppColors.selected : AppColors.card)
-                .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(16)
-                .onClick(() => {
-                  this.dayFilter = o.key;
-                  this.rebuildDiaryRows();
-                })
-            }, (o: TimelineFilter) => `df_${o.key}_${o.label}_${o.count}_${this.dayFilter === o.key ? 1 : 0}`)
-          }
+        if (this.diaryFilterOpts.length > 1) {
+          FilterChips({ options: this.diaryFilterOpts, current: this.dayFilter,
+            onPick: (key: string) => {
+              this.dayFilter = toggleFilter(this.dayFilter, key);
+              this.rebuildDiaryRows();
+            } }).margin({ bottom: 10 })
         }
-        .scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start).width('100%')
-        .margin({ bottom: 10 })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

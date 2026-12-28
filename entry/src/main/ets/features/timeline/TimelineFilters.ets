@@ -2,15 +2,33 @@ import { DigestEvent, DigestItem } from '../../core/Digest';
 import { TimelineFilter, hasEventCategory } from './TimelineEvents';
 
 export enum TimelineScope {
-  Today,
-  Diary
+  Today = 'today',
+  Diary = 'diary'
+}
+
+export function toggleFilter(current: string, key: string): string {
+  return current === key ? 'all' : key;
+}
+
+/** 每位参与者在同一事件中只计一次，点击和统计采用同一规则。 */
+export function eventPeople(event: DigestEvent): string[] {
+  const names: string[] = [];
+  if (event.scene !== '媒体') {
+    for (const value of event.people) {
+      const name: string = value.trim();
+      if (name !== '' && name !== '我' && !names.includes(name)) {
+        names.push(name);
+      }
+    }
+  }
+  return names;
 }
 
 /** 统计两页共有的筛选项。首页单独叠加环境声筛选，记忆页保留历史媒体条目中的灵感。 */
 export function filterOptions(scope: TimelineScope, events: DigestEvent[], items: DigestItem[],
   rowNumbers: Map<string, number>, starred: (event: DigestEvent) => boolean): TimelineFilter[] {
   const out: TimelineFilter[] = [{ key: 'all', label: '全部', count: events.length }];
-  const peopleLimit: number = scope === TimelineScope.Today ? 5 : 4;
+  const peopleLimit: number = 5;
   let starN: number = 0;
   let itemsN: number = 0;
   let ideaN: number = 0;
@@ -36,11 +54,7 @@ export function filterOptions(scope: TimelineScope, events: DigestEvent[], items
     if (e.scene === '会议') {
       meetN++;
     }
-    for (let p = 0; p < e.people.length; p++) {
-      const name: string = e.people[p].trim();
-      if (name === '' || name === '我') {
-        continue;
-      }
+    for (const name of eventPeople(e)) {
       const old: number | undefined = people.get(name);
       people.set(name, old === undefined ? 1 : old + 1);
     }

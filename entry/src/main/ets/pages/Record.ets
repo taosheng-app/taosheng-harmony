@@ -6,7 +6,8 @@ import { UiLanguage } from '../i18n/UiLanguage';
  * 纪律：hilog 统一 [TAOSHENG] key=value，便于 hdc 抓取验收。
  */
 import { TimelineSource } from '../features/timeline/TimelineSource';
-import { filterOptions, TimelineScope } from '../features/timeline/TimelineFilters';
+import { FilterChips } from '../features/timeline/FilterChips';
+import { eventPeople, filterOptions, TimelineScope, toggleFilter } from '../features/timeline/TimelineFilters';
 import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
   eventSummary, eventCategories, hasEventCategory, groupEvents, partOfDay, partForHour } from '../features/timeline/TimelineEvents';
 import worker, { MessageEvents } from '@ohos.worker';
@@ -2664,7 +2665,7 @@ export struct RecordView {
       } else if (f === 'media') {
         keep = media;
       } else if (f.startsWith('p:')) {
-        keep = !media && e.people.indexOf(f.substring(2)) >= 0;
+        keep = eventPeople(e).includes(f.substring(2));
       } else if (f.startsWith('env:')) {
         const parts: string[] = f.split(':');
         if (parts.length >= 4) {
@@ -2817,7 +2818,7 @@ export struct RecordView {
 
   private pickTimelineFilter(key: string): void {
     // 原版：再点一次已选中的胶囊回到「全部」。
-    this.timelineFilter = this.timelineFilter === key ? 'all' : key;
+    this.timelineFilter = toggleFilter(this.timelineFilter, key);
     this.rebuildHomeRows();
     // 原版 onFilter：筛完回到时间线标题，避免停在列表下方看不到筛选结果。
     this.scrollToTimelineHeader();
@@ -7941,7 +7942,7 @@ export struct RecordView {
           })
       }.width('100%').margin({ top: 10 })
     }
-    .width(this.homeCardW).constraintSize({ minHeight: 152 })
+    .width(this.homeCardW).constraintSize({ minHeight: 132 })
     .justifyContent(FlexAlign.SpaceBetween)
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .backgroundColor(AppColors.primarySoft)
@@ -8012,7 +8013,7 @@ export struct RecordView {
         }
       }.width('100%').margin({ top: 10 })
     }
-    .width(this.homeCardW).constraintSize({ minHeight: 152 })
+    .width(this.homeCardW).constraintSize({ minHeight: 132 })
     .justifyContent(FlexAlign.SpaceBetween)
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .backgroundColor(AppColors.primarySoft)
@@ -9232,29 +9233,10 @@ export struct RecordView {
           })
         }
       } else if (this.timelineFilterOpts().length > 1) {
-        Scroll() {
-          Row({ space: 8 }) {
-            ForEach(this.timelineFilterOpts(), (o: TimelineFilter) => {
-              Text(o.key === 'all' ? o.label : `${o.label} ${o.count}`)
-                .fontSize(12)
-                .fontWeight(this.timelineFilter === o.key ? FontWeight.Medium : FontWeight.Regular)
-                .fontColor(this.timelineFilter === o.key ? AppColors.onAccent : AppColors.sub)
-                .backgroundColor(this.timelineFilter === o.key ? AppColors.primary : AppColors.card)
-                .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-                .borderRadius(16)
-                .animation(AppMotion.colorParam())
-                .clickEffect(AppMotion.press())
-                .onClick(() => {
-                  this.pickTimelineFilter(o.key);
-                })
-            }, (o: TimelineFilter) => `${o.key}_${o.count}`)
-          }
-          .padding({ left: 2, right: 2, top: 1, bottom: 1 })
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .width('100%')
-        .align(Alignment.Start)
+        FilterChips({ options: this.timelineFilterOpts(), current: this.timelineFilter,
+          onPick: (key: string) => {
+            this.pickTimelineFilter(key);
+          } })
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

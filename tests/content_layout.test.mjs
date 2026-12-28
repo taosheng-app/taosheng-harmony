@@ -52,3 +52,26 @@ test('保留文件名中连续的下划线', () => {
   assert.equal(plainAnswer('audio__01__raw.wav 和 clip__02.wav'), 'audio__01__raw.wav 和 clip__02.wav')
   assert.equal(plainAnswer('__标题__'), '标题')
 })
+
+const { filterOptions, eventPeople, toggleFilter, TimelineScope } = arkts(
+  'features/timeline/TimelineFilters', ['filterOptions', 'eventPeople', 'toggleFilter', 'TimelineScope'],
+  { hasEventCategory: () => false })
+
+test('今天和记忆按事件统计人物，忽略媒体、本人及重复姓名，再点选中项取消', () => {
+  const events = [
+    { scene: '日常', people: [' 小周 ', '小周', ' 我 ', '', '甲', '乙', '丙', '丁', '戊'] },
+    { scene: '会议', people: [' 小周 '] },
+    { scene: '媒体', people: ['小周'] }
+  ]
+  for (const scope of [TimelineScope.Today, TimelineScope.Diary]) {
+    const opts = filterOptions(scope, events, [], new Map(), () => false)
+    const names = opts.filter(o => o.key.startsWith('p:'))
+    assert.equal(names.length, 5)
+    assert.equal(names[0].key, 'p:小周')
+    assert.equal(names[0].count, 2)
+    assert.equal(events.filter(e => eventPeople(e).includes('小周')).length, names[0].count)
+    assert.equal(toggleFilter('all', names[0].key), names[0].key)
+    assert.equal(toggleFilter(names[0].key, names[0].key), 'all')
+    assert.equal(toggleFilter('meeting', 'all'), 'all')
+  }
+})
