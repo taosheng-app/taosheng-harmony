@@ -1,3 +1,4 @@
+import { DiarySections } from '../features/timeline/DiarySections';
 /**
  * 记忆页：把已经落盘的整理结果真正显示出来。
  * 四个页签：整理（事件 + 提取项）/ 待办（完成、撤回、新增、删除）/ 原文（跨天搜索与逐行回放）/ 文档（预览与重推）。
@@ -275,6 +276,7 @@ export struct MemoryView {
   @Prop embedded: boolean = false;
   @Prop startMode: string = 'memory';
   @Prop @Watch('onActiveChange') active: boolean = true;
+  @Prop titlePad: number = 12;
   @Prop bottomPad: number = 0;
   /** 记忆 / 待办两条 ShellNav 请求通道序号（只在各自实例里响应）。 */
   @StorageProp('shellMemReqSeq') @Watch('onMemReq') memReqSeq: number = 0;
@@ -4704,7 +4706,7 @@ export struct MemoryView {
 @Builder
   todoHeader() {
     Row({ space: 8 }) {
-      Text('待办').fontSize(32).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+      Text($r('app.string.ui_todo')).fontSize(32).lineHeight(42).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
         .padding({ left: 4, right: 4, top: 8, bottom: 8 }).layoutWeight(1)
       this.searchCircle()
     }.width('100%').alignItems(VerticalAlign.Center)
@@ -6705,11 +6707,11 @@ export struct MemoryView {
   @Builder
   memoryHeader() {
     Row({ space: 8 }) {
-      Text('记忆').fontSize(32).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+      Text($r('app.string.ui_memory')).fontSize(32).lineHeight(42).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
         .padding({ left: 4, right: 4, top: 8, bottom: 8 }).layoutWeight(1)
       this.searchCircle()
       if (this.byDay) {
-        Text('导出').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
+        Text($r('app.string.ui_export')).fontSize(13).lineHeight(18).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
           .backgroundColor(AppColors.primarySoft)
           .padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(18)
           .onClick(() => {
@@ -6718,14 +6720,14 @@ export struct MemoryView {
           })
       }
       Row({ space: 0 }) {
-        Text('按天').fontSize(13).fontWeight(FontWeight.Medium)
+        Text($r('app.string.ui_ch_day')).fontSize(13).lineHeight(18).fontWeight(FontWeight.Medium)
           .fontColor(this.byDay ? AppColors.primary : AppColors.sub)
           .backgroundColor(this.byDay ? AppColors.primarySoft : Color.Transparent)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(15)
           .onClick(() => {
             this.setByDayFromHeader(true);
           })
-        Text('按类').fontSize(13).fontWeight(FontWeight.Medium)
+        Text($r('app.string.ui_diary_category')).fontSize(13).lineHeight(18).fontWeight(FontWeight.Medium)
           .fontColor(!this.byDay ? AppColors.primary : AppColors.sub)
           .backgroundColor(!this.byDay ? AppColors.primarySoft : Color.Transparent)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(15)
@@ -7403,16 +7405,11 @@ export struct MemoryView {
       this.diaryDs.setRows(rows);
       return;
     }
-    if (this.dayIsEmpty()) {
-      rows.push(new DiaryLazyRow('empty', `de_${day}`, day));
+    const sections = DiarySections.order(this.dayIsEmpty(), this.review !== undefined && this.review.ok,
+      this.events.length, this.cards.length);
+    for (const kind of sections) {
+      rows.push(new DiaryLazyRow(kind, kind === 'strip' ? 'dstrip' : 'd' + kind + '_' + day, day));
     }
-    rows.push(new DiaryLazyRow('strip', 'dstrip', day));
-    if (this.review !== undefined && this.review.ok) {
-      rows.push(new DiaryLazyRow('review', `dreview_${day}`, day));
-    } else if (this.events.length > 0) {
-      rows.push(new DiaryLazyRow('makeReview', `dmake_${day}`, day));
-    }
-    rows.push(new DiaryLazyRow('cards', `dcards_${day}`, day));
     const opts: TimelineFilter[] = this.dayFilterOptions();
     this.diaryFilterOpts = opts;
     const shown: DigestEvent[] = this.filteredDayEvents();
@@ -7645,14 +7642,9 @@ export struct MemoryView {
   dayLazyItem(row: DiaryLazyRow) {
     ListItem() {
       if (row.kind === 'empty') {
-        Column({ space: 6 }) {
-          Text(this.isTodayDay(row.day) ? '今天还没有整理出内容' : '这天没有记录')
-            .fontSize(13).fontColor(AppColors.faint)
-          Text(this.isTodayDay(row.day) ? '聊过的事会在整理后出现在这里' : '换一天看看，或回到今天')
-            .fontSize(12).fontColor(AppColors.faint)
-        }
-        .width('100%').padding({ top: 60, bottom: 30 }).justifyContent(FlexAlign.Center)
-        .alignItems(HorizontalAlign.Center)
+        Text(this.isTodayDay(row.day) ? $r('app.string.ui_diary_today_empty') : $r('app.string.ui_diary_empty'))
+          .fontSize(13).lineHeight(18).fontColor(AppColors.faint).textAlign(TextAlign.Center)
+          .width('100%').padding({ top: 60, bottom: 16 })
       } else if (row.kind === 'strip') {
         Column() {
           this.dateStrip()
@@ -8875,7 +8867,7 @@ export struct MemoryView {
       Column() {
         if (!this.isTodoMode()) {
           this.memoryHeader()
-          Row().height(12)
+          Row().height(8)
         }
 
         if (this.byDay && !this.isTodoMode()) {
@@ -8914,7 +8906,7 @@ export struct MemoryView {
       .padding({
       left: AppMetrics.pagePadding,
       right: AppMetrics.pagePadding,
-      top: AppMetrics.pagePadding
+      top: this.titlePad
     })
     .width('100%')
     .height('100%')

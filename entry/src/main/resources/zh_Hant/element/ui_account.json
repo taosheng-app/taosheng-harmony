@@ -16,7 +16,7 @@
     {"name": "ui_of_transfer", "value": "資料轉發"},
     {"name": "ui_of_inference", "value": "模型推理"},
     {"name": "ui_of_revision", "value": "處理方名單有更新，請閱讀並重新確認。"},
-    {"name": "ui_of_credits", "value": "可用點數"},
+    {"name": "ui_of_credits", "value": "餘額"},
     {"name": "ui_of_points", "value": "{0} 點"},
     {"name": "ui_of_left", "value": "剩餘 {0} 點"},
     {"name": "ui_of_trial", "value": "體驗"},

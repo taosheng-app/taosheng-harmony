@@ -16,7 +16,7 @@
     {"name": "ui_of_transfer", "value": "Data relay"},
     {"name": "ui_of_inference", "value": "Model inference"},
     {"name": "ui_of_revision", "value": "The list of processors changed. Review it to continue."},
-    {"name": "ui_of_credits", "value": "Available credits"},
+    {"name": "ui_of_credits", "value": "Balance"},
     {"name": "ui_of_points", "value": "{0} credits"},
     {"name": "ui_of_left", "value": "{0} credits left"},
     {"name": "ui_of_trial", "value": "Trial"},

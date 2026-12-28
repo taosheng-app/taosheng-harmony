@@ -218,6 +218,7 @@ export struct SettingsView {
   /** #194 方案 B：作为 MainShell「设置」页签常驻嵌入。 */
   @Prop embedded: boolean = false;
   @Prop @Watch('onActiveChange') active: boolean = true;
+  @Prop titlePad: number = 12;
   @Prop bottomPad: number = 0;
   @Prop @Watch('onShellShow') showSeq: number = 0;
   @StorageProp('shellReselectSeq') @Watch('onReselect') reselectSeq: number = 0;
@@ -7263,7 +7264,7 @@ export struct SettingsView {
             // 原版 SettingsScreen 首页头：32sp 大标题（无副标题）+ 可见搜索框，作为滚动内容第一项。
             Column() {
               Text($r('app.string.ui_settings'))
-                .fontSize(32).lineHeight(38).fontWeight(FontWeight.Bold)
+                .fontSize(32).lineHeight(42).fontWeight(FontWeight.Bold)
                 .fontColor(AppColors.text).letterSpacing(0.2)
                 .padding({ left: 4, right: 4, top: 8, bottom: 12 })
                 .width('100%')
@@ -7283,7 +7284,7 @@ export struct SettingsView {
           }
           .width('100%')
           // #226 对齐原版 SettingsHome：底部留白放进滚动内容末尾，Scroll 自身占满整屏、内容可穿过 Dock 胶囊。
-          .padding({ left: 16, right: 16, top: 12, bottom: 24 + this.bottomPad })
+          .padding({ left: 16, right: 16, top: this.titlePad, bottom: 24 + this.bottomPad })
         }
         .width('100%')
         .height('100%')

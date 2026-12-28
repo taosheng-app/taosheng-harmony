@@ -18,6 +18,7 @@ import { SharedRecordings } from '../platform/SharedRecordings';
 import { inputMethod } from '@kit.IMEKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ShellSpacing } from '../common/ShellSpacing';
 import { AppColors } from '../common/AppUi';
 import { AppMotion } from '../common/AppMotion';
 import { BottomDock } from '../common/BottomDock';
@@ -39,9 +40,6 @@ import { AskView } from './AskPage';
 import { MemoryView } from './MemoryPage';
 import { SettingsView } from './SettingsPage';
 
-/** 悬浮胶囊 + 底部渐隐给页面预留的高度（原版 ShellBottomPadding=76）。 */
-const TAB_BOTTOM_PAD: number = 76;
-
 function log(k: string, v: string | number): void {
   hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
 }
@@ -60,6 +58,8 @@ struct MainShell {
   @State visTodo: boolean = false;
   @State visSettings: boolean = false;
   /** 软键盘是否可见：可见时藏 Dock、各页不留底部空。 */
+  @State titlePad: number = 12;
+  @State dockMargin: number = 14;
   @State kbVisible: boolean = false;
   /** #236 页签切换真双页 Crossfade（对齐原版 AppShell Crossfade(tween(200))）。 */
   @State tabMix: number = 1;
@@ -149,6 +149,23 @@ struct MainShell {
     this.prewarmTabs();
   }
 
+  private updateInsets(): void {
+    const w = this.kbWin;
+    if (!w) return;
+    try {
+      const system = w.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      const nav = w.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+      this.titlePad = ShellSpacing.titlePadding(this.getUIContext().px2vp(system.topRect.height));
+      this.dockMargin = ShellSpacing.dockMargin(this.getUIContext().px2vp(Math.max(system.bottomRect.height, nav.bottomRect.height)));
+    } catch (e) {
+      log('shell_insets_err', String(e));
+    }
+  }
+
+  private readonly onInsets = (_info: window.AvoidAreaOptions): void => {
+    this.updateInsets();
+  };
+
   aboutToAppear(): void {
     if (!AppFlags.onboarded && !Runtime.selftest && !Runtime.autoStartForce) {
       this.guideSince = Date.now();
@@ -178,7 +195,14 @@ struct MainShell {
     try {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       window.getLastWindow(ctx).then((w: window.Window) => {
+        if (!this.shellReady) return;
         this.kbWin = w;
+        this.updateInsets();
+        try {
+          w.on('avoidAreaChange', this.onInsets);
+        } catch (e) {
+          log('shell_insets_listen_err', String(e));
+        }
         try {
           w.on('keyboardHeightChange', (h: number): void => {
             const open: boolean = h > 0;
@@ -214,6 +238,7 @@ struct MainShell {
   }
 
   aboutToDisappear(): void {
+    this.shellReady = false;
     ShellNav.goTabHook = null;
     ShellNav.setSettingsSub(false);
     if (this.tabAnimTimer >= 0) {
@@ -227,6 +252,10 @@ struct MainShell {
     if (this.kbWin !== undefined) {
       try {
         this.kbWin.off('keyboardHeightChange');
+      } catch (e) {
+      }
+      try {
+        this.kbWin.off('avoidAreaChange', this.onInsets);
       } catch (e) {
       }
       this.kbWin = undefined;
@@ -468,7 +497,7 @@ struct MainShell {
   /** 页面内容在底部淡入背景，渐变不拦截滚动和触摸。 */
   @Builder
   dockLayer() {
-    Row().width('100%').height(TAB_BOTTOM_PAD + 34)
+    Row().width('100%').height(ShellSpacing.contentBottom(this.dockMargin, false) + 34)
       .linearGradient({ angle: 180, colors: [[this.isDark ? '#00000000' : '#00F4F2EF', 0],
         [this.isDark ? '#E0000000' : '#E0F4F2EF', 0.45], [AppColors.bg, 1]] })
       .hitTestBehavior(HitTestMode.None)
@@ -479,7 +508,7 @@ struct MainShell {
     .justifyContent(FlexAlign.Center)
     .padding({ left: 14, right: 14 })
     .onAreaChange((_old: Area, area: Area) => { this.narrowDock = Number(area.width) < 360; })
-    .margin({ bottom: 14 })
+    .margin({ bottom: this.dockMargin })
     .hitTestBehavior(HitTestMode.Transparent)
   }
 
@@ -491,7 +520,7 @@ struct MainShell {
             RecordView({
               embedded: true,
               active: this.curTab === SHELL_TAB_TODAY,
-              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD,
+              titlePad: this.titlePad, bottomPad: ShellSpacing.contentBottom(this.dockMargin, this.kbVisible),
               showSeq: this.showSeq,
               hideSeq: this.hideSeq
             })
@@ -509,7 +538,7 @@ struct MainShell {
             AskView({
               embedded: true,
               active: this.curTab === SHELL_TAB_ASK,
-              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD
+              titlePad: this.titlePad, bottomPad: ShellSpacing.contentBottom(this.dockMargin, this.kbVisible)
             })
           }
           .width('100%')
@@ -526,7 +555,7 @@ struct MainShell {
               embedded: true,
               startMode: 'memory',
               active: this.curTab === SHELL_TAB_MEMORY,
-              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD
+              titlePad: this.titlePad, bottomPad: ShellSpacing.contentBottom(this.dockMargin, this.kbVisible)
             })
           }
           .width('100%')
@@ -543,7 +572,7 @@ struct MainShell {
               embedded: true,
               startMode: 'todo',
               active: this.curTab === SHELL_TAB_TODO,
-              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD
+              titlePad: this.titlePad, bottomPad: ShellSpacing.contentBottom(this.dockMargin, this.kbVisible)
             })
           }
           .width('100%')
@@ -559,7 +588,7 @@ struct MainShell {
             SettingsView({
               embedded: true,
               active: this.curTab === SHELL_TAB_SETTINGS,
-              bottomPad: this.kbVisible ? 0 : TAB_BOTTOM_PAD,
+              titlePad: this.titlePad, bottomPad: ShellSpacing.contentBottom(this.dockMargin, this.kbVisible),
               showSeq: this.showSeq
             })
           }

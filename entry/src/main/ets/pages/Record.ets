@@ -441,6 +441,7 @@ export struct RecordView {
   /** #194 方案 B：作为 MainShell「今天」页签常驻嵌入。active=当前是否显示；bottomPad=底部悬浮胶囊预留。 */
   @Prop embedded: boolean = false;
   @Prop @Watch('onActiveChange') active: boolean = true;
+  @Prop titlePad: number = 12;
   @Prop bottomPad: number = 0;
   /** 页面级 onPageShow/onPageHide 由 MainShell 通过序号广播进来（子组件没有页面生命周期回调）。 */
   @Prop @Watch('onShellShow') showSeq: number = 0;
@@ -7825,25 +7826,25 @@ export struct RecordView {
   @Builder
   todayStatRow() {
     Row({ space: 36 }) {
-      Column({ space: 3 }) {
-        Row({ space: 3 }) {
+      Column() {
+        Text() {
           ForEach(WidgetStat.speechParts(this.speechMs), (p: SpeechPart) => {
-            Text(p.text)
-              .fontSize(p.unit ? 12 : 24)
-              .fontWeight(p.unit ? FontWeight.Regular : FontWeight.Bold)
+            Span(p.unit ? '\u2009' + p.text + '\u2009' : p.text)
+              .fontSize(p.unit ? 13 : 26)
+              .fontWeight(p.unit ? 500 : 600)
               .fontColor('#FFFFFF')
           }, (p: SpeechPart, idx: number) => `${idx}_${p.text}`)
-        }.alignItems(VerticalAlign.Bottom)
-        Text('人声').fontSize(11).fontColor('#CFFFFFFF')
+        }.fontSize(26).lineHeight(30).maxLines(1)
+        Text($r('app.string.ui_stat_speech')).fontSize(12).lineHeight(16).fontColor('#CFFFFFFF')
       }.alignItems(HorizontalAlign.Start)
 
-      Column({ space: 3 }) {
-        Row({ space: 3 }) {
-          Text(`${this.todayEventCount}`)
-            .fontSize(24).fontWeight(FontWeight.Bold).fontColor('#FFFFFF')
-          Text('件').fontSize(12).fontColor('#DFFFFFFF')
-        }.alignItems(VerticalAlign.Bottom)
-        Text('事件').fontSize(11).fontColor('#CFFFFFFF')
+      Column() {
+        Text() {
+          Span(`${this.todayEventCount}\u2009`)
+            .fontSize(26).fontWeight(600).fontColor('#FFFFFF')
+          Span($r('app.string.ui_stat_count')).fontSize(13).fontColor('#DFFFFFFF')
+        }.fontSize(26).lineHeight(30).maxLines(1)
+        Text($r('app.string.ui_stat_events')).fontSize(12).lineHeight(16).fontColor('#CFFFFFFF')
       }.alignItems(HorizontalAlign.Start)
     }.width('100%')
   }
@@ -9400,35 +9401,35 @@ export struct RecordView {
           StartChecklist({ active: this.active, showSeq: this.showSeq })
         }
         this.recordHero()
-      }.width('100%').margin({ bottom: 16 })
+      }.width('100%').margin({ bottom: 20 })
     } else if (row.kind === 'rhythm') {
       Column() {
         this.rhythmCard()
-      }.width('100%').margin({ bottom: 16 })
+      }.width('100%').margin({ bottom: 20 })
     } else if (row.kind === 'pending') {
       Column() {
         this.pendingRail()
-      }.width('100%').margin({ bottom: 16 })
+      }.width('100%').margin({ bottom: 20 })
     } else if (row.kind === 'tlhead') {
       Column() {
         this.timelineHeader()
-      }.width('100%').margin({ bottom: 16 })
+      }.width('100%').margin({ bottom: 20 })
     } else if (row.kind === 'rawHead') {
       if (row.rawItem !== null) {
         Column() {
           this.rawHeader(row.rawItem as HomeRawItem)
-        }.width('100%').margin({ bottom: 16 })
+        }.width('100%').margin({ bottom: 20 })
       }
     } else if (row.kind === 'rawSpan') {
       if (row.rawItem !== null && row.rawItem.span !== null) {
         Column() {
           this.rawSpanCard(row.rawItem.span as HomeRawSpan)
-        }.width('100%').margin({ bottom: 16 })
+        }.width('100%').margin({ bottom: 20 })
       }
     } else if (row.kind === 'empty') {
       Column() {
         this.timelineEmpty()
-      }.width('100%').margin({ bottom: 16 })
+      }.width('100%').margin({ bottom: 20 })
     } else if (row.kind === 'partHead') {
       Text(`${row.part} · ${row.partCount} 件`)
         .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
@@ -9827,11 +9828,11 @@ export struct RecordView {
   @Builder
   homeHeader() {
     Row({ space: 8 }) {
-      Column({ space: 3 }) {
+      Column({ space: 2 }) {
         Text(this.headerLine())
-          .fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
+          .fontSize(13).lineHeight(18).fontColor(AppColors.sub)
         Text(this.monthDayLabel())
-          .fontSize(32).minFontSize(20).maxFontSize(32).maxLines(1).lineHeight(38).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+          .fontSize(32).minFontSize(20).maxFontSize(32).maxLines(1).lineHeight(42).letterSpacing(0.2).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
@@ -9844,7 +9845,7 @@ export struct RecordView {
       this.themeModePill()
     }
     .width('100%')
-    .padding({ left: 4, right: 4 })
+    .padding({ left: 4, right: 4, bottom: 8 })
     .alignItems(VerticalAlign.Bottom)
   }
 
@@ -10375,7 +10376,7 @@ List({ space: 0, scroller: this.homeScroller }) {
     .padding({
       left: AppMetrics.pagePadding,
       right: AppMetrics.pagePadding,
-      top: AppMetrics.pagePadding
+      top: this.titlePad
     })
     .width('100%')
     .height('100%')

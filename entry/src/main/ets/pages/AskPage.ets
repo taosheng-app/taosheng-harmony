@@ -177,6 +177,7 @@ export struct AskView {
   @StorageProp('appThemeDark') isDark: boolean = false;
   @Prop embedded: boolean = false;
   @Prop @Watch('onActiveChange') active: boolean = true;
+  @Prop titlePad: number = 12;
   @Prop bottomPad: number = 0;
   @StorageProp('shellReselectSeq') @Watch('onReselect') reselectSeq: number = 0;
   @StorageProp('shellReselectTab') reselectTab: number = 0;
@@ -608,7 +609,7 @@ export struct AskView {
   @Builder
   header() {
     Row() {
-      Text('问问').fontSize(32).lineHeight(38).letterSpacing(0.2)
+      Text($r('app.string.ui_ask')).fontSize(32).lineHeight(42).letterSpacing(0.2)
         .fontWeight(FontWeight.Bold).fontColor(AppColors.text).layoutWeight(1)
       if (this.msgs.length > 0) {
         Stack({ alignContent: Alignment.Center }) {
@@ -633,16 +634,16 @@ export struct AskView {
       })
     }
     .width('100%')
-    .padding({ left: 20, right: 16, top: 12, bottom: 4 })
+    .padding({ left: 20, right: 16, top: this.titlePad, bottom: 4 })
     .alignItems(VerticalAlign.Bottom)
   }
 
   @Builder
   welcome() {
     Column({ space: 0 }) {
-      Text('想问点什么？').fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text)
+      Text($r('app.string.ui_chat_welcome')).fontSize(20).lineHeight(26).fontWeight(600).fontColor(AppColors.text)
         .width('100%').textAlign(TextAlign.Start)
-      Text('哪天谁说过什么、答应过什么、定过什么，都可以问。回答会附上原话出处。')
+      Text($r('app.string.ui_chat_help'))
         .fontSize(13).fontColor(AppColors.sub).lineHeight(18).width('100%').textAlign(TextAlign.Start)
         .margin({ top: 6 })
       if (this.suggest.length > 0) {
@@ -874,7 +875,7 @@ export struct AskView {
   @Builder
   inputBar() {
     Row({ space: 10 }) {
-      TextArea({ text: this.input, placeholder: '念念不忘，必有回响...' })
+      TextArea({ text: this.input, placeholder: $r('app.string.ui_chat_placeholder') })
         .layoutWeight(1)
         .constraintSize({ minHeight: 47, maxHeight: 110 })
         .maxLines(4)
