@@ -1,3 +1,4 @@
+import { EventTitle } from '../features/timeline/EventTitle';
 import { Access, Feature } from '../core/access/Access';
 import { UiLanguage } from '../i18n/UiLanguage';
 /**
@@ -9506,32 +9507,13 @@ export struct RecordView {
         this.selectCircle(this.selSelected(eventKeyOf(row.ev as DigestEvent)))
       }
       Text(row.clock)
-        .fontSize(13).fontWeight(FontWeight.Medium)
+        .fontSize(13).lineHeight(18).fontWeight(600)
         .fontColor((row.ev as DigestEvent).scene === '媒体' ? AppColors.faint
           : (row.starred ? AppColors.primary : AppColors.sub))
         .width(58).padding({ top: 1 })
-      Column({ space: 3 }) {
-        Row({ space: 4 }) {
-          Text((row.ev as DigestEvent).title)
-            .fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          // 原话被手改过的标记（对齐原版 TodayScreen 时间线）
-          if ((row.ev as DigestEvent).transcriptEditedAt !== undefined &&
-            ((row.ev as DigestEvent).transcriptEditedAt as number) > 0) {
-            Text('原话已改').fontSize(11).fontColor(AppColors.primary).maxLines(1)
-          }
-          if (row.starred) {
-            Text('★').fontSize(11).fontColor(AppColors.primary)
-          }
-          ForEach(row.cats, (c: CategoryCount) => {
-            Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-              .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
-              .backgroundColor(categoryBackground(c.category))
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9)
-              .maxLines(1)
-          }, (c: CategoryCount) => `${c.category}_${c.count}`)
-        }.width('100%').alignItems(VerticalAlign.Center)
+      Column({ space: 2 }) {
+        EventTitle({ title: (row.ev as DigestEvent).title, starred: row.starred,
+          edited: ((row.ev as DigestEvent).transcriptEditedAt ?? 0) > 0, categories: row.cats })
         if (row.summary !== '') {
           Text(row.summary)
             .fontSize(12).fontColor(AppColors.sub).lineHeight(18)

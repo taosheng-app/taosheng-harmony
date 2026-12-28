@@ -207,80 +207,6 @@ export class AskEngine {
   }
 
   /**
-   * 轻量 Markdown 解析（原版有 AnswerMarkdown.kt 做完整渲染）：只认标题行、列表项、**粗体**。
-   * 真机第一版直接把 `- **午餐讨论**：` 原样显示出来，星号外露，难看且不像成品，所以补这一层。
-   * 表格、代码块、链接不处理，原样当文本（模型答这种长答很少用）。
-   */
-  static mdLines(text: string): MdLine[] {
-    const out: MdLine[] = [];
-    const raw: string[] = text.split('\n');
-    for (let i = 0; i < raw.length; i++) {
-      const t: string = raw[i].trim();
-      if (t === '') {
-        out.push({ bullet: false, head: false, spans: [] });
-        continue;
-      }
-      let body: string = t;
-      let bullet: boolean = false;
-      let head: boolean = false;
-      if (/^[-*•]\s+/.test(t)) {
-        bullet = true;
-        body = t.replace(/^[-*•]\s+/, '');
-      } else if (/^#{1,6}\s+/.test(t)) {
-        head = true;
-        body = t.replace(/^#{1,6}\s+/, '');
-      }
-      out.push({ bullet: bullet, head: head, spans: AskEngine.inlineSpans(body, head) });
-    }
-    return out;
-  }
-
-  /**
-   * 按 ** 切成粗体/常规片段；成对出现才算粗体，收尾不闭合时余下的按粗体（模型漏闭合也不外露星号）。
-   * `[^3]` 这类引用标记单独成一段 sup=true，界面画成小号角标；原样显示 `[^3]` 太吵（真机踩过）。
-   */
-  static inlineSpans(s: string, forceBold: boolean): MdSpan[] {
-    const out: MdSpan[] = [];
-    let bold: boolean = forceBold;
-    let buf: string = '';
-    let i: number = 0;
-    while (i < s.length) {
-      if (s.charAt(i) === '[' && i + 2 < s.length && s.charAt(i + 1) === '^') {
-        let j: number = i + 2;
-        let num: string = '';
-        while (j < s.length && s.charAt(j) >= '0' && s.charAt(j) <= '9') {
-          num += s.charAt(j);
-          j++;
-        }
-        if (num !== '' && j < s.length && s.charAt(j) === ']') {
-          if (buf !== '') {
-            out.push({ text: buf, bold: bold, sup: false });
-            buf = '';
-          }
-          out.push({ text: `[${num}]`, bold: false, sup: true });
-          i = j + 1;
-          continue;
-        }
-      }
-      if (i + 1 < s.length && s.charAt(i) === '*' && s.charAt(i + 1) === '*') {
-        if (buf !== '') {
-          out.push({ text: buf, bold: bold, sup: false });
-          buf = '';
-        }
-        bold = !bold;
-        i += 2;
-        continue;
-      }
-      buf += s.charAt(i);
-      i++;
-    }
-    if (buf !== '') {
-      out.push({ text: buf, bold: bold, sup: false });
-    }
-    return out;
-  }
-
-  /**
    * 回答一个问题的完整一轮：取证据 → 调模型 → 解析引用。
    * 返回落盘用的 { text, srcs, provider }；调用方负责 patch 到消息上。
    */
@@ -587,20 +513,6 @@ export class AskEngine {
       return pending;
     }
   }
-}
-
-/** 一行里的片段：bold=true 表示原来是 **粗体**，sup=true 表示原来是 [^n] 引用标记。 */
-export interface MdSpan {
-  text: string;
-  bold: boolean;
-  sup: boolean;
-}
-
-/** 回答正文的一行：bullet=列表项、head=标题行（原版 AnswerMarkdown 的两种最常用样式）。 */
-export interface MdLine {
-  bullet: boolean;
-  head: boolean;
-  spans: MdSpan[];
 }
 
 export interface AskCite {

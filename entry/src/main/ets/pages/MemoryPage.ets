@@ -1,3 +1,6 @@
+import { HourRail } from '../features/timeline/HourRail';
+import { HourEntry, HourIndex } from '../features/timeline/HourIndex';
+import { EventTitle } from '../features/timeline/EventTitle';
 import { DiarySections } from '../features/timeline/DiarySections';
 /**
  * 记忆页：把已经落盘的整理结果真正显示出来。
@@ -428,6 +431,8 @@ export struct MemoryView {
   private pdOffsets: Map<string, number> = new Map<string, number>();
   /** #285 按天列表：扁平化行数据源 + 自己的滚动器；切日只重建屏内可见行。 */
   private diaryDs: TimelineSource<DiaryLazyRow> = new TimelineSource<DiaryLazyRow>();
+  @State private hours: HourEntry[] = [];
+  @State private activeHourEntry: number = -1;
   private diaryScroller: Scroller = new Scroller();
   private diaryFilterOpts: TimelineFilter[] = [];
   private diaryFilteredN: number = 0;
@@ -7405,6 +7410,7 @@ export struct MemoryView {
       this.diaryDs.setRows(rows);
       return;
     }
+    const entries: HourEntry[] = [];
     const sections = DiarySections.order(this.dayIsEmpty(), this.review !== undefined && this.review.ok,
       this.events.length, this.cards.length);
     for (const kind of sections) {
@@ -7442,6 +7448,10 @@ export struct MemoryView {
             r.edited = e.transcriptEditedAt !== undefined && e.transcriptEditedAt > 0;
             r.summary = eventSummary(e);
             r.cats = eventCategories(e, this.items, this.rowNoById);
+            const at = this.eventStartMs(e);
+            if (at > 0) {
+              entries.push({ hour: new Date(at).getHours(), index: rows.length, label: r.clockStr + '  ' + e.title });
+            }
             rows.push(r);
           }
         }
@@ -7473,6 +7483,8 @@ export struct MemoryView {
       }
     }
     rows.push(new DiaryLazyRow('tail', `dtail_${day}`, day));
+    this.activeHourEntry = -1;
+    this.hours = HourIndex.visible(entries) ? entries : [];
     this.diaryDs.setRows(rows);
     log('memory_day_rows', `${day}:rows=${rows.length}:filtered=${shown.length}:${Date.now() - t0}ms`);
   }
@@ -7527,26 +7539,12 @@ export struct MemoryView {
     Column() {
       Row({ space: 0 }) {
         Text(row.clockStr)
-          .fontSize(13).fontWeight(FontWeight.Medium)
+          .fontSize(13).lineHeight(18).fontWeight(600)
           .fontColor(row.media ? AppColors.faint : (row.starred ? AppColors.primary : AppColors.sub))
           .width(58).padding({ top: 1 })
-        Column({ space: 3 }) {
-          Row({ space: 4 }) {
-            Text(row.title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
-            if (row.edited) {
-              Text('原话已改').fontSize(11).fontColor(AppColors.primary).maxLines(1)
-            }
-            if (row.starred) {
-              Text('★').fontSize(11).fontColor(AppColors.primary)
-            }
-            ForEach(row.cats, (c: CategoryCount) => {
-              Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
-                .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
-                .backgroundColor(categoryBackground(c.category))
-                .padding({ left: 6, right: 6, top: 1, bottom: 1 }).borderRadius(9).maxLines(1)
-            }, (c: CategoryCount) => `${c.category}_${c.count}`)
-          }.width('100%').alignItems(VerticalAlign.Center)
+        Column({ space: 2 }) {
+          EventTitle({ title: row.title, starred: row.starred,
+            edited: row.edited, categories: row.cats })
           if (row.summary !== '') {
             Text(row.summary).fontSize(12).fontColor(AppColors.sub).lineHeight(18)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
@@ -7693,6 +7691,11 @@ export struct MemoryView {
     }
     .layoutWeight(1).width('100%').scrollBar(BarState.Off)
     .cachedCount(3)
+    .onScrollIndex((start: number, end: number) => {
+      if (!this.hours.length) return;
+      const index = this.hours.findIndex((entry: HourEntry) => entry.index >= start);
+      this.activeHourEntry = index >= 0 && this.hours[index].index <= end ? index : -1;
+    })
   }
 
   /** 原版 ReviewSheet：底部抽屉里的完整当天回顾（一句话 + 全部栏目 + 复制全文）。 */
@@ -8905,7 +8908,7 @@ export struct MemoryView {
       // #226 对齐原版：页面占满整屏，底部留白放在各滚动内容末尾（bottomPad + 24），内容可穿过 Dock 胶囊。
       .padding({
       left: AppMetrics.pagePadding,
-      right: AppMetrics.pagePadding,
+      right: this.byDay && this.hours.length ? 40 : AppMetrics.pagePadding,
       top: this.titlePad
     })
     .width('100%')
@@ -8913,6 +8916,13 @@ export struct MemoryView {
     .backgroundColor(AppColors.bg)
     .alignItems(HorizontalAlign.Start)
 
+      if (this.byDay && this.hours.length > 0 && !this.isTodoMode()) {
+        Column() {
+          HourRail({ entries: this.hours, current: this.activeHourEntry,
+            onJump: (index: number) => { this.diaryScroller.scrollToIndex(index, false, ScrollAlign.START); } })
+        }.width('100%').height('100%').padding({ top: 150, right: 4, bottom: this.bottomPad + 20 })
+          .hitTestBehavior(HitTestMode.Transparent)
+      }
       if (this.reviewSheetOpen) {
         this.reviewOverlay()
       }

@@ -1,3 +1,5 @@
+import { AnswerText } from '../features/ask/AnswerText';
+import { plainAnswer } from '../features/ask/AnswerMarkdown';
 /**
  * 问问（Ask）页面（对齐原版 ui/ask/AskScreen.kt + AskHistoryScreen.kt）。
  *
@@ -24,7 +26,7 @@ import { ShellNav } from '../common/ShellNav';
 import { EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetStore } from '../common/ItemSheetStore';
 import { Ask, AskConv, AskMsg, AskSrc, ROLE_USER, ROLE_AI } from '../core/Ask';
-import { AskEngine, AskAnswer, MdLine, MdSpan } from '../core/AskEngine';
+import { AskEngine, AskAnswer } from '../core/AskEngine';
 import { AskFind } from '../core/AskFind';
 import { AskAction, AskActionApply, ACT_PENDING, ACT_DONE, ACT_CANCELLED, ACT_FAILED } from '../core/AskAction';
 import { MemoryStore } from '../core/MemoryStore';
@@ -65,28 +67,6 @@ function timeLine(ms: number): string {
 interface HistGroup {
   label: string;
   items: AskConv[];
-}
-
-/** 复制整段回答用纯文本（对齐原版 AnswerMarkdown.plain：去掉 Markdown 记号与上标角标）。 */
-function plainAnswer(text: string): string {
-  const lines: MdLine[] = AskEngine.mdLines(text);
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const ln: MdLine = lines[i];
-    if (ln.spans.length === 0) {
-      out.push('');
-      continue;
-    }
-    let s: string = '';
-    for (let j = 0; j < ln.spans.length; j++) {
-      const sp: MdSpan = ln.spans[j];
-      if (!sp.sup) {
-        s += sp.text;
-      }
-    }
-    out.push(ln.bullet ? `• ${s}` : s);
-  }
-  return out.join('\n').trim();
 }
 
 /**
@@ -467,8 +447,8 @@ export struct AskView {
     }
   }
 
-  private toggleSrcExpand(s: AskSrc): void {
-    const k: string = `${s.kind}-${s.id}-${s.ref}`;
+  private toggleSrcExpand(messageId: number, s: AskSrc): void {
+    const k: string = `${messageId}-${s.kind}-${s.id}-${s.ref}`;
     if (this.expandedSrc === k) {
       this.expandedSrc = '';
     } else {
@@ -722,40 +702,6 @@ export struct AskView {
     .margin({ top: 14 })
   }
 
-  @Builder
-  mdBody(m: AskMsg) {
-    Column({ space: 4 }) {
-      ForEach(AskEngine.mdLines(m.text), (ln: MdLine) => {
-        if (ln.spans.length === 0) {
-          Blank().height(4)
-        } else if (ln.bullet) {
-          Row({ space: 6 }) {
-            Text('•').fontSize(15).fontColor(AppColors.primary)
-            Text() {
-              ForEach(ln.spans, (sp: MdSpan) => {
-                Span(sp.text)
-                  .fontSize(sp.sup ? 11 : 15)
-                  .fontColor(sp.sup ? AppColors.primary : AppColors.text)
-                  .fontWeight(sp.bold ? FontWeight.Bold : FontWeight.Normal)
-              }, (sp: MdSpan, i: number) => `${i}-${sp.text.length}`)
-            }
-            .fontSize(15).lineHeight(24).layoutWeight(1)
-          }.width('100%').alignItems(VerticalAlign.Top)
-        } else {
-          Text() {
-            ForEach(ln.spans, (sp: MdSpan) => {
-              Span(sp.text)
-                .fontSize(sp.sup ? 11 : (ln.head ? 16 : 15))
-                .fontColor(sp.sup ? AppColors.primary : AppColors.text)
-                .fontWeight(sp.sup ? FontWeight.Normal : ((ln.head || sp.bold) ? FontWeight.Bold : FontWeight.Normal))
-            }, (sp: MdSpan, i: number) => `${i}-${sp.text.length}`)
-          }
-          .fontSize(15).lineHeight(24).width('100%')
-        }
-      }, (ln: MdLine, i: number) => `${m.id}_${i}_${ln.spans.length}`)
-    }.width('100%').alignItems(HorizontalAlign.Start)
-  }
-
   /** 出处行标题：原话/标记类 = 说话人 + 原话；兼容旧会话里带日期时间的 title，只保留说话人。 */
   private srcLabel(s: AskSrc): string {
     if (s.kind === 'line' || s.kind === 'mark') {
@@ -773,7 +719,7 @@ export struct AskView {
   }
 
   @Builder
-  sourceRow(s: AskSrc) {
+  sourceRow(messageId: number, s: AskSrc) {
     Column({ space: 0 }) {
       Row({ space: 8 }) {
         Text(`${s.ref}`).fontSize(11).fontWeight(FontWeight.Bold).fontColor(AppColors.primary)
@@ -787,9 +733,9 @@ export struct AskView {
       }.width('100%').alignItems(VerticalAlign.Center)
         .padding({ top: 6, bottom: 6 })
         .onClick(() => {
-          this.toggleSrcExpand(s);
+          this.toggleSrcExpand(messageId, s);
         })
-      if (this.expandedSrc === `${s.kind}-${s.id}-${s.ref}`) {
+      if (this.expandedSrc === `${messageId}-${s.kind}-${s.id}-${s.ref}`) {
         Column({ space: 6 }) {
           Text(s.quote !== '' ? `“${s.quote}”` : s.title)
             .fontSize(13).fontColor(AppColors.text).lineHeight(18).width('100%')
@@ -822,7 +768,7 @@ export struct AskView {
         Text(m.error).fontSize(15).fontColor(AppColors.danger).lineHeight(22).width('100%')
       } else if (m.text !== '') {
         Column() {
-          this.mdBody(m)
+          AnswerText({ value: m.text })
         }.width('100%')
       }
       if (m.streaming) {
@@ -842,7 +788,7 @@ export struct AskView {
           } else {
             Blank()
           }
-          Text(this.copiedId === m.id ? '✓ 已复制' : '复制')
+          Text(this.copiedId === m.id ? $r('app.string.ui_copied') : $r('app.string.ui_copy'))
             .fontSize(12).fontWeight(FontWeight.Medium)
             .fontColor(this.copiedId === m.id ? AppColors.success : AppColors.sub)
             .padding({ left: 12, right: 12, top: 5, bottom: 5 })
@@ -855,10 +801,10 @@ export struct AskView {
       if (m.srcs.length > 0) {
         Column({ space: 0 }) {
           Divider().color(AppColors.line).strokeWidth(0.5).margin({ top: 14, bottom: 10 })
-          Text('出处').fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium).fontColor(AppColors.faint).width('100%')
+          Text($r('app.string.ui_ask_sources')).fontSize(12).lineHeight(16).fontWeight(FontWeight.Medium).fontColor(AppColors.faint).width('100%')
             .padding({ bottom: 0 })
           ForEach(m.srcs, (s: AskSrc) => {
-            this.sourceRow(s)
+            this.sourceRow(m.id, s)
           }, (s: AskSrc) => `${m.id}-${s.kind}-${s.id}-${s.ref}`)
         }.width('100%').alignItems(HorizontalAlign.Start)
       }
