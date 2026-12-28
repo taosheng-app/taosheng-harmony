@@ -37,6 +37,14 @@ export class CaptureSwitch {
     return task;
   }
 
+  /** 系统暂停了采集器，复用原有串行队列；外放暂停或用户已停止时不再启动。 */
+  async resumeInterrupted(current: () => boolean): Promise<void> {
+    while (this.changing) await this.changing;
+    if (!current() || !this.accepting) return;
+    this.open = false;
+    await this.setPaused(false);
+  }
+
   close(): Promise<void> {
     this.closed = true;
     return this.setPaused(true);

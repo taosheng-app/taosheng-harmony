@@ -10,6 +10,7 @@
     {"name": "ui_pl_text_info", "value": "When speaker playback covers at least half a clip, keep the transcript out of events and reviews until you include it."},
     {"name": "ui_pl_all_info", "value": "Transcribe and summarize normally. Keep playback labels and existing safeguards against misattribution."},
     {"name": "ui_pl_system", "value": "Applies to confirmed speaker output. Headphones, mute and paused media do not trigger it. For TVs and other devices, use Environmental sounds."},
+    {"name": "ui_pl_mic_muted", "value": "Mic muted"},
     {"name": "ui_pl_held", "value": "Paused for playback"},
     {"name": "ui_pl_on", "value": "Speaker playback detected"},
     {"name": "ui_pl_mute", "value": "Media muted"},

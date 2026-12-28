@@ -89,6 +89,22 @@ export class Recorder implements CardInput {
   private seq: number = 0;
   private samples: number = 0;
   private mutedForPlayback: number = 0;
+  // 通话/其他应用抢占麦克风时的“静音打断 + 结束后自动恢复”状态。
+  // 静音模式下 readData 仍持续回调（系统给静音帧），时间轴不中断；真正的语音区分为零。
+  private systemMuted: boolean = false;
+  private mutedSince: number = 0;
+  private muteReason: string = '';
+  // 同一静音区间可能连续收到多次打断，恢复只对最新一次有效。
+  private muteRevision: number = 0;
+  private resumingRevision: number = -1;
+  private muteCount: number = 0;
+  private muteTotalMs: number = 0;
+  private mutedBySystemSamples: number = 0;
+  private interruptEvents: number = 0;
+  private muteMode: string = 'none';
+  /** 系统打断进入静音 / 恢复有声时回调（只报状态变化），供上层写缺口日志和看门狗联动。 */
+  onMicGap: (muted: boolean, atMs: number, gapMs: number, reason: string) => void =
+    (_muted: boolean, _atMs: number, _gapMs: number, _reason: string): void => {};
   private sinks: PcmSink[] = [];
   private firstSeq: Map<PcmSink, number> = new Map();
   // 采集回调必须零阻塞：readData 只把一块 20ms PCM 入队，真正的分发（落盘、VAD、统计）在
@@ -129,6 +145,135 @@ export class Recorder implements CardInput {
     this.capturer.on('readData', (buffer: ArrayBuffer) => {
       this.handle(buffer);
     });
+    const source = this.capturer;
+    source.on('audioInterrupt', (event: audio.InterruptEvent) => {
+      if (this.capturer === source && this.gate) this.onAudioInterrupt(event);
+    });
+    await this.configureInterruptMute();
+  }
+
+  /**
+   * 优先用 API 24+ 的独立音频会话策略：被打断时强制静音而不是停止，结束后系统恢复有声。
+   * 失败时回退 API 20+ 的 setWillMuteWhenInterrupted；两者都失败才保持旧行为（由看门狗兜底）。
+   * 必须在 start() 前调用，否则运行中修改策略不会立即生效。
+   */
+  private async configureInterruptMute(): Promise<void> {
+    const cap: audio.AudioCapturer | undefined = this.capturer;
+    if (!cap) {
+      return;
+    }
+    this.muteMode = 'none';
+    try {
+      const strategy: audio.AudioSessionStrategy = {
+        concurrencyMode: audio.AudioConcurrencyMode.CONCURRENCY_DEFAULT,
+      };
+      cap.setIndependentAudioSessionStrategy(strategy, audio.AudioSessionBehaviorFlags.MUTE_WHEN_INTERRUPTED);
+      this.muteMode = 'session_mute';
+      log('mic_mute_mode', this.muteMode);
+      return;
+    } catch (e) {
+      const err = e as BusinessError;
+      log('mic_mute_session_error', `${err.code}:${err.message}`);
+    }
+    try {
+      await cap.setWillMuteWhenInterrupted(true);
+      this.muteMode = 'will_mute';
+      log('mic_mute_mode', this.muteMode);
+    } catch (e) {
+      const err = e as BusinessError;
+      log('mic_mute_mode_error', `${err.code}:${err.message}`);
+    }
+  }
+
+  private onAudioInterrupt(event: audio.InterruptEvent): void {
+    const now: number = Date.now();
+    this.interruptEvents += 1;
+    log('mic_interrupt', `${this.interruptHintName(event.hintType)}:hint=${event.hintType}:` +
+      `force=${event.forceType}:event=${event.eventType}:mode=${this.muteMode}`);
+    if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_MUTE) {
+      this.beginSystemMute(now, 'mute');
+    } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_UNMUTE) {
+      if (this.muteReason === 'mute') this.endSystemMute(now, 'unmute');
+    } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
+      this.beginSystemMute(now, 'pause');
+    } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_RESUME) {
+      this.resumeFromPause(now);
+    } else if (event.hintType === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+      // STOP 是永久失去焦点（旧策略可能收到 STOP）。静音策略正常不应走到这里；
+      // 万一路由回退/失效收到 STOP，退出静音占位，让录音看门狗按真正的采集停顿处理。
+      if (this.systemMuted) {
+        this.endSystemMute(now, 'stop');
+      }
+      log('mic_interrupt_stop', this.muteMode);
+    }
+  }
+
+  private interruptHintName(hint: audio.InterruptHint): string {
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_MUTE) {
+      return 'MUTE';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_UNMUTE) {
+      return 'UNMUTE';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_PAUSE) {
+      return 'PAUSE';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_RESUME) {
+      return 'RESUME';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_STOP) {
+      return 'STOP';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_DUCK) {
+      return 'DUCK';
+    }
+    if (hint === audio.InterruptHint.INTERRUPT_HINT_UNDUCK) {
+      return 'UNDUCK';
+    }
+    return 'NONE';
+  }
+
+  private beginSystemMute(now: number, reason: string): void {
+    this.muteRevision++;
+    this.muteReason = reason;
+    if (this.systemMuted) return;
+    this.systemMuted = true;
+    this.mutedSince = now;
+    this.muteCount += 1;
+    log('mic_muted', `${reason}:${this.muteCount}:${this.muteMode}`);
+    this.onMicGap(true, now, 0, reason);
+  }
+
+  private endSystemMute(now: number, reason: string): void {
+    if (!this.systemMuted) {
+      return;
+    }
+    const gapMs: number = this.mutedSince > 0 ? Math.max(0, now - this.mutedSince) : 0;
+    this.systemMuted = false;
+    this.mutedSince = 0;
+    this.muteReason = '';
+    this.muteTotalMs += gapMs;
+    log('mic_unmuted', `${reason}:${gapMs}:${this.muteCount}`);
+    this.onMicGap(false, now, gapMs, reason);
+  }
+
+  /** PAUSE 模式下音频流会停在 STATE_PAUSED，收到 RESUME 后必须主动 start() 才会继续出帧。 */
+  private resumeFromPause(now: number): void {
+    const revision = this.muteRevision;
+    if (!this.systemMuted || this.muteReason !== 'pause' || this.resumingRevision === revision) return;
+    const gate = this.gate;
+    if (!gate || !this.running) {
+      this.endSystemMute(now, 'resume');
+      return;
+    }
+    this.resumingRevision = revision;
+    const current = (): boolean => this.gate === gate && this.muteRevision === revision && this.systemMuted;
+    gate.resumeInterrupted(current).then(() => {
+      if (current()) this.endSystemMute(Date.now(), 'resume');
+    }).catch((e: BusinessError) => {
+      log('mic_resume_error', `${e.code}:${e.message}`);
+      if (current()) this.endSystemMute(Date.now(), 'resume_error');
+    });
   }
 
   private handle(buffer: ArrayBuffer): void {
@@ -158,7 +303,11 @@ export class Recorder implements CardInput {
     // 半双工：手机自己在放（试听 / 会话回放）时，扬声器出来的声音本来就不是环境语音。
     // 这里直接把这一段替换成等长静音——时间轴不变，但 VAD、转写、声纹都看不到它，
     // 不会再有“自己的播放被重复记录”这种事后补救。
-    if (PlaybackStore.localPlaying()) {
+    // 通话占用时系统虽给静音流，应用侧再强制清零一次，确保回声/残留或异常帧都不会进 VAD 与转写。
+    if (this.systemMuted && !card) {
+      f32.fill(0);
+      this.mutedBySystemSamples += f32.length;
+    } else if (PlaybackStore.localPlaying()) {
       f32.fill(0);
       this.mutedForPlayback += f32.length;
     }
@@ -243,6 +392,13 @@ export class Recorder implements CardInput {
     this.pendingSamples = 0;
     this.draining = false;
     this.overrunSamples = 0;
+    this.systemMuted = false;
+    this.mutedSince = 0;
+    this.muteReason = '';
+    this.muteCount = 0;
+    this.muteTotalMs = 0;
+    this.mutedBySystemSamples = 0;
+    this.interruptEvents = 0;
     try {
       const device = this.capturer;
       const gate = new CaptureSwitch(() => AudioInputs.capture(device), async (): Promise<void> => {
@@ -311,6 +467,9 @@ export class Recorder implements CardInput {
   }
 
   async stop(): Promise<void> {
+    if (this.systemMuted) {
+      this.endSystemMute(Date.now(), 'stop');
+    }
     const wasRunning: boolean = this.running;
     this.running = false;
     const gate = this.gate;
@@ -360,5 +519,37 @@ export class Recorder implements CardInput {
 
   readCalls(): number {
     return this.seq;
+  }
+
+  inputMuted(): boolean {
+    return this.systemMuted && !this.usingCard;
+  }
+
+  isSystemMuted(): boolean {
+    return this.systemMuted;
+  }
+
+  muteInterruptMode(): string {
+    return this.muteMode;
+  }
+
+  muteInterruptCount(): number {
+    return this.muteCount;
+  }
+
+  mutedDurationMs(nowMs: number): number {
+    let total: number = this.muteTotalMs;
+    if (this.systemMuted && this.mutedSince > 0) {
+      total += Math.max(0, nowMs - this.mutedSince);
+    }
+    return total;
+  }
+
+  mutedSystemSamples(): number {
+    return this.mutedBySystemSamples;
+  }
+
+  interruptEventCount(): number {
+    return this.interruptEvents;
   }
 }

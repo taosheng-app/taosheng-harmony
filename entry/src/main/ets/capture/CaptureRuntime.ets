@@ -30,10 +30,15 @@ export class CaptureRuntime {
   private longTaskBusy: boolean = false;
 
   constructor(context: () => common.UIAbilityContext, activity: () => CaptureActivity,
-    autoLog: (key: string, value: string | number) => void) {
+    autoLog: (key: string, value: string | number) => void, bindMicGap: (rec: Recorder) => void) {
+    bindMicGap(this.keeperRecorder);
     this.context = context;
     this.activity = activity;
     this.autoLog = autoLog;
+  }
+
+  owns(rec: Recorder): boolean {
+    return this.keeperRecorder === rec;
   }
 
   get backgroundActive(): boolean {

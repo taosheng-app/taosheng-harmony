@@ -10,6 +10,7 @@
     {"name": "ui_pl_text_info", "value": "外放佔一半以上的錄音只轉成原話，不自動整理成事件或回顧。"},
     {"name": "ui_pl_all_info", "value": "照常轉寫和整理，保留外放標記和原有的防誤記處理。"},
     {"name": "ui_pl_system", "value": "只在系統能確認揚聲器正在發聲時生效。耳機、靜音和暫停播放不觸發。電視和其他設備的聲音請在「環境聲音」中設定。"},
+    {"name": "ui_pl_mic_muted", "value": "麥克風暫時靜音"},
     {"name": "ui_pl_held", "value": "外放暫停中"},
     {"name": "ui_pl_on", "value": "檢測到外放"},
     {"name": "ui_pl_mute", "value": "媒體已靜音"},

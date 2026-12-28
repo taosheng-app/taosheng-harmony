@@ -14,6 +14,7 @@ import { StarRec, Stars } from './Stars';
 import { DocIds } from './DocIds';
 import { DayThreadSource } from './DayThreadSource';
 import { EnvSound } from './EnvSound';
+import { Slicer } from './Coop';
 
 const DOW_SHORT: string[] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DOW_CN: string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -542,12 +543,15 @@ export class MemoryDocs {
     return { dailyPath: dp, dailyMd: daily, transcriptPath: tp, transcriptMd: tr };
   }
 
-  static buildCatalog(ctx: common.Context, flags: CatalogFlags, now: number = Date.now()): CatalogDoc[] {
+  static async buildCatalog(ctx: common.Context, flags: CatalogFlags, now: number = Date.now()): Promise<CatalogDoc[]> {
     const out: CatalogDoc[] = [];
     DocIds.ensure(ctx);
     if (!flags.byCategory) {
       return out;
     }
+    // 分类索引可能扫描多日历史。分片让出主线程，仅保留当前日期，避免缓存整年原话。
+    const slicer = new Slicer();
+    const cache = new CatalogDayCache(ctx);
     const all: DocItem[] = MemoryDocs.allDocItems(ctx);
     const today: string = dateOfMs(now);
     const cutoff: string = `${parseDay(today).getFullYear() - 1}-${pad2(parseDay(today).getMonth() + 1)}-${pad2(parseDay(today).getDate())}`;
@@ -558,9 +562,10 @@ export class MemoryDocs {
     const archiveDecisions: Map<string, string[]> = new Map<string, string[]>();
     const monthAgo: string = dateOfMs(now - 29 * 86400000);
     for (let i = 0; i < all.length; i++) {
+      await slicer.step();
       const it: DocItem = all[i];
-      const rows: TranscriptRow[] = MemoryStore.transcripts(ctx, it.day);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, it.day);
+      const rows = cache.rows(it.day);
+      const dg = cache.digest(it.day);
       const line: string = MemoryDocs.itemLine(it, it.day, dg.events, rows);
       if (it.category === '待办' || it.category === '约定' || it.category === '备忘' || it.kind === '我要做') {
         if (!it.done || (it.doneDay !== '' && it.doneDay >= monthAgo)) {
@@ -595,6 +600,8 @@ export class MemoryDocs {
       }
     }
     const stars: string[] = [];
+    const starsByDay = new Map<string, number>();
+    const starKeys = new Set<string>();
     const starRecs: StarRec[] = Stars.load(ctx);
     starRecs.sort((a: StarRec, b: StarRec): number => {
       if (a.day !== b.day) {
@@ -603,9 +610,12 @@ export class MemoryDocs {
       return a.from - b.from;
     });
     for (let i = 0; i < starRecs.length; i++) {
+      await slicer.step();
       const rec: StarRec = starRecs[i];
-      const rows: TranscriptRow[] = MemoryStore.transcripts(ctx, rec.day);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, rec.day);
+      starsByDay.set(rec.day, (starsByDay.get(rec.day) ?? 0) + 1);
+      starKeys.add(`${rec.day}:${rec.from}:${rec.to}`);
+      const rows = cache.rows(rec.day);
+      const dg = cache.digest(rec.day);
       let found: DigestEvent | undefined = undefined;
       for (let j = 0; j < dg.events.length; j++) {
         if (dg.events[j].from === rec.from && dg.events[j].to === rec.to) {
@@ -665,25 +675,15 @@ export class MemoryDocs {
     // - 日期 · N 件事 · 当日标题 · N 个重点 · 有当天文档时附 daily 链接
     const idx: string[] = [];
     for (let i = 0; i < 30; i++) {
+      await slicer.step();
       const d: string = dateOfMs(now - i * 86400000);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, d);
+      const dg = cache.digest(d);
       const es: DigestEvent[] = dg.events;
       const rv: ReviewDoc | undefined = Diary.load(ctx, d);
-      let sc: number = 0;
-      for (let s = 0; s < starRecs.length; s++) {
-        if (starRecs[s].day === d) {
-          sc++;
-        }
-      }
+      const sc = starsByDay.get(d) ?? 0;
       let top: string = '';
       for (let e = 0; e < es.length; e++) {
-        let starred: boolean = false;
-        for (let s = 0; s < starRecs.length; s++) {
-          if (starRecs[s].day === d && starRecs[s].from === es[e].from && starRecs[s].to === es[e].to) {
-            starred = true;
-            break;
-          }
-        }
+        const starred = starKeys.has(`${d}:${es[e].from}:${es[e].to}`);
         if (starred) {
           top = es[e].title;
           break;
@@ -749,5 +749,32 @@ export class MemoryDocs {
         readme.join('\n'), now),
     });
     return out;
+  }
+}
+class CatalogDayCache {
+  private ctx: common.Context;
+  private rowsDay?: string;
+  private digestDay?: string;
+  private transcripts: TranscriptRow[] = [];
+  private result?: DigestResult;
+
+  constructor(ctx: common.Context) {
+    this.ctx = ctx;
+  }
+
+  rows(day: string): TranscriptRow[] {
+    if (day !== this.rowsDay) {
+      this.transcripts = MemoryStore.transcripts(this.ctx, day);
+      this.rowsDay = day;
+    }
+    return this.transcripts;
+  }
+
+  digest(day: string): DigestResult {
+    if (!this.result || day !== this.digestDay) {
+      this.result = MemoryStore.loadDay(this.ctx, day);
+      this.digestDay = day;
+    }
+    return this.result;
   }
 }

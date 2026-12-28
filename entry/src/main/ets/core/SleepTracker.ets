@@ -154,6 +154,10 @@ export class SleepTracker implements PcmSink {
   /** 整夜响度点缓冲（5 秒一格），攒够 12 格写一次 env.jsonl。 */
   private envBuf: EnvPoint[] = [];
 
+  inputMuted(): boolean {
+    return this.active && this.recorder.inputMuted();
+  }
+
   isActive(): boolean {
     return this.active;
   }

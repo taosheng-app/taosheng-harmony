@@ -1,3 +1,4 @@
+import { reslept, isMorningWakeMinute, earlyWakeConfirmed } from '../capture/WakeWindow';
 import { EventTitle } from '../features/timeline/EventTitle';
 import { Access, Feature } from '../core/access/Access';
 import { UiLanguage } from '../i18n/UiLanguage';
@@ -141,7 +142,6 @@ const AUTO_SCREEN_CLUSTER_MS: number = 600000;
 const AUTO_WAKE_FAST_MS: number = 30000;
 // 拔电/拿起只在刚发生后 5 分钟内有效，避免整夜没充电时旧信号误停。
 const AUTO_WAKE_FRESH_MS: number = 5 * 60 * 1000;
-const AUTO_WAKE_MIN: number = 5 * 60;
 /** 手动开启的整夜记录，至少记满 30 分钟才允许“早上亮屏”自动收口，避免白天刚点就被停。 */
 const MANUAL_WAKE_MIN_MS: number = 30 * 60 * 1000;
 const AUTO_TICK_MS: number = 10000;
@@ -161,7 +161,6 @@ const AUTO_SUPPRESS_AFTER_DONE_MS: number = 6 * 3600 * 1000;
  *  这只是失控兜底，不是起床判定：正常起床由 WakeRules 证据（亮屏簇/拔电/拿起/醒满 30 分）收口，
  *  不再到点硬切——12-19 夜就是 6:00 窗口边界把已睡会话杀掉，误判成起床。 */
 const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
-
 /** "22:30" -> 1350；非法值返回 -1。 */
 function clockMinute(s: string): number {
   const p: string[] = s.trim().split(':');
@@ -339,6 +338,11 @@ interface HeartbeatRow {
   bg: boolean;
   screen: number;
   pmode: number;
+  muted: boolean;
+  muteMode: string;
+  muteGaps: number;
+  muteMs: number;
+  muteSamples: number;
 }
 
 class PageSink implements PcmSink {
@@ -674,7 +678,8 @@ export struct RecordView {
     (): CaptureActivity => {
       return { recording: this.recording, sleeping: this.sleeping, autoSleepOn: this.autoSleepOn };
     },
-    (key: string, value: string | number): void => this.autoLog(key, value)
+    (key: string, value: string | number): void => this.autoLog(key, value),
+    (rec: Recorder): void => this.bindMicGap(rec)
   );
   private sleepTracker: SleepTracker = new SleepTracker();
   private remTimer: number = -1;
@@ -777,6 +782,11 @@ export struct RecordView {
    * ② 收尾时把它当作真实起床时刻写进 meta，报告里的“起床 09:20”才对得上。
    */
   private morningWakeAt: number = 0;
+  /** 深夜（18:00–次日 05:00）待定起床：这一串醒来动作第一下的时刻（亮屏/拿起/拔电/本人说话）。
+   *  深夜只记 pending、不收尾；5 点后连续醒着满 45 分钟才按它倒推真实起床时间。 */
+  private earlyWakeAt: number = 0;
+  /** 待定起床这串动作最近一次证据时刻；熄屏且 15 分钟没新证据视为又睡着，清掉 pending。 */
+  private lastWakeEvidenceAt: number = 0;
   private batteryWarnAt: number = 0;
   /** 上一次被哪道门挡住：只在原因变化时落一条，避免 10 秒一次刷屏淹掉真事件。 */
   private autoGateLast: string = '';
@@ -799,6 +809,7 @@ export struct RecordView {
   private wdTimer: number = -1;
   private lastPcmAt: number = 0;
   private currentSink: PcmSink | undefined = undefined;
+  @State inputMuted: boolean = false;
   private recordingShared: boolean = false;
   private stateFile: RecordingStateFile | undefined = undefined;
   private mode: string = 'day';
@@ -877,15 +888,25 @@ export struct RecordView {
       }
       this.selfTalkWindowAt = now;
       this.selfTalkMs += d;
+      if (this.sleeping && this.sleepAuto && this.autoConfirmed) {
+        const stDate: Date = new Date(now);
+        if (isMorningWakeMinute(stDate.getHours() * 60 + stDate.getMinutes())) {
+          if (this.earlyWakeAt > 0) {
+            this.lastWakeEvidenceAt = now;
+          }
+        } else {
+          if (this.earlyWakeAt === 0) {
+            this.earlyWakeAt = Math.max(0, now - Math.min(this.selfTalkMs, AUTO_SELF_TALK_AWAKE_MS));
+          }
+          this.lastWakeEvidenceAt = now;
+        }
+      }
       log('sleep_self_talk', `${this.selfTalkMs}:${d}`);
     };
     this.sleepTracker.onSnore = (at: number): void => {
       // 重新打鼾 = 又睡着了：把“醒来”状态撤掉，这一夜继续。
       this.lastSnoreAt = at;
-      if (this.selfAwakeAt > 0 && at > this.selfAwakeAt) {
-        this.selfAwakeAt = 0;
-        this.selfTalkMs = 0;
-      }
+      this.clearWakeIfAsleep(at, true);
     };
     // #313 持久化自检：在真实沙箱用真实 SegmentSpoolWriter 模拟“说话中途进程被杀”，
 // 再走真实 recoverSpool 验证已确认片段回收为 WAV+pending、未确认片段丢弃；随后自清理测试文件。
@@ -1014,6 +1035,7 @@ export struct RecordView {
     Widget.flushDrops(ctx);
     this.publishWidget(true);
     this.widgetTimer = setInterval(() => {
+      this.refreshInputMute();
       this.tickWidget();
       // 首页主卡真实状态（转写/整理进度、已用时间、完成提示）跟着 1 秒表走；
       // 只在今天页可见或整理/转写在跑时更新，后台页签不空转重绘。
@@ -5816,6 +5838,7 @@ export struct RecordView {
         this.recorder = new Recorder();
         acquiring = this.recorder;
         this.recordingShared = false;
+        this.bindMicGap(this.recorder);
         await this.recorder.init();
         if (this.autoSleepOn) {
           // 常驻采集没起来时仍然让普通录音可用，但要如实告知：本轮的录音挂在私有
@@ -5844,7 +5867,7 @@ export struct RecordView {
       TabNav.markRecording(true);
       this.inputPlayback();
       CaptureMark.markActive(ctx, this.store.dir);
-      this.status = '录音中…';
+      this.status = this.recorder.isSystemMuted() ? '录音中（麦克风暂时静音）…' : '录音中…';
       LocationTracker.start(ctx).catch((e: Error) => {
         log('location_record_start_error', e.message);
       });
@@ -5995,6 +6018,7 @@ export struct RecordView {
       this.autoMotionSeenAt = r.at;
       if (r.kind === 'pickup') {
         this.autoPickupAt = r.at;
+        this.noteWakeEvidence(r.at, 'pickup');
         // 拿起手机是原版定“起床时间”的第一类证据，必须落盘；
         // 传感器连续帧报 pickup 由 markSignal 自己去重（5 秒内只记一次）。
         if (this.sleeping && this.sleepAuto) {
@@ -6034,6 +6058,78 @@ export struct RecordView {
       SleepStore.autoDebug(getContext() as common.UIAbilityContext, key, value);
     } catch (e) {
       log('sleep_auto_debug_error', `${e}`);
+    }
+  }
+
+  /** 给采集器挂上“通话静音/恢复”回调；常驻采集和独立录音都必须挂。 */
+  private noteWakeEvidence(at: number, source: string): void {
+    if (!this.sleeping || !this.sleepAuto || !this.autoConfirmed) return;
+    const date = new Date(at);
+    if (isMorningWakeMinute(date.getHours() * 60 + date.getMinutes())) {
+      if (this.earlyWakeAt === 0 && this.morningWakeAt === 0) {
+        this.morningWakeAt = at;
+        log('sleep_morning_evidence', `${at}:${source}`);
+      }
+    } else if (this.earlyWakeAt === 0) {
+      this.earlyWakeAt = at;
+      log('sleep_wake_pending', `${at}:${source}`);
+    }
+    this.lastWakeEvidenceAt = Math.max(at, this.lastWakeEvidenceAt);
+  }
+
+  private clearWakeIfAsleep(at: number, snoring: boolean): void {
+    if (!this.sleeping) return;
+    const last = Math.max(this.earlyWakeAt, this.lastWakeEvidenceAt, this.morningWakeAt,
+      this.selfAwakeAt, this.selfTalkWindowAt, this.morningScreenEnd, this.morningScreenFrom);
+    if (!reslept(at, last, snoring)) return;
+    log('sleep_wake_resleep', `${last}:${at}:${snoring ? 'snore' : 'quiet'}`);
+    this.earlyWakeAt = 0;
+    this.lastWakeEvidenceAt = 0;
+    this.morningWakeAt = 0;
+    this.morningScreenMs = 0;
+    this.morningScreenFrom = 0;
+    this.morningScreenEnd = 0;
+    this.selfAwakeAt = 0;
+    this.selfTalkMs = 0;
+    this.selfTalkWindowAt = 0;
+    this.autoPickupAt = 0;
+    this.autoUnplugAt = 0;
+  }
+
+  private refreshInputMute(): void {
+    const muted = this.recording ? this.recorder.inputMuted() : (this.sleeping && this.sleepTracker.inputMuted());
+    if (muted !== this.inputMuted) this.inputMuted = muted;
+  }
+
+  private bindMicGap(rec: Recorder): void {
+    rec.onMicGap = (muted: boolean, atMs: number, gapMs: number, reason: string): void => {
+      this.onRecorderMicGap(rec, muted, atMs, gapMs, reason);
+    };
+  }
+
+  private onRecorderMicGap(rec: Recorder, muted: boolean, atMs: number, gapMs: number,
+    reason: string): void {
+    this.refreshInputMute();
+    const active: boolean = rec === this.recorder;
+    const shared: boolean = this.capture.owns(rec);
+    if (muted) {
+      const detail: string = `${reason}:at=${atMs}:shared=${shared ? 1 : 0}:active=${active ? 1 : 0}`;
+      log('mic_gap_begin', detail);
+      this.autoLog('mic_gap_begin', detail);
+      if (active && this.recording && this.status === '录音中…') {
+        this.status = '录音中（麦克风暂时静音）…';
+      }
+      return;
+    }
+    const detail: string = `${reason}:gapMs=${gapMs}:shared=${shared ? 1 : 0}:active=${active ? 1 : 0}`;
+    log('mic_gap_end', detail);
+    this.autoLog('mic_gap_end', detail);
+    if (active && this.recording) {
+      // 静音期间 readData 可能暂时没有新帧；恢复瞬间重置看门狗基准，避免拿静音前的旧时刻误判卡死。
+      this.lastPcmAt = Date.now();
+      if (this.status.indexOf('录音中（麦克风暂时静音') === 0) {
+        this.status = '录音中…';
+      }
     }
   }
 
@@ -6516,7 +6612,8 @@ export struct RecordView {
         if (this.autoScreenOnSince === 0) {
           this.autoScreenOnSince = now;
         }
-        if (this.sleeping && minute >= AUTO_WAKE_MIN) {
+        this.noteWakeEvidence(now, 'screen');
+        if (this.sleeping && isMorningWakeMinute(minute)) {
           // 早晨亮屏按“簇”累计，对齐原版 WakeRules 的 CLUSTER=10 分钟：
           // 两段亮屏隔太久算另一次起床事件，重新计数。
           if (this.morningScreenEnd > 0 && now - this.morningScreenEnd > AUTO_SCREEN_CLUSTER_MS) {
@@ -6537,11 +6634,13 @@ export struct RecordView {
           this.morningScreenFrom = 0;
           this.morningScreenEnd = now;
         }
+        this.clearWakeIfAsleep(now, false);
       }
       // 正常作息：夜里充电，早上拔电。充电 true→false 才是醒来信号；
       // 不把“刚插上电”当醒来，也不要求用户早上先插电。
       if (this.autoLastCharging && !charging && this.sleeping) {
         this.autoUnplugAt = now;
+        this.noteWakeEvidence(now, 'unplug');
         log('sleep_auto_unplug', `${now}:${this.sleepTracker.current()?.id ?? ''}`);
         if (this.sleepAuto) {
           try {
@@ -6598,7 +6697,7 @@ export struct RecordView {
           // 保证白天手动开的小睡仍由人自己停。
           const curM: SleepSession | undefined = this.sleepTracker.current();
           const durM: number = curM !== undefined ? Math.max(0, now - curM.startMs) : 0;
-          if (screenOn && minute >= AUTO_WAKE_MIN &&
+          if (screenOn && isMorningWakeMinute(minute) &&
             this.morningScreenTotal() >= AUTO_SCREEN_ON_CANCEL_MS &&
             durM >= MANUAL_WAKE_MIN_MS) {
             log('sleep_manual_wake', `${durM}:${this.morningScreenTotal()}`);
@@ -6697,7 +6796,7 @@ export struct RecordView {
             this.autoStartedAt = now;
             const screenFor: number = this.autoScreenOnSince > 0 ? now - this.autoScreenOnSince : 0;
             // 早上亮屏且暂定已超半小时：按“早上醒来”收口，不能一直录到中午。
-            if (minute >= AUTO_WAKE_MIN && this.autoTentativeAt > 0 &&
+            if (isMorningWakeMinute(minute) && this.autoTentativeAt > 0 &&
               now - this.autoTentativeAt >= AUTO_EARLY_CANCEL_MS) {
               await this.stopSleep(false, '早上醒来');
               return;
@@ -6738,9 +6837,33 @@ export struct RecordView {
         // 之后 30 分钟内重新打鼾就继续这一夜，一直醒着才算起床收尾。
         if (this.selfAwakeAt === 0 && this.selfTalkMs >= AUTO_SELF_TALK_AWAKE_MS) {
           this.selfAwakeAt = now;
+          const talkWake: number = Math.max(0, now - Math.min(this.selfTalkMs, AUTO_SELF_TALK_AWAKE_MS));
+          if (isMorningWakeMinute(minute)) {
+            if (this.morningWakeAt === 0 && this.earlyWakeAt === 0) {
+              this.morningWakeAt = talkWake;
+            }
+          } else if (this.earlyWakeAt === 0) {
+            this.earlyWakeAt = talkWake;
+            this.lastWakeEvidenceAt = now;
+          }
           log('sleep_self_awake', `${this.selfTalkMs}:${now}`);
         }
-        if (this.selfAwakeAt > 0 &&
+        // 凌晨真起来（比如 3:30 起来加班没再睡）：深夜只记 pending 不收尾；
+        // 05:00 后仍连续醒着满 45 分钟（原版 WakeRules.EARLY_HOLD）才收尾，
+        // 并把起床时间倒推到那一串动作的第一下（3:30），而不是记成 5 点或中午。
+        if (isMorningWakeMinute(minute) && this.earlyWakeAt > 0) {
+          if (this.morningWakeAt === 0) {
+            this.morningWakeAt = this.earlyWakeAt;
+            log('sleep_morning_lookback', `${this.earlyWakeAt}:${now}`);
+          }
+          if (earlyWakeConfirmed(minute)) {
+            await this.stopSleep(false, '早上醒来');
+            return;
+          }
+          this.autoState = `检测到你已起床，正在确认并收尾（${fmtHm(this.morningWakeAt)}）`;
+          return;
+        }
+        if (isMorningWakeMinute(minute) && this.selfAwakeAt > 0 &&
           now - this.selfAwakeAt >= AUTO_AWAKE_FINISH_MS &&
           now - Math.max(this.lastSnoreAt, this.selfAwakeAt) >= AUTO_AWAKE_FINISH_MS) {
           await this.stopSleep(false, '本人已起床');
@@ -6748,24 +6871,24 @@ export struct RecordView {
         }
         // 原版有“拿起手机”取消；加速度计识别到 pickup 后，早上亮屏满 30 秒即停止。
         // 不管走哪条判据结束，只要早上出现“人醒了”的证据就先把真实起床时刻记下来。
-        if (screenOn && minute >= AUTO_WAKE_MIN && this.morningWakeAt === 0) {
+        if (screenOn && isMorningWakeMinute(minute) && this.morningWakeAt === 0 && this.earlyWakeAt === 0) {
           this.morningWakeAt = now;
           log('sleep_morning_evidence', `${now}`);
         }
         const pickedUp: boolean = this.autoPickupAt > 0 && now - this.autoPickupAt <= 5 * 60 * 1000;
-        if (screenOn && minute >= AUTO_WAKE_MIN && pickedUp &&
+        if (screenOn && isMorningWakeMinute(minute) && pickedUp &&
           this.autoScreenOnSince > 0 && now - this.autoScreenOnSince >= AUTO_WAKE_FAST_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
         }
         // 拿起手机，或夜里充电后早上拔电，都是醒来证据；亮屏满 30 秒即停止。
         const unplugged: boolean = this.autoUnplugAt > 0 && now - this.autoUnplugAt <= AUTO_WAKE_FRESH_MS;
-        if (screenOn && minute >= AUTO_WAKE_MIN && (pickedUp || unplugged) &&
+        if (screenOn && isMorningWakeMinute(minute) && (pickedUp || unplugged) &&
           this.autoScreenOnSince > 0 && now - this.autoScreenOnSince >= AUTO_WAKE_FAST_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
         }
-        if (screenOn && minute >= AUTO_WAKE_MIN &&
+        if (screenOn && isMorningWakeMinute(minute) &&
           this.morningScreenTotal() >= AUTO_SCREEN_ON_CANCEL_MS) {
           await this.stopSleep(false, '早上醒来');
           return;
@@ -6985,6 +7108,8 @@ export struct RecordView {
     this.selfAwakeAt = 0;
     this.lastSnoreAt = 0;
     this.morningWakeAt = 0;
+    this.earlyWakeAt = 0;
+    this.lastWakeEvidenceAt = 0;
     this.autoState = auto ? '自动睡眠暂定：20 分钟内别亮屏 / 拿起手机' : '';
     this.sleepStatus = auto ? '自动睡眠暂定：识别鼾声 / 咳嗽 / 梦话，20 分钟后确认' :
       '夜间监测中：识别鼾声 / 咳嗽 / 梦话，锁屏继续';
@@ -7094,6 +7219,8 @@ export struct RecordView {
     this.autoArmAt = 0;
     this.autoUnplugAt = 0;
     this.morningWakeAt = 0;
+    this.earlyWakeAt = 0;
+    this.lastWakeEvidenceAt = 0;
     this.autoStarting = false;
     this.autoState = this.recording ? '普通录音中：睡眠监测已停' : '';
     // #190：新结束的一夜立即成为作息学习样本（原版 Flow 在 Ready 后重算自动窗口）。
@@ -7285,8 +7412,11 @@ export struct RecordView {
       this.mode = newMode;
       this.writeState();
     }
+    const rowAt: number = Date.now();
+    const mutedNow: boolean = this.recorder.isSystemMuted();
+    const muteMs: number = this.recorder.mutedDurationMs(rowAt);
     const row: string = JSON.stringify({
-      at: Date.now(),
+      at: rowAt,
       seq: this.hbSeq,
       running: this.recording,
       session: this.store.dir,
@@ -7301,14 +7431,22 @@ export struct RecordView {
       bg: this.capture.backgroundActive,
       screen: screenOn,
       pmode: pmode,
+      muted: mutedNow,
+      muteMode: this.recorder.muteInterruptMode(),
+      muteGaps: this.recorder.muteInterruptCount(),
+      muteMs: muteMs,
+      muteSamples: this.recorder.mutedSystemSamples(),
     } as HeartbeatRow);
     try {
       const path: string = `${ctx.filesDir}/heartbeats.jsonl`;
       AtomicFile.appendLine(path, row);
       log('hb_seq', this.hbSeq);
-      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · 后台任务${this.capture.backgroundActive ? '在' : '缺'} · 看门狗${this.watchdogCount}`;
+      this.keepAlive = `充电${charging === 1 ? '中' : '否'} · 屏幕${screenOn === 1 ? '亮' : '灭'} · ` +
+        `后台任务${this.capture.backgroundActive ? '在' : '缺'} · 看门狗${this.watchdogCount}` +
+        (mutedNow ? ' · 通话暂静音' : '');
       log('hb_samples', this.recorder.totalSamples());
       log('hb_bg', this.capture.backgroundActive ? 1 : 0);
+      log('hb_muted', `${mutedNow ? 1 : 0}:${this.recorder.muteInterruptCount()}:${muteMs}`);
     } catch (e) {
       const err = e as BusinessError;
       log('hb_error', `${err.code}:${err.message}`);
@@ -7320,7 +7458,6 @@ export struct RecordView {
       return;
     }
     this.lastPcmAt = signalTime(this.lastPcmAt, Date.now());
-    const idleMs: number = Date.now() - this.lastPcmAt;
     if (Runtime.bgTaskLost) {
       Runtime.bgTaskLost = false;
       this.capture.resetLongTaskState();
@@ -7332,6 +7469,12 @@ export struct RecordView {
       this.lastPcmAt = Date.now();
       return;
     }
+    if (this.recorder.isSystemMuted()) {
+      // 通话等敏感场景下系统强制静音，这是静音打断的预期状态，不是麦克风卡死；
+      // 不累计看门狗、也不重建采集（重建会重新抢焦点，可能反过来打断通话）。
+      return;
+    }
+    const idleMs: number = Date.now() - this.lastPcmAt;
     if (idleMs > 12000) {
       this.watchdogCount += 1;
       log('watchdog_mic_stall_ms', idleMs);
@@ -7456,6 +7599,7 @@ export struct RecordView {
   private heroStateText(): string {
     if ((this.recording || this.sleeping) && this.playbackError) return UiLanguage.text($r('app.string.ui_pl_failed'));
     if ((this.recording || this.sleeping) && this.playbackPaused) return UiLanguage.text($r('app.string.ui_pl_held'));
+    if ((this.recording || this.sleeping) && this.inputMuted) return UiLanguage.text($r('app.string.ui_pl_mic_muted'));
     if (this.topicId > 0) {
       return this.topicHomeTitleUi();
     }

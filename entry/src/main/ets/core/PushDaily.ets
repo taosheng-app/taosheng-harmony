@@ -972,7 +972,7 @@ export class PushDaily {
       }
       // 分类汇总文件只由「整理结果」这次到点写；原话/专题/物品到点不重写，避免条数被裁成半套。
       if (!byDayLayout && wantRecords) {
-        const cats: CatalogDoc[] = MemoryDocs.buildCatalog(ctx, {
+        const cats: CatalogDoc[] = await MemoryDocs.buildCatalog(ctx, {
           starred: PushDaily.recordOn(fullSub, 'starred'),
           todos: PushDaily.recordOn(fullSub, 'todos'),
           ideas: PushDaily.recordOn(fullSub, 'ideas'),

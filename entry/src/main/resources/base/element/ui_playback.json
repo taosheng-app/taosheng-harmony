@@ -10,6 +10,7 @@
     {"name": "ui_pl_text_info", "value": "外放占一半以上的录音只转成原话，不自动整理成事件或回顾。"},
     {"name": "ui_pl_all_info", "value": "照常转写和整理，保留外放标记和原有的防误记处理。"},
     {"name": "ui_pl_system", "value": "只在系统能确认扬声器正在发声时生效。耳机、静音和暂停播放不触发。电视和其他设备的声音请在「环境声音」中设置。"},
+    {"name": "ui_pl_mic_muted", "value": "麦克风暂时静音"},
     {"name": "ui_pl_held", "value": "外放暂停中"},
     {"name": "ui_pl_on", "value": "检测到外放"},
     {"name": "ui_pl_mute", "value": "媒体已静音"},
