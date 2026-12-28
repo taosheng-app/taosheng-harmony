@@ -1,6 +1,7 @@
 import { Modules, Part } from '../core/modules/Modules';
 import { Access, Feature } from '../core/access/Access';
-import { SettingsTabs } from '../common/SettingsTabs';
+import { IntervalChoice } from '../features/settings/IntervalChoice';
+import { SettingsTabs, CompactSegments } from '../common/SettingsTabs';
 import { SpeechLimit } from '../common/official/ServiceChoices';
 import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
 import { isSettingsPanel, SettingsPanels } from './SettingsPanels';
@@ -50,7 +51,7 @@ import { MailPush, MailCfg, mailMissing, mailDefaults, mailReady } from '../core
 import { MailResult } from '../core/Smtp';
 import { Reminders } from '../core/Reminders';
 import { Sched } from '../core/Sched';
-import { Settings, AppFlags, DIGEST_INTERVAL_MIN, DIGEST_INTERVAL_MAX,
+import { Settings, AppFlags,
   PAUSE_MIN_OPTIONS } from '../core/Settings';
 import { NightWindow, SleepWindow, SleepWindows } from '../core/NightWindow';
 import { NightSchedule, NightCustomWindow } from '../core/NightSchedule';
@@ -174,7 +175,6 @@ const ENV_MEDIA_OPTS: EnvMediaOpt[] = [
 ];
 
 /** #241 原版 DigestTimingCard 选项。 */
-const DIGEST_INTERVAL_PRESETS: number[] = [15, 30, 60];
 const DIGEST_PAUSE_PRESETS: number[] = [5, 10, 20];
 const DIGEST_MAX_WAIT_PRESETS: number[] = [30, 60, 120];
 
@@ -333,10 +333,12 @@ export struct SettingsView {
   @State skillsOn: boolean[] = [true, true, true, false, false];
   // #242 整理技能完整页：列表 / 详情 / 编辑（内置与我的版本）
   @State skillList: SkillDef[] = [];
+  @State skillHistory: SkillStatus[] = [];
   @State skillDetailId: string = '';
   // #277 基础技能（时间线整理/每日回顾/问问）也可点开进一步设置（对齐原版 corePage）
   @State basicSkillId: string = '';
   @State basicSkillName: string = '';
+  @State basicPromptChanged: boolean = false;
   @State basicPromptView: string = '';
   @State basicPromptOpen: boolean = false;
   @State basicPromptText: string = '';
@@ -445,8 +447,6 @@ export struct SettingsView {
   @State asrWifiOnly: boolean = false;
   @State asrRealtime: boolean = true;
   @State asrIntervalMin: number = 15;
-  @State asrCustomOpen: boolean = false;
-  @State asrCustomInput: string = '';
   @State asrTesting: boolean = false;
   @State localBackend: string = '';
   private testVersion: number = 0;
@@ -1025,7 +1025,7 @@ export struct SettingsView {
     this.refreshNightPersonalUi();
     this.skillsOn = Skills.states(ctx);
     this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.optionalCount(ctx))]);
-    this.skillList = Skills.list(ctx);
+    if (this.page === 'skills') this.refreshSkillList();
     this.refreshNightWindowUi(ctx);
     this.pauseMin = AppFlags.pauseMin;
     this.locationOn = AppFlags.locationOn;
@@ -1039,8 +1039,6 @@ export struct SettingsView {
     this.asrWifiOnly = AppFlags.asrWifiOnly;
     this.asrRealtime = AppFlags.asrRealtime;
     this.asrIntervalMin = AppFlags.asrIntervalMin;
-    this.asrCustomOpen = !AppFlags.asrRealtime && AppFlags.asrIntervalMin !== 15 && AppFlags.asrIntervalMin !== 30;
-    this.asrCustomInput = this.asrCustomOpen ? `${AppFlags.asrIntervalMin}` : '';
     Nutstore.load(ctx);
     LocalSecrets.load(ctx);
     this.refreshAsrSummary(ctx);
@@ -1981,7 +1979,7 @@ export struct SettingsView {
     }
   }
 
-  private saveAsrWhen(realtime: boolean, interval: number, customOpen: boolean): void {
+  private saveAsrWhen(realtime: boolean, interval: number): void {
     const ctx = getContext() as common.UIAbilityContext;
     Settings.saveAsrRealtime(ctx, realtime);
     if (!realtime) {
@@ -1989,21 +1987,10 @@ export struct SettingsView {
     }
     this.asrRealtime = AppFlags.asrRealtime;
     this.asrIntervalMin = AppFlags.asrIntervalMin;
-    this.asrCustomOpen = customOpen;
-    this.asrCustomInput = customOpen ? `${AppFlags.asrIntervalMin}` : '';
     this.refreshAsrSummary(ctx);
     this.refreshMenuSummaries(ctx);
     this.msg = realtime ? '已设为实时转写：录完一段就转'
       : `已设为每 ${AppFlags.asrIntervalMin} 分钟转写一次（攒下的录音到点一批转）`;
-  }
-
-  private saveAsrCustomInterval(): void {
-    const n: number = parseInt(this.asrCustomInput.trim(), 10);
-    if (Number.isNaN(n) || n < 15 || n > 720) {
-      this.msg = '自定义转写间隔请填 15～720 之间的分钟数';
-      return;
-    }
-    this.saveAsrWhen(false, n, false);
   }
 
   private toggleNightParallel(ctx: common.UIAbilityContext, on: boolean): void {
@@ -2206,6 +2193,7 @@ export struct SettingsView {
   private refreshSkillList(): void {
     const ctx = getContext() as common.UIAbilityContext;
     this.skillList = Skills.list(ctx);
+    this.skillHistory = Skills.listStatus(ctx, this.skillList);
     this.skillsOn = Skills.states(ctx);
     this.skillLine = UiLanguage.text($r('app.string.ui_sm_skills'), [String(Skills.optionalCount(ctx))]);
   }
@@ -2258,12 +2246,12 @@ export struct SettingsView {
 
   private openBasicSkill(key: string): void {
     this.basicSkillId = key;
-    this.basicSkillName = key === 'review' ? '每日回顾' : (key === 'ask' ? '问问' : '时间线整理');
+    this.basicSkillName = UiLanguage.text(key === 'review' ? $r('app.string.ui_review') :
+      (key === 'ask' ? $r('app.string.ui_ask') : $r('app.string.ui_pr_facts')));
     this.basicPromptOpen = false;
     this.basicMsg = '';
     const ctx = getContext() as common.UIAbilityContext;
-    this.basicPromptView = Prompts.text(ctx, this.basicPromptId());
-    this.basicPromptText = this.basicPromptView;
+    this.loadBasicPrompt(ctx);
     this.scrollSubTop();
   }
 
@@ -2280,6 +2268,18 @@ export struct SettingsView {
     return 'digest';
   }
 
+  private loadBasicPrompt(ctx: common.UIAbilityContext): void {
+    const id = this.basicPromptId();
+    this.basicPromptView = Prompts.text(ctx, id);
+    this.basicPromptText = this.basicPromptView;
+    this.basicPromptChanged = Prompts.customized(ctx, id);
+  }
+
+  private editBasicPrompt(): void {
+    this.basicPromptText = this.basicPromptView;
+    this.basicPromptOpen = true;
+  }
+
   private basicSavePrompt(): void {
     const ctx = getContext() as common.UIAbilityContext;
     const err: string = Prompts.save(ctx, this.basicPromptId(), this.basicPromptText);
@@ -2287,9 +2287,8 @@ export struct SettingsView {
       this.basicMsg = `保存失败：${err}`;
       return;
     }
-    this.basicPromptView = Prompts.text(ctx, this.basicPromptId());
-    this.basicPromptText = this.basicPromptView;
-    this.basicMsg = '提示词已保存，下一次运行生效';
+    this.loadBasicPrompt(ctx);
+    this.basicMsg = UiLanguage.text($r('app.string.ui_pr_saved'));
   }
 
   private basicResetPrompt(): void {
@@ -2299,8 +2298,7 @@ export struct SettingsView {
       this.basicMsg = error;
       return;
     }
-    this.basicPromptView = Prompts.text(ctx, this.basicPromptId());
-    this.basicPromptText = this.basicPromptView;
+    this.loadBasicPrompt(ctx);
     this.basicMsg = '已恢复默认提示词';
   }
 
@@ -2867,7 +2865,8 @@ export struct SettingsView {
         n++;
       }
     }
-    return n === 0 ? '未设置' : `${n} 条`;
+    return n === 0 ? UiLanguage.text($r('app.string.ui_sm_none')) :
+      UiLanguage.text($r('app.string.ui_skills_rule_count'), [String(n)]);
   }
 
   private addRuleExample(ex: string): void {
@@ -3441,6 +3440,7 @@ export struct SettingsView {
     }
     if (e.page !== '') {
       this.page = e.page;
+      if (e.page === 'skills') this.refreshSkillList();
     }
   }
 
@@ -4320,7 +4320,7 @@ export struct SettingsView {
 
     SectionCard({ title: $r('app.string.ui_oc_service') }) {
       if (Modules.speechSources().length > 1) {
-        SettingsTabs({ titles: this.speechTitles(),
+        SettingsTabs({ neutral: true, titles: this.speechTitles(),
           selected: Modules.speechSources().indexOf(this.officialPreview ? ASR_OFFICIAL : this.asrSource),
           onSelect: (index: number) => this.serviceTab(index) })
       }
@@ -4636,66 +4636,8 @@ export struct SettingsView {
     // #244 P1 对齐原版 TranscriptScreen「什么时候转」：实时 / 15 / 30 / 自定义 + 只在 WiFi 下转写。
     SectionCard({ title: $r('app.string.ui_tag_when') }) {
       Text($r('app.string.ui_tag_timer')).fontSize(15).fontColor(AppColors.text).width('100%')
-      Row({ space: 6 }) {
-        Text('实时').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(this.asrRealtime ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(this.asrRealtime ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.saveAsrWhen(true, this.asrIntervalMin, false);
-          })
-        Text('15 分钟').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(!this.asrRealtime && !this.asrCustomOpen && this.asrIntervalMin === 15 ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(!this.asrRealtime && !this.asrCustomOpen && this.asrIntervalMin === 15 ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.saveAsrWhen(false, 15, false);
-          })
-        Text('30 分钟').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(!this.asrRealtime && !this.asrCustomOpen && this.asrIntervalMin === 30 ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(!this.asrRealtime && !this.asrCustomOpen && this.asrIntervalMin === 30 ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.saveAsrWhen(false, 30, false);
-          })
-        Text('自定义').fontSize(11).textAlign(TextAlign.Center).layoutWeight(1)
-          .fontColor(!this.asrRealtime && (this.asrCustomOpen || (this.asrIntervalMin !== 15 && this.asrIntervalMin !== 30))
-            ? AppColors.onAccent : AppColors.sub)
-          .backgroundColor(!this.asrRealtime && (this.asrCustomOpen || (this.asrIntervalMin !== 15 && this.asrIntervalMin !== 30))
-            ? AppColors.primary : AppColors.cardSoft)
-          .padding({ top: 7, bottom: 7 }).borderRadius(14)
-          .onClick(() => {
-            this.asrCustomOpen = true;
-            if (this.asrCustomInput === '') {
-              this.asrCustomInput = `${this.asrIntervalMin}`;
-            }
-          })
-      }.width('100%')
-      if (this.asrCustomOpen) {
-        Row({ space: 8 }) {
-          TextInput({ placeholder: '如 20', text: this.asrCustomInput })
-            .height(36).width(96).fontSize(13).type(InputType.Number)
-            .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-            .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-            .onChange((v: string) => {
-              this.asrCustomInput = v;
-            })
-          Text('分钟（15～720）').fontSize(11).fontColor(AppColors.sub).layoutWeight(1)
-          Button(!this.asrRealtime && this.asrIntervalMin === parseInt(this.asrCustomInput.trim(), 10) ? '已生效' : '保存').height(32).fontSize(12)
-            .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(16)
-            .onClick(() => {
-              this.saveAsrCustomInterval();
-            })
-        }.width('100%')
-        Text(this.asrCustomInput.trim() !== '' && (Number.isNaN(parseInt(this.asrCustomInput.trim(), 10))
-          || parseInt(this.asrCustomInput.trim(), 10) < 15 || parseInt(this.asrCustomInput.trim(), 10) > 720)
-          ? '请填 15～720 之间的数'
-          : '可填 15～720 分钟；间隔越短越及时，也越费电')
-          .fontSize(10).width('100%').lineHeight(15)
-          .fontColor(this.asrCustomInput.trim() !== '' && (Number.isNaN(parseInt(this.asrCustomInput.trim(), 10))
-            || parseInt(this.asrCustomInput.trim(), 10) < 15 || parseInt(this.asrCustomInput.trim(), 10) > 720)
-            ? AppColors.danger : AppColors.faint)
-      }
+      IntervalChoice({ speech: true, live: this.asrRealtime, minutes: this.asrIntervalMin,
+        onApply: (m: number) => { this.saveAsrWhen(m === 0, m === 0 ? this.asrIntervalMin : m); } })
       Text(this.asrRealtime
         ? '录完一段就上传转写，更及时，也更耗电和流量。'
         : `每 ${this.asrIntervalMin} 分钟把攒下的录音转写一次。`)
@@ -4991,44 +4933,17 @@ export struct SettingsView {
           this.openSettingsRoute('transcript');
         })
       Divider().color(AppColors.line)
-      SettingsTabs({ titles: [$r('app.string.ui_tag_intv'), $r('app.string.ui_tag_onclock')], selected: this.digestMode === 'time' ? 1 : 0,
+      CompactSegments({ detached: true, titles: [$r('app.string.ui_tag_intv'), $r('app.string.ui_tag_onclock')], selected: this.digestMode === 'time' ? 1 : 0,
         onSelect: (i: number) => {
           this.digestMode = i === 0 ? 'interval' : 'time';
           Settings.saveAutoDigestMode(getContext(this) as common.UIAbilityContext, this.digestMode);
         } })
       if (this.digestMode === 'interval') {
-        Row({ space: 8 }) {
-          Text($r('app.string.ui_tag_spacing')).fontSize(14).fontColor(AppColors.sub).width(104)
-          TextInput({ placeholder: '30', text: `${this.digestInterval}` })
-            .height(36).layoutWeight(1).fontSize(13).type(InputType.Number)
-            .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-            .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(10)
-            .onChange((v: string) => {
-              const n: number = Number.parseInt(v, 10);
-              if (Number.isNaN(n)) {
-                return;
-              }
-              this.digestInterval = Settings.clampInterval(n);
-              const ctx = getContext() as common.UIAbilityContext;
-              Settings.saveAutoDigestInterval(ctx, this.digestInterval);
-            })
-          Text('分钟').fontSize(12).fontColor(AppColors.sub)
-        }.width('100%')
-        Row({ space: 6 }) {
-          ForEach(DIGEST_INTERVAL_PRESETS, (m: number) => {
-            Button(`${m} 分钟`).layoutWeight(1).height(30).fontSize(11)
-              .backgroundColor(this.digestInterval === m ? AppColors.primary : AppColors.cardSoft)
-              .fontColor(this.digestInterval === m ? AppColors.onAccent : AppColors.sub).borderRadius(15)
-              .onClick(() => {
-                this.digestInterval = Settings.clampInterval(m);
-                const ctx = getContext() as common.UIAbilityContext;
-                Settings.saveAutoDigestInterval(ctx, this.digestInterval);
-                this.msg = `整理间隔：每 ${this.digestInterval} 分钟`;
-              })
-          }, (m: number) => `${m}`)
-        }.width('100%')
-        Text(`范围 ${DIGEST_INTERVAL_MIN}～${DIGEST_INTERVAL_MAX} 分钟。`)
-          .fontSize(10).fontColor(AppColors.faint).width('100%')
+        Text($r('app.string.ui_tag_spacing')).fontSize(14).fontColor(AppColors.text).width('100%')
+        IntervalChoice({ minutes: this.digestInterval, onApply: (minutes: number) => {
+          this.digestInterval = Settings.clampInterval(minutes);
+          Settings.saveAutoDigestInterval(getContext(this) as common.UIAbilityContext, this.digestInterval);
+        } })
         Text('整理要等转写完成；转写间隔比整理长时，以转写为准。')
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
         Text('按这次开始整理的时间计间隔；网络/超时失败会按 5、10、20 分钟…自动退避重试（最长不超过间隔），密钥或额度问题按设定间隔再试。')
@@ -5178,76 +5093,70 @@ export struct SettingsView {
 
   @Builder
   skillsListPage() {
-    SectionCard() {
-      Column({ space: 10 }) {
-        Text($r('app.string.ui_pr_basic')).fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
-        Column({ space: 8 }) {
-          this.skillBasicRow('时间线整理', '把说过的话整理成一件件事，并提取待办、灵感等', '一直开着', 'timeline')
-          this.skillBasicRow('每日回顾', '每晚把一天整理成一页回顾', '一直开着', 'review')
-          this.skillBasicRow('问问', '打字问你的记忆，回答附原话出处', '一直开着', 'ask')
-          Row({ space: 8 }) {
-            Column({ space: 2 }) {
-              Text($r('app.string.ui_rules')).fontSize(16).fontColor(AppColors.text)
-              Text('补充你自己的提取口径，比如哪些算待办、哪些不用记').fontSize(13).lineHeight(19).fontColor(AppColors.faint)
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Text(this.rulesSummary()).fontSize(11).fontColor(AppColors.sub)
-            Text('›').fontSize(15).fontColor(AppColors.faint)
-          }.width('100%')
-            .onClick(() => {
-              this.openSettingsRoute('rules');
-            })
-        }.width('100%').padding(12).backgroundColor(AppColors.cardSoft).borderRadius(14)
-
-        Text('技能').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
-          .margin({ top: 4 })
-        ForEach(this.skillList, (d: SkillDef) => {
-          Row({ space: 10 }) {
-            SkillIcon({ icon: d.icon, sizeVp: 36 })
-            Column({ space: 3 }) {
-              Row({ space: 6 }) {
-                Text(d.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-                if (d.origin === 'Mine') {
-                  Text('我的').fontSize(9).fontColor(AppColors.primary)
-                    .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-                    .backgroundColor(AppColors.primarySoft).borderRadius(6)
-                }
-              }.alignItems(VerticalAlign.Center)
-              Text(d.summary).fontSize(11).fontColor(AppColors.sub).lineHeight(16).maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(`${Skills.triggerText(d)} · ${d.fields.map((f: SkillFieldDef) => f.label).join('、')}`)
-                .fontSize(10).fontColor(AppColors.faint).lineHeight(15).maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: d.enabled })
-              .selectedColor(AppColors.primary)
-              .width(50).height(30)
-              .onChange((on: boolean) => {
-                if (on !== d.enabled) {
-                  this.skillSetEnable(d.id, on);
-                }
-              })
-          }.width('100%').padding(12).backgroundColor(AppColors.cardSoft).borderRadius(14)
-            .alignItems(VerticalAlign.Top)
-            .onClick(() => {
-              this.openSkillDetail(d.id);
-            })
-        }, (d: SkillDef) => `sk_${d.id}_${d.enabled ? 1 : 0}_${d.version}_${this.skillListMsg}`)
-
-        Button('＋ 新建技能').height(36).width('100%').fontSize(12)
-          .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(18)
-          .onClick(() => {
-            this.skillListMsg = '';
-            this.startSkillEdit('', true);
+    Text($r('app.string.ui_skills_lead')).fontSize(14).lineHeight(20).fontColor(AppColors.sub)
+      .width('100%').padding({ left: 4, right: 4, top: 2, bottom: 2 })
+    this.skillGroupTitle($r('app.string.ui_pr_basic'))
+    Column() {
+      this.skillBasicRow($r('app.string.ui_pr_facts'), $r('app.string.ui_pr_tl_body'), 'timeline', 'timeline')
+      this.skillBasicRow($r('app.string.ui_review'), $r('app.string.ui_pr_review_body'), 'review', 'review')
+      this.skillBasicRow($r('app.string.ui_ask'), $r('app.string.ui_pr_ask_body'), 'ask', 'chat')
+      this.skillBasicRow($r('app.string.ui_rules'), $r('app.string.ui_pr_hint'), 'rules', 'star')
+    }.width('100%').padding({ top: 4, bottom: 4 }).backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
+    this.skillGroupTitle($r('app.string.ui_skills_group'))
+    ForEach(this.skillList, (d: SkillDef, index: number) => {
+      Row({ space: 12 }) {
+        SkillIcon({ icon: d.icon, sizeVp: 44 })
+        Column() {
+          Row({ space: 6 }) {
+            Text(d.name).fontSize(16).lineHeight(22).fontWeight(600).layoutWeight(1).maxLines(2).fontColor(AppColors.text)
+            if (d.origin === 'Mine') {
+              Text($r('app.string.ui_skills_mine')).fontSize(9).fontColor(AppColors.primary)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .backgroundColor(AppColors.primarySoft).borderRadius(6)
+            }
+          }.alignItems(VerticalAlign.Center)
+          Text(d.summary).fontSize(13).fontColor(AppColors.sub).lineHeight(17).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text() {
+            Span(Skills.triggerText(d)).fontWeight(500)
+              .fontColor(d.enabled ? SkillTints.ink(d.icon, this.isDark) : AppColors.faint)
+            if (this.skillHistory[index]?.running) {
+              Span(' · ' + UiLanguage.text($r('app.string.ui_skills_running'))).fontColor(AppColors.sub)
+            } else if (this.skillHistory[index]?.lastRunAt > 0 && this.skillHistory[index].lastResult !== '') {
+              Span(' · ' + this.skillHistory[index].lastResult)
+                .fontColor(this.skillHistory[index].lastFailed ? AppColors.danger : AppColors.faint)
+            }
+          }.fontSize(13).margin({ top: 4 }).lineHeight(17).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: d.enabled })
+          .selectedColor(AppColors.primary)
+          .width(50).height(30)
+          .onChange((on: boolean) => {
+            if (on !== d.enabled) {
+              this.skillSetEnable(d.id, on);
+            }
           })
-        if (this.skillListMsg !== '') {
-          Text(this.skillListMsg).fontSize(11).fontColor(AppColors.primary).width('100%')
-        }
-        Text('也可以点进任一技能，“改卡片和设置”会复制一份我的版本再改，官方原版不动。')
-          .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(16)
-      }.width('100%').alignItems(HorizontalAlign.Start)
-    }
-  }
+      }.width('100%').padding({ left: 16, right: 14, top: 14, bottom: 14 })
+        .backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          this.openSkillDetail(d.id);
+        })
+    }, (d: SkillDef, index: number) => `sk_${d.id}_${this.skillHistory[index]?.lastRunAt}_${this.skillHistory[index]?.running}_${d.enabled ? 1 : 0}_${d.version}_${this.skillListMsg}`)
 
+    Button('＋ ' + UiLanguage.text($r('app.string.ui_new_skill'))).height(44).width('100%').fontSize(15)
+      .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(18)
+      .onClick(() => {
+        this.skillListMsg = '';
+        this.startSkillEdit('', true);
+      })
+    if (this.skillListMsg !== '') {
+      Text(this.skillListMsg).fontSize(11).fontColor(AppColors.primary).width('100%')
+    }
+    Text($r('app.string.ui_skills_copy'))
+      .fontSize(13).fontColor(AppColors.faint).width('100%').lineHeight(18).padding(4)
+  }
 
   /**
    * 基础技能详情（对齐原版 corePage）：
@@ -5257,27 +5166,30 @@ export struct SettingsView {
   basicSkillPage() {
     if (this.basicSkillId === 'review') {
       this.reviewPage()
-    }
-    if (this.basicSkillId !== 'review') {
+    } else {
       Text(this.basicSkillId === 'ask' ? $r('app.string.ui_pr_ask_help') : $r('app.string.ui_pr_line_help'))
-        .fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(21)
+        .fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(20).padding({ left: 4, right: 4 })
     }
-    Column({ space: 8 }) {
-      Row({ space: 8 }) {
-        Text($r('app.string.ui_pr_edit')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(AppColors.sub)
-        Blank()
-        Text(this.basicPromptOpen ? '收起' : '改 ›').fontSize(12).fontColor(AppColors.primary)
-          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
-          .onClick(() => {
-            this.basicPromptOpen = !this.basicPromptOpen;
-            if (this.basicPromptOpen) {
-              this.basicPromptText = this.basicPromptView;
-            }
-          })
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text($r('app.string.ui_pr_edit')).fontSize(16).lineHeight(22).fontWeight(600).fontColor(AppColors.text).layoutWeight(1)
+        if (this.basicPromptChanged) {
+          Text($r('app.string.ui_pr_user')).fontSize(12).fontColor(AppColors.primary)
+            .backgroundColor(AppColors.primarySoft).borderRadius(12).padding({ left: 8, right: 8, top: 2, bottom: 2 })
+        }
+        Text(this.basicPromptOpen ? $r('app.string.ui_bk_fold') : $r('app.string.ui_pr_change'))
+          .fontSize(14).fontColor(AppColors.primary)
       }.width('100%').alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          if (this.basicPromptOpen) this.basicPromptOpen = false;
+          else this.editBasicPrompt();
+        })
       if (!this.basicPromptOpen) {
-        Text(templateIntro(this.basicPromptId())).fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(20).maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column({ space: 4 }) {
+          Text(templateIntro(this.basicPromptId())).fontSize(13).fontColor(AppColors.faint).width('100%').lineHeight(18)
+          Text(this.basicPromptView).fontSize(14).fontColor(AppColors.sub).width('100%').lineHeight(20).maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%').onClick(() => { this.editBasicPrompt(); })
       } else {
         TextArea({ text: $$this.basicPromptText, placeholder: '写清楚要做什么、怎么整理、哪些不做' })
           .width('100%').height(190).fontSize(13).fontColor(AppColors.text)
@@ -5286,13 +5198,13 @@ export struct SettingsView {
             this.basicPromptText = v;
           })
         Row({ space: 10 }) {
-          Text('恢复默认').fontSize(12).fontColor(AppColors.sub).padding({ left: 12, right: 12, top: 7, bottom: 7 })
+          Text($r('app.string.ui_pr_revert')).fontSize(12).fontColor(AppColors.sub).padding({ left: 12, right: 12, top: 7, bottom: 7 })
             .backgroundColor(AppColors.cardSoft).borderRadius(15)
             .onClick(() => {
               this.basicResetPrompt();
             })
           Blank()
-          Text('保存提示词').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
+          Text($r('app.string.ui_save')).fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.onAccent)
             .padding({ left: 14, right: 14, top: 7, bottom: 7 }).backgroundColor(AppColors.primary).borderRadius(15)
             .onClick(() => {
               this.basicSavePrompt();
@@ -5302,7 +5214,7 @@ export struct SettingsView {
       if (this.basicMsg !== '') {
         Text(this.basicMsg).fontSize(11).fontColor(AppColors.primary).width('100%').lineHeight(16)
       }
-    }.width('100%').padding(14).backgroundColor(AppColors.card).borderRadius(20).alignItems(HorizontalAlign.Start)
+    }.width('100%').padding({ left: 18, right: 18, top: 16, bottom: 16 }).backgroundColor(AppColors.card).borderRadius(AppMetrics.cardRadius).alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -5886,19 +5798,33 @@ export struct SettingsView {
   }
 
   @Builder
-  skillBasicRow(title: string, sub: string, state: string, key: string) {
-    Row({ space: 8 }) {
-      Column({ space: 2 }) {
-        Text(title).fontSize(16).lineHeight(22).fontWeight(500).fontColor(AppColors.text)
-        Text(sub).fontSize(13).lineHeight(19).fontColor(AppColors.sub)
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Text(state).fontSize(12).fontColor(AppColors.sub)
-      Text('›').fontSize(15).fontColor(AppColors.faint)
-    }.width('100%').padding({ top: 9, bottom: 9 })
+  skillGroupTitle(title: Resource) {
+    Text(title).fontSize(13).lineHeight(17).fontWeight(500).fontColor(AppColors.sub)
+      .width('100%').padding({ left: 4, top: 6 })
+  }
+
+  @Builder
+  skillBasicRow(title: Resource, sub: Resource, key: string, icon: string) {
+    Row() {
+      SkillIcon({ icon: icon, sizeVp: 40 })
+      Column() {
+        Text(title).fontSize(16).lineHeight(22).fontWeight(600).fontColor(AppColors.text)
+        Text(sub).fontSize(13).lineHeight(17).fontColor(AppColors.sub).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1).margin({ left: 12, right: 4 })
+      Text(key === 'rules' ? this.rulesSummary() : $r('app.string.ui_pr_always')).fontSize(13).fontColor(AppColors.faint)
+      Text('›').fontSize(18).fontColor(AppColors.faint).margin({ left: 6 })
+    }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .clickEffect(AppMotion.press())
       .onClick(() => {
-        this.openBasicSkill(key);
+        if (key === 'rules') this.openSettingsRoute('rules');
+        else this.openBasicSkill(key);
       })
+    if (key !== 'rules') {
+      Row() {
+        Divider().color(AppColors.line).strokeWidth(0.5)
+      }.width('100%').padding({ left: 68 })
+    }
   }
 
   @Builder
@@ -7410,7 +7336,7 @@ export struct SettingsView {
               }
             }
             .width('100%')
-            .padding({ left: 16, right: 16, top: 10, bottom: 24 + this.bottomPad })
+            .padding({ left: 16, right: 16, top: this.page === 'skills' ? 8 : 10, bottom: 24 + this.bottomPad })
           }
           .width('100%')
           .height('100%')

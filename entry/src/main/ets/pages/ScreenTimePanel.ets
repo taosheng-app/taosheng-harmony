@@ -348,7 +348,7 @@ export struct ScreenTimePanel {
             }
           }
         }.width('100%').padding({ bottom: 32 + this.bottomPad })
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+      }.width('100%').layoutWeight(1).align(Alignment.TopStart).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: 16, right: 16 }).backgroundColor(AppColors.bg)
   }
 }

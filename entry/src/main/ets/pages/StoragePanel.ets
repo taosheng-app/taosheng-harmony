@@ -288,7 +288,7 @@ export struct StoragePanel {
               .onClick(() => { this.navigation.next('DataPage'); })
           }.padding(16).alignItems(HorizontalAlign.Start).width('100%').borderRadius(22).backgroundColor(AppColors.card)
         }.width('100%').padding({ bottom: 30 + this.bottomPad })
-      }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
     }.padding({ left: 16, right: 16 }).width('100%').height('100%').backgroundColor(AppColors.bg)
       .bindSheet($$this.open, this.sheet(), {
         height: SheetSize.FIT_CONTENT, showClose: false, dragBar: true, backgroundColor: AppColors.card,

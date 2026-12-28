@@ -1,9 +1,10 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { Modules, Part } from '../core/modules/Modules';
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { picker } from '@kit.CoreFileKit';
 import { AppColors, AppMetrics, SectionCard } from '../common/AppUi';
-import { SettingsTabs } from '../common/SettingsTabs';
+import { CompactSegments } from '../common/SettingsTabs';
 import { SettingsBar, SettingsNavigation } from '../common/SettingsBar';
 import { Backup } from '../core/Backup';
 import { BackupEntry, BackupHistory } from '../core/BackupHistory';
@@ -354,17 +355,23 @@ export struct BackupPanel {
 
   @Builder
   transfer() {
-    SectionCard({ title: $r('app.string.ui_bk_recent_title'), stacked: true }) {
-      Text(this.last > 0 ? BackupHistory.stamp(this.last) : UiLanguage.text($r('app.string.ui_bk_never')))
-        .fontColor(AppColors.text).fontWeight(600).fontSize(20).width('100%')
-      Row({ space: 12 }) {
-        Button($r('app.string.ui_bk_now')).fontSize(14).layoutWeight(1).fontColor(AppColors.onAccent)
-          .backgroundColor(AppColors.primary).height(42).onClick(() => { this.run(); })
+    SectionCard() {
+      Column({ space: 5 }) {
+        Row({ space: 6 }) {
+          Circle().width(8).height(8).fill(this.last > 0 ? AppColors.success : AppColors.faint)
+          Text($r('app.string.ui_bk_recent_title')).fontSize(16).lineHeight(22).fontWeight(600).fontColor(AppColors.text)
+        }
+        Text(this.last > 0 ? BackupHistory.stamp(this.last) : UiLanguage.text($r('app.string.ui_bk_never')))
+          .fontColor(AppColors.sub).fontSize(13).lineHeight(18)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+      Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
+        Button($r('app.string.ui_bk_now')).fontSize(14).fontColor(AppColors.onAccent)
+          .backgroundColor(AppColors.primary).height(38).padding({ left: 16, right: 16 }).onClick(() => { this.run(); })
           .enabled(!this.locked && (!this.cloud || this.connected))
         if (!this.cloud) {
-          Button($r('app.string.ui_bk_share')).fontSize(14).layoutWeight(1).fontColor(AppColors.primary)
-            .backgroundColor(AppColors.cardSoft).height(42).onClick(() => { this.requestExport(true); })
-            .enabled(!this.locked)
+          Button($r('app.string.ui_bk_share')).fontSize(14).fontColor(AppColors.primary)
+            .backgroundColor(AppColors.primarySoft).height(38).padding({ left: 16, right: 16 })
+            .onClick(() => { this.requestExport(true); }).enabled(!this.locked)
         }
       }.width('100%')
       if (this.cloud && !this.connected) {
@@ -512,7 +519,7 @@ export struct BackupPanel {
           }
         } else {
           if (Modules.has(Part.BackupCloud)) {
-            SettingsTabs({ titles: [$r('app.string.ui_bk_local'), $r('app.string.ui_bk_remote')], selected: this.cloud ? 1 : 0,
+            CompactSegments({ titles: [$r('app.string.ui_bk_local'), $r('app.string.ui_bk_remote')], selected: this.cloud ? 1 : 0,
               onSelect: (i: number) => this.chooseDestination(i === 1) }).enabled(!this.busy)
           }
           Scroll(this.listScroller) {
@@ -533,7 +540,7 @@ export struct BackupPanel {
                 this.options()
               }
             }.width('100%').padding({ bottom: 24 + this.bottomPad }).enabled(!this.busy && !this.panel)
-          }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+          }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
         }
       }.width('100%').height('100%').padding({ left: 16, right: 16 }).backgroundColor(AppColors.bg)
       if (this.panel !== '') {

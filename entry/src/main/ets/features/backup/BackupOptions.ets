@@ -1,3 +1,4 @@
+import { CompactSegments } from '../../common/SettingsTabs';
 import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { AppColors, SectionCard } from '../../common/AppUi';
@@ -116,6 +117,7 @@ export struct BackupPasswordForm {
 
 @Component
 export struct BackupSchedule {
+  private readonly limits: number[] = [3, 7, 30];
   @Prop connected: boolean = false;
   @Prop folder: boolean = false;
   @Prop @Watch('refresh') cloud: boolean = false;
@@ -150,7 +152,11 @@ export struct BackupSchedule {
     Column({ space: 12 }) {
       SectionCard() {
         Row({ space: 12 }) {
-          Text($r('app.string.ui_bk_every_night')).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
+          Column({ space: 3 }) {
+            Text($r('app.string.ui_bk_every_night')).fontSize(16).fontColor(AppColors.text).width('100%')
+            Text(this.cloud ? $r('app.string.ui_bk_cloud_copy') : this.folder ? $r('app.string.ui_bf_auto') : $r('app.string.ui_bk_local_auto'))
+              .width('100%').fontColor(AppColors.sub).fontSize(13).lineHeight(18)
+          }.layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.auto }).selectedColor(AppColors.primary)
             .enabled(!this.cloud || this.auto || (this.connected && Access.canUse(Feature.CloudSchedule)))
             .onChange((on: boolean) => {
@@ -159,31 +165,26 @@ export struct BackupSchedule {
               this.auto = on;
             })
         }.width('100%')
-        Text(this.cloud ? $r('app.string.ui_bk_cloud_copy') : this.folder ? $r('app.string.ui_bf_auto') : $r('app.string.ui_bk_local_auto'))
-          .width('100%').fontColor(AppColors.sub).fontSize(12).lineHeight(18)
         if (this.auto) {
           BackupAction({ title: $r('app.string.ui_bk_time'), action: this.at, onTap: () => { this.clock(); } })
         }
-        Divider().color(AppColors.line).strokeWidth(0.5)
+      }
+      SectionCard() {
         BackupAction({ title: this.cloud ? $r('app.string.ui_bk_cloud_restore') : $r('app.string.ui_bk_local_restore'),
           detail: $r('app.string.ui_bk_choose_point'), action: $r('app.string.ui_imp_now'), onTap: this.restore })
           .enabled(!this.cloud || this.connected)
       }
       if (!this.cloud || this.connected) {
         SectionCard({ title: $r('app.string.ui_bk_keep') }) {
-          Row({ space: 6 }) {
-            ForEach([3, 7, 30], (n: number) => {
-              Button(UiLanguage.text($r('app.string.ui_bk_keep_n'), [String(n)]))
-                .fontSize(13).fontColor(this.keep === n ? AppColors.onSelected : AppColors.sub)
-                .backgroundColor(this.keep === n ? AppColors.selected : AppColors.cardSoft)
-                .layoutWeight(1).height(36).onClick(() => {
-                  const ctx = getContext() as common.UIAbilityContext;
-                  if (this.cloud) Settings.saveCloudBackupKeep(ctx, n);
-                  else Settings.saveBackupKeep(ctx, n);
-                  this.keep = this.cloud ? AppFlags.cloudBackupKeep : AppFlags.backupKeep;
-                })
-            }, (n: number) => String(n))
-          }.width('100%')
+          CompactSegments({ detached: true,
+            titles: this.limits.map((n: number) => UiLanguage.text($r('app.string.ui_bk_keep_n'), [String(n)])),
+            selected: this.limits.indexOf(this.keep),
+            onSelect: (index: number) => {
+              const ctx = getContext() as common.UIAbilityContext;
+              if (this.cloud) Settings.saveCloudBackupKeep(ctx, this.limits[index]);
+              else Settings.saveBackupKeep(ctx, this.limits[index]);
+              this.keep = this.cloud ? AppFlags.cloudBackupKeep : AppFlags.backupKeep;
+            } })
           Text(this.cloud ? $r('app.string.ui_bc_keep') : $r('app.string.ui_bf_keep')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
         }
       }

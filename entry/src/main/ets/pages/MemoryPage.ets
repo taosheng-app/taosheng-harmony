@@ -4750,37 +4750,30 @@ export struct MemoryView {
   /** 原版三栏胶囊：待确认 / 进行中 / 已完成（有数量才带数字）。 */
   @Builder
   todoTabs() {
-    Row({ space: 8 }) {
-      Text(this.pendingTodos.length > 0 ? `待确认 ${this.pendingTodos.length}` : '待确认')
-        .fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor(this.todoMode === 2 ? AppColors.onSelected : AppColors.sub)
-        .backgroundColor(this.todoMode === 2 ? AppColors.selected : AppColors.card)
-        .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
-        .animation(AppMotion.colorParam())
-        .clickEffect(AppMotion.press())
-        .onClick(() => {
-          this.setTodoMode(2);
-        })
-      Text(this.visibleTodos().length > 0 ? `进行中 ${this.visibleTodos().length}` : '进行中')
-        .fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor(this.todoMode === 0 ? AppColors.onSelected : AppColors.sub)
-        .backgroundColor(this.todoMode === 0 ? AppColors.selected : AppColors.card)
-        .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
-        .animation(AppMotion.colorParam())
-        .clickEffect(AppMotion.press())
-        .onClick(() => {
-          this.setTodoMode(0);
-        })
-      Text('已完成').fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor(this.todoMode === 1 ? AppColors.onSelected : AppColors.sub)
-        .backgroundColor(this.todoMode === 1 ? AppColors.selected : AppColors.card)
-        .textAlign(TextAlign.Center).height(36).layoutWeight(1).borderRadius(18)
-        .animation(AppMotion.colorParam())
-        .clickEffect(AppMotion.press())
-        .onClick(() => {
-          this.setTodoMode(1);
-        })
-    }.width('100%').padding({ top: 4, bottom: 14 })
+    Scroll() {
+      Row({ space: 8 }) {
+        this.todoCapsule(2, $r('app.string.ui_todo_pending_tab'), this.pendingTodos.length)
+        this.todoCapsule(0, $r('app.string.ui_todo_ongoing_tab'), this.visibleTodos().length)
+        this.todoCapsule(1, $r('app.string.ui_todo_done_tab'), 0)
+      }
+    }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+      .width('100%').align(Alignment.Start).padding({ top: 4, bottom: 14 })
+  }
+
+  @Builder
+  todoCapsule(mode: number, title: Resource, count: number) {
+    Text() {
+      Span(title)
+      if (count > 0) {
+        Span(' ' + count.toString())
+      }
+    }.fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium).maxLines(1)
+      .fontColor(this.todoMode === mode ? AppColors.onSelected : AppColors.sub)
+      .backgroundColor(this.todoMode === mode ? AppColors.selected : AppColors.card)
+      .padding({ left: 16, right: 16, top: 8, bottom: 8 }).borderRadius(24)
+      .accessibilitySelected(this.todoMode === mode)
+      .animation(AppMotion.colorParam()).clickEffect(AppMotion.press())
+      .onClick(() => { this.setTodoMode(mode); })
   }
 
   /** 待确认栏：全部接受 N 条 / 全部忽略（两次确认）+ 最近按天分组 + 更早折叠（对齐原版 TodoScreen）。 */

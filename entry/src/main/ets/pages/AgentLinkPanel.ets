@@ -280,7 +280,7 @@ export struct AgentLinkPanel {
           }
           this.note($r('app.string.ui_al_reason'))
         }.width('100%').padding({ bottom: 44 + this.bottomPad })
-      }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
     }.width('100%').height('100%').padding({ left: 16, right: 16 }).backgroundColor(AppColors.bg)
   }
 }

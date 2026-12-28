@@ -1103,7 +1103,17 @@ export class Skills {
 
   static status(ctx: common.Context, id: string, now: number = Date.now()): SkillStatus {
     const d: SkillDef | undefined = Skills.byId(ctx, id);
-    const runs: SkillRunRec[] = Skills.runs(ctx);
+    return Skills.summarize(id, d, Skills.runs(ctx), now);
+  }
+
+  /** Share one history snapshot across the list instead of reading it once per card. */
+  static listStatus(ctx: common.Context, defs: SkillDef[]): SkillStatus[] {
+    const runs = Skills.runs(ctx);
+    const now = Date.now();
+    return defs.map((d: SkillDef) => Skills.summarize(d.id, d, runs, now));
+  }
+
+  private static summarize(id: string, d: SkillDef | undefined, runs: SkillRunRec[], now: number): SkillStatus {
     let lastRunAt: number = 0;
     let lastResult: string = '';
     let lastFailed: boolean = false;
