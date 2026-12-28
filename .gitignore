@@ -45,6 +45,8 @@ patch_build*.py
 
 # Large model binaries, generated intermediates and raw audio fixtures
 *.onnx
+*.q8
+entry/src/main/resources/rawfile/licenses/SenseVoiceSmall.txt
 *.om
 *.ms
 *.wav

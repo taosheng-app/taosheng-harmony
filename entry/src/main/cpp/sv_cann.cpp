@@ -1701,12 +1701,19 @@ std::string NpuInit(napi_env owner, const std::string &omDir, const std::string 
         }
     }
     if (!shortDir.empty()) {
-        // ArkTS releases its raw resource when npuInit returns. Give the
-        // background loader an independent descriptor with the same offset.
+        // ArkTS closes both descriptors on return. The short loader owns its copies.
         if (cpu.fd >= 0) {
             cpu.fd = dup(cpu.fd);
             if (cpu.fd < 0) {
                 LogI("sv_npu_bucket disabled dup_failed");
+                return "OK\t" + std::to_string(ms);
+            }
+        }
+        if (cpu.packFd >= 0) {
+            cpu.packFd = dup(cpu.packFd);
+            if (cpu.packFd < 0) {
+                close(cpu.fd);
+                LogI("sv_npu_bucket disabled pack_dup_failed");
                 return "OK\t" + std::to_string(ms);
             }
         }
@@ -1720,6 +1727,7 @@ std::string NpuInit(napi_env owner, const std::string &omDir, const std::string 
                 std::lock_guard<std::mutex> lk(gNpuShort.mu);
                 ok = gNpuShort.InitLocked(shortDir, tokensText, &se, &sms, cpu, true);
                 if (cpu.fd >= 0) close(cpu.fd);
+                if (cpu.packFd >= 0) close(cpu.packFd);
                 frames = gNpuShort.maxFrames;
                 if (ok && frames != 128) {
                     se = "frames:" + std::to_string(frames);
@@ -2418,8 +2426,8 @@ napi_value MakeString(napi_env env, const std::string &s)
 
 napi_value NpuInitNapi(napi_env env, napi_callback_info info)
 {
-    size_t argc = 7;
-    napi_value args[7] = {};
+    size_t argc = 11;
+    napi_value args[11] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     std::string omDir = argc >= 1 ? GetUtf8Arg(env, args[0]) : std::string();
     std::string tokensText = argc >= 2 ? GetUtf8Arg(env, args[1]) : std::string();
@@ -2427,11 +2435,18 @@ napi_value NpuInitNapi(napi_env env, napi_callback_info info)
     std::string shortDir = argc >= 4 ? GetUtf8Arg(env, args[3]) : std::string();
     kirin::q8::Base cpu;
     int64_t length = 0;
-    if (argc > 4 && (argc != 7 || napi_get_value_int32(env, args[4], &cpu.fd) != napi_ok ||
+    if (argc > 4 && ((argc != 7 && argc != 10) || napi_get_value_int32(env, args[4], &cpu.fd) != napi_ok ||
         napi_get_value_int64(env, args[5], &cpu.offset) != napi_ok ||
         napi_get_value_int64(env, args[6], &length) != napi_ok ||
         cpu.fd < 0 || length != kirin::q8::kBaseSize || cpu.offset < 0 || cpu.offset > INT64_MAX - length)) {
         return MakeString(env, "ERR\tbad_base");
+    }
+    if (argc == 10 && (napi_get_value_int32(env, args[7], &cpu.packFd) != napi_ok ||
+        napi_get_value_int64(env, args[8], &cpu.packOffset) != napi_ok ||
+        napi_get_value_int64(env, args[9], &length) != napi_ok ||
+        cpu.packFd < 0 || length != kirin::q8::PackSize() ||
+        cpu.packOffset < 0 || cpu.packOffset > INT64_MAX - length)) {
+        return MakeString(env, "ERR\tbad_pack");
     }
     if (omDir.empty() || tokensText.empty()) {
         return MakeString(env, "ERR\tbad_args");

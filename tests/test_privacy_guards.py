@@ -93,7 +93,7 @@ for p in ROOT.rglob("*"):
 check("P1 源码/文档无个人昵称、设备号与本机路径", not hits, f"{len(hits)} hits: {hits[:5]}")
 
 # 体积与危险二进制：不应有模型/音频/签名/构建缓存
-bad_ext = {".onnx", ".om", ".wav", ".ms", ".hap", ".har", ".jks", ".keystore", ".p12", ".p7b", ".cer", ".pem", ".key"}
+bad_ext = {".onnx", ".om", ".q8", ".wav", ".ms", ".hap", ".har", ".jks", ".keystore", ".p12", ".p7b", ".cer", ".pem", ".key"}
 bad_files = []
 large = []
 for p in ROOT.rglob("*"):

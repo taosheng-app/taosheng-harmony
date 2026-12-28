@@ -22,8 +22,8 @@ python3 -B scripts/check_hap.py
 
 输出文件为 `entry/build/default/outputs/default/entry-default-unsigned.hap`。检查其他包时给 `check_hap.py` 传入 HAP 路径。脚本读取包内的应用标识、主模块、卡片、arm64 运行库，对照下载清单逐个校验模型的长度和 SHA-256。
 
-- 默认下载 9 个模型相关文件和一段[涛声 Android 的 3 秒合成测试音](https://github.com/0xCoach/TaoSheng/blob/08ea8f92d9d82aa62e001fe92e6987870d6a42b9/app/src/main/assets/asr-test.wav)。模型覆盖 SenseVoice、Paraformer、说话人分段、环境声音、Silero VAD 和 CAM++。旧工程可单独执行 `python3 -B scripts/fetch_models.py --only asr-sample` 补齐自检样音。`--cache-dir` 指定压缩包缓存目录，已解压的文件放在模块的 `resources/rawfile` 下。下载异常时按需使用 `--only sensevoice` 等选项。
-- 只编译时可以省略模型下载，但这样的包不能用于本机识别验收。可选的麒麟 NPU 专用 OM 文件不在标准下载清单中。保留现有 CPU 路径。模型来源与许可见[第三方声明](../THIRD_PARTY_NOTICES.md)。
+- 默认准备 6 个模型、配套词表与标签、麒麟双档加速文件、许可和一段[涛声 Android 的 3 秒合成测试音](https://github.com/0xCoach/TaoSheng/blob/08ea8f92d9d82aa62e001fe92e6987870d6a42b9/app/src/main/assets/asr-test.wav)。模型覆盖 SenseVoice、Paraformer、说话人分段、环境声音、Silero VAD 和 CAM++。旧工程可单独执行 `python3 -B scripts/fetch_models.py --only asr-sample` 补齐自检样音。`--cache-dir` 指定压缩包缓存目录，已解压的文件放在模块的 `resources/rawfile` 下。下载异常时按需使用 `--only sensevoice` 等选项。
+- 只编译时可以省略模型下载，但这样的包不能用于本机识别验收。旧工程可以执行 `python3 -B scripts/fetch_models.py --only kirin` 补齐加速文件和许可。脚本读取固定版本的 14 个分片，先逐片校验，再按通用、短句的顺序合并并校验整体摘要。缓存位于 `--cache-dir` 下的 `q8-v1`。请将旧版 `.om` 文件留在资源目录外。模型来源与许可见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 - 模型、签名、个人配置和 HAP 保持在本机。Git 中的 `signingConfigs` 为空。构建成功后还需要单独签名，才能在真机上验证。
 
 ## 选择签名和设备

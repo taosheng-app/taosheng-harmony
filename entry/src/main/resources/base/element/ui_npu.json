@@ -2,20 +2,11 @@
   "string": [
     {"name": "ui_npu_cpu", "value": "CPU 模型随包提供，空闲 6 分钟后释放内存。"},
     {"name": "ui_npu_title", "value": "麒麟 NPU 加速"},
-    {"name": "ui_npu_hint", "value": "可选下载，建议使用 Wi-Fi。加速效果因机型而异，无法加载时继续使用 CPU。"},
-    {"name": "ui_npu_both", "value": "通用和短句模型已下载。请用下方样音查看实际使用的引擎。"},
-    {"name": "ui_npu_one", "value": "通用模型已下载。先测试样音，确认使用 NPU 后可选装短句加速。"},
-    {"name": "ui_npu_stop", "value": "暂停下载"},
+    {"name": "ui_npu_hint", "value": "通用和短句加速已内置。兼容设备会自动启用，其他设备使用 CPU。可用下方样音查看实际引擎。"},
     {"name": "ui_npu_auto", "value": "选择“自动”识别语言才能使用 NPU。"},
-    {"name": "ui_npu_space", "value": "空间不足。下载后需留出 2 GB 用于应用更新和录音。"},
-    {"name": "ui_npu_retry", "value": "下载或校验失败。重试会保留已验证的分片。"},
-    {"name": "ui_npu_short_legacy", "value": "下载短句加速 · 937 MB"},
-    {"name": "ui_npu_short", "value": "下载短句加速 · 4.8 MB"},
-    {"name": "ui_npu_base", "value": "下载通用模型 · 5.4 MB"},
-    {"name": "ui_npu_remove", "value": "移除 NPU 模型"},
-    {"name": "ui_npu_remove_short", "value": "只移除短句加速"},
-    {"name": "ui_npu_confirm", "value": "仅移除下载的模型和未完成的分片。录音和文字保留，下一次转写会使用剩余的模型。"},
-    {"name": "ui_npu_blocked", "value": "请先暂停下载，再重试移除。"},
+    {"name": "ui_npu_remove", "value": "移除旧版加速文件"},
+    {"name": "ui_npu_remove_short", "value": "仅移除旧版短句文件"},
+    {"name": "ui_npu_confirm", "value": "只移除旧版下载的文件。内置加速、录音和文字均会保留。"},
     {"name": "ui_npu_failed", "value": "部分文件移除失败，请稍后重试。"}
   ]
 }

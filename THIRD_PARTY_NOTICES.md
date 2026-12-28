@@ -34,7 +34,7 @@
 
 SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group. [原模型](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) · [FunASR 模型开源协议 v1.1 及 SenseVoiceSmall 说明](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md)。
 
-[麒麟离线 OM](https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU) 由 [a327173196](https://github.com/a327173196) 基于上述 sherpa-onnx 2024-07-17 版本转换和调优，使用静态 T404 与 T128 两种长度、七段切分及位置编码常量折叠。两组复用应用内词表，用户可独立选择下载。
+[麒麟离线 OM](https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU) 由 [a327173196](https://github.com/a327173196) 基于上述 sherpa-onnx 2024-07-17 版本转换和调优，使用静态 T404 与 T128 两种长度、七段切分及位置编码常量折叠。两组复用应用内词表。涛声加入末层兼容处理和权重复用，构建时将两档加速数据合并为 `kirin/sensevoice.q8`，与 `licenses/SenseVoiceSmall.txt` 一同放入应用资源。
 
 `entry/src/main/resources/rawfile/npu_om/` 与 `npu_om128/` 下的 `.om` 文件是针对特定麒麟设备离线转换的模型，不属于本仓库源码与默认下载内容；如自行生成或分发，请同时遵守原 SenseVoice / FunASR 模型的许可条款。
 

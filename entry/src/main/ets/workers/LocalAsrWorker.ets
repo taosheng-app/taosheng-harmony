@@ -170,11 +170,7 @@ let npuLoaded: boolean = false;
 let npuTried: boolean = false;
 let npuFailure: string = 'ineligible';
 const TOKENS_RAWFILE: string = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tokens.txt';
-/** 随包 NPU OM 清单（chunk0 为 PE 常量折叠版，chunk1..6 为 biasmask 版）；首次运行从 rawfile 复制到 filesDir/om。 */
-const NPU_OM_COUNT: number = 7;
-const NPU_OM_SIZES: number[] = [127646492, 126448359, 126448633, 126448633, 126448633, 126459740, 177876072];
-/** #259 T128 短帧桶（valid<=128，约 8s 内短句）：独立 rawfile/npu_om128，首启复制到 filesDir/om128，与 404 双模型常驻。 */
-const NPU_OM128_SIZES: number[] = [127028252, 126448359, 126448633, 126448633, 126448633, 126459740, 177876072];
+const KIRIN_RAWFILE: string = 'kirin/sensevoice.q8';
 
 interface RunOut {
   ok: boolean;
@@ -355,146 +351,52 @@ function npuEligible(): boolean {
   return Modules.has(Part.Npu) && initTier === TIER_SENSE_VOICE && cleanLang(initLang) === 'auto';
 }
 
-/** 确保 filesDir/om 下 7 个 OM 完整：缺失或大小不符时从随包 rawfile 复制（只做一次，耗时记日志）。 */
-function ensureNpuModels(ctx: Context): boolean {
-  const omDir: string = `${ctx.filesDir}/om`;
-  try {
-    if (!fileIo.accessSync(omDir)) {
-      fileIo.mkdirSync(omDir, true);
-    }
-  } catch (e) {
-    // 已存在时 accessSync 可能抛错，继续逐文件检查
-  }
-  let copied: number = 0;
-  const t0: number = Date.now();
-  for (let i = 0; i < NPU_OM_COUNT; i++) {
-    const dst: string = `${omDir}/sv_chunk${i}.om`;
-    const want: number = NPU_OM_SIZES[i];
-    let ok: boolean = false;
-    try {
-      if (fileIo.accessSync(dst)) {
-        const st: fileIo.Stat = fileIo.statSync(dst);
-        ok = st.size === want;
-      }
-    } catch (e) {
-      ok = false;
-    }
-    if (ok) {
-      continue;
-    }
-    const ct0: number = Date.now();
-    const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(`npu_om/sv_chunk${i}.om`);
-    if (bytes.byteLength !== want) {
-      log('local_asr_npu_om_bad_raw', `chunk${i}:${bytes.byteLength}!=${want}`);
-      return false;
-    }
-    const tmp: string = `${dst}.part`;
-    const f: fileIo.File = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC |
-      fileIo.OpenMode.READ_WRITE);
-    try {
-      fileIo.writeSync(f.fd, bytes.buffer);
-    } finally {
-      fileIo.closeSync(f);
-    }
-    fileIo.renameSync(tmp, dst);
-    copied++;
-    log('local_asr_npu_om_copy', `chunk${i}:${bytes.byteLength}:${Date.now() - ct0}ms`);
-  }
-  if (copied > 0) {
-    log('local_asr_npu_om_ready', `copied=${copied}:${Date.now() - t0}ms`);
-  }
-  // 清理调优期遗留的旧 OM/临时文件，避免占用空间；只动 om 目录内的已知旧文件名。
-  try {
-    const names: string[] = fileIo.listFileSync(omDir);
-    for (let j = 0; j < names.length; j++) {
-      const n: string = names[j];
-      const obsolete: boolean = n === 'sv_chunk0_cut.om' || n === 'tiny_new.om' ||
-        n === 'sv_chunk0.om.part' || n.indexOf('sv_chunk0_diag') === 0 || n.indexOf('sv_chunk0_new') === 0;
-      if (obsolete) {
-        try {
-          fileIo.unlinkSync(`${omDir}/${n}`);
-          log('local_asr_npu_om_removed', n);
-        } catch (e1) {
-        }
-      }
-    }
-  } catch (e2) {
-  }
-  return true;
-}
-
-/** #259 可选短帧桶：确保 filesDir/om128 下 7 个 T128 OM 完整，缺失时从 rawfile/npu_om128 复制。
- *  任何失败只记日志并返回空串——生产回退为纯 404，不影响原有 NPU 能力。 */
-function ensureNpuShortModels(ctx: Context): string {
-  const omDir: string = `${ctx.filesDir}/om128`;
-  try {
-    if (!fileIo.accessSync(omDir)) {
-      fileIo.mkdirSync(omDir, true);
-    }
-  } catch (e) {
-  }
-  let copied: number = 0;
-  const t0: number = Date.now();
-  for (let i = 0; i < NPU_OM_COUNT; i++) {
-    const dst: string = `${omDir}/sv_chunk${i}.om`;
-    const want: number = NPU_OM128_SIZES[i];
-    let ok: boolean = false;
-    try {
-      if (fileIo.accessSync(dst)) {
-        const st: fileIo.Stat = fileIo.statSync(dst);
-        ok = st.size === want;
-      }
-    } catch (e) {
-      ok = false;
-    }
-    if (ok) {
-      continue;
-    }
-    const ct0: number = Date.now();
-    try {
-      const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(`npu_om128/sv_chunk${i}.om`);
-      if (bytes.byteLength !== want) {
-        log('local_asr_npu128_bad_raw', `chunk${i}:${bytes.byteLength}!=${want}`);
-        return '';
-      }
-      const tmp: string = `${dst}.part`;
-      const f: fileIo.File = fileIo.openSync(tmp, fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC |
-        fileIo.OpenMode.READ_WRITE);
-      try {
-        fileIo.writeSync(f.fd, bytes.buffer);
-      } finally {
-        fileIo.closeSync(f);
-      }
-      fileIo.renameSync(tmp, dst);
-      copied++;
-      log('local_asr_npu128_copy', `chunk${i}:${bytes.byteLength}:${Date.now() - ct0}ms`);
-    } catch (e) {
-      const err = e as Error;
-      log('local_asr_npu128_copy_err', `chunk${i}:${err.message}`);
-      return '';
-    }
-  }
-  if (copied > 0) {
-    log('local_asr_npu128_ready', `copied=${copied}:${Date.now() - t0}ms`);
-  }
-  return omDir;
-}
-
 // Reject a mixed device graph before the short graph can start loading.
 // Only an explicit diagnostic request disables our own CPU recognizer.
 function engineFlags(): string {
   return initNpuFlags === '' ? 'nocompat,par,strictnpu' : initNpuFlags;
 }
 
-function initCompact(ctx: Context, tokens: string): string {
+// Prefer the signed bundle. Never mix a new pack with short shards left by an older app.
+function initLocalModels(ctx: Context, tokens: string): string {
+  const dir = ctx.filesDir + '/om';
+  const shortDir = ctx.filesDir + '/om128';
+  const manager = ctx.resourceManager;
   const path = TOKENS_RAWFILE.replace('tokens.txt', 'model.int8.onnx');
-  const shortDir = groupReady(ctx.filesDir, true, true) ? ctx.filesDir + '/om128' : '';
-  const raw = ctx.resourceManager.getRawFdSync(path);
+  let bundled = false;
   try {
-    return npuInit(ctx.filesDir + '/om', tokens, engineFlags(), shortDir, raw.fd, raw.offset, raw.length);
-  } finally {
-    ctx.resourceManager.closeRawFdSync(path);
+    const pack = manager.getRawFdSync(KIRIN_RAWFILE);
+    bundled = true;
+    try {
+      const base = manager.getRawFdSync(path);
+      try {
+        return npuInit(dir, tokens, engineFlags(), shortDir, base.fd, base.offset, base.length,
+          pack.fd, pack.offset, pack.length);
+      } finally {
+        manager.closeRawFdSync(path);
+      }
+    } finally {
+      manager.closeRawFdSync(KIRIN_RAWFILE);
+    }
+  } catch (e) {
+    // A rejected graph or an invalid base must go directly to the CPU recognizer.
+    if (bundled) throw e as Error;
   }
+
+  // Compatibility for installations with only the pre-bundle files.
+  if (groupReady(ctx.filesDir, false, true)) {
+    const base = manager.getRawFdSync(path);
+    try {
+      return npuInit(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, true) ? shortDir : '',
+        base.fd, base.offset, base.length);
+    } finally {
+      manager.closeRawFdSync(path);
+    }
+  }
+  if (groupReady(ctx.filesDir, false, false)) {
+    return npuInit(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, false) ? shortDir : '');
+  }
+  return 'ERR\tom_missing';
 }
 
 function ensureNpu(ctx: Context): boolean {
@@ -512,18 +414,12 @@ function ensureNpu(ctx: Context): boolean {
       log('local_asr_npu_init', npuFailure);
       return false;
     }
-    npuFailure = 'om_missing_or_invalid';
-    const compact = groupReady(ctx.filesDir, false, true);
-    if (!compact && !ensureNpuModels(ctx)) {
-      log('local_asr_npu_init', 'om_missing_in_package');
-      return false;
-    }
     npuFailure = 'tokens_unavailable';
     const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(TOKENS_RAWFILE);
     const tokensText: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
     npuFailure = 'init_failed';
-    const res: string = compact ? initCompact(ctx, tokensText) :
-      npuInit(ctx.filesDir + '/om', tokensText, engineFlags(), ensureNpuShortModels(ctx));
+    const res: string = initLocalModels(ctx, tokensText);
+    if (res === 'ERR\tom_missing') npuFailure = 'om_missing_or_invalid';
     log('local_asr_npu_init', `${res.length > 180 ? res.substring(0, 180) : res}:${Date.now() - t0}ms`);
     if (res.indexOf('OK\t') === 0) {
       npuLoaded = true;

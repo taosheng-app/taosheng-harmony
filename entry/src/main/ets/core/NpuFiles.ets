@@ -14,7 +14,7 @@ export function sized(path: string, shard: NpuShard): boolean {
   }
 }
 
-// Size is a presence check. Download and native initialization verify SHA-256 separately.
+// Size is a presence check. The bundled model has its own digest checks.
 export function groupReady(root: string, short: boolean, compact: boolean): boolean {
   const shards = compact ? (short ? Q8_SHORT : Q8_GENERAL) : (short ? SHORT : GENERAL);
   const prefix = directory(root, short) + '/sv_chunk';

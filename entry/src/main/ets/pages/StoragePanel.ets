@@ -116,13 +116,8 @@ export struct StoragePanel {
       primaryButton: { value: $r('app.string.ui_cancel'), action: () => {} },
       secondaryButton: { value: $r('app.string.ui_imp_remove'), fontColor: AppColors.danger, action: () => {
         this.open = false;
-        if (NpuPacks.busy) {
-          this.message = UiLanguage.text($r('app.string.ui_npu_blocked'));
-          return;
-        }
         const ctx = getContext(this) as common.UIAbilityContext;
         this.message = NpuPacks.remove(ctx.filesDir, shortOnly) ? '' : UiLanguage.text($r('app.string.ui_npu_failed'));
-        AppStorage.setOrCreate('npuRemoval', Date.now());
         this.refresh();
       } }
     });

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """下载涛声 HarmonyOS 本地模型到 entry/src/main/resources/rawfile/。
 
-模型文件体积较大（约 360 MB），不放进 Git 仓库。脚本只用 Python 标准库，
+模型文件体积较大（约 395 MB），不放进 Git 仓库。脚本只用 Python 标准库，
 所有文件下载完成后都按 SHA-256 校验；校验不过不会移动到正式目录。
 
 用法：
@@ -14,8 +14,7 @@
 说明：
   * 标准模型覆盖本地转写（SenseVoice CPU / Paraformer 轻量档）、说话人分段、
     声纹嵌入、静音检测（Silero VAD）和环境声音识别。
-  * 麒麟 NPU 的 .om 模型是特定机型的离线转换产物（体积大、与设备相关），
-    不在本脚本和仓库内；没有它们时 App 会自动回退到 CPU ONNX 模型。
+  * 麒麟两档加速数据在构建前合并，和共享的 SenseVoice 权重一起随包提供。
 """
 
 from __future__ import annotations
@@ -23,6 +22,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
+import re
+import tempfile
 import shutil
 import sys
 import tarfile
@@ -77,7 +78,33 @@ class DownloadGroup:
 ASR_SAMPLE = TargetFile("asr-test.wav", 96044, "9b88e316420b6b10365d5f8849a7af1d3b653de5f906a91d9ae6984d9e1ba842")
 SAMPLE_REV = "08ea8f92d9d82aa62e001fe92e6987870d6a42b9"
 
+KIRIN_REV = "82fbb034f90c1f7667849d54d4c70491967ad8ce"
+KIRIN_BASE = f"https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU/resolve/{KIRIN_REV}/q8-v1/"
+KIRIN = TargetFile("kirin/sensevoice.q8", 10125872,
+                   "64b8243d28980e05bc57c5da0ae07f323289d2695610e760ea804955494bd36f")
+KIRIN_LICENSE = TargetFile("licenses/SenseVoiceSmall.txt", 9525,
+                           "43e61671aac902b3b60ca4f86f66c0e2b682f1326140ff3a7a7f602b184d8f91")
+
+
+def kirin_shards() -> Iterable[TargetFile]:
+    """T404 then T128, each in native chunk order."""
+    manifest = (REPO_ROOT / "entry/src/main/ets/core/NpuManifest.ets").read_text(encoding="utf-8")
+    for frames, group in [(404, "Q8_GENERAL"), (128, "Q8_SHORT")]:
+        block = manifest.partition(f"const {group}: NpuShard[] = [")[2].partition("];")[0]
+        pins = re.findall(r"size: ([0-9]+), sha: '([a-f0-9]{64})'", block)
+        if len(pins) != 7:
+            raise ValueError(f"麒麟 {group} 清单不完整")
+        for i, (size, sha) in enumerate(pins):
+            yield TargetFile(f"{frames}/sv_chunk{i}.q8", int(size), sha)
+
+
 GROUPS: list[DownloadGroup] = [
+    DownloadGroup(
+        name="kirin",
+        title="麒麟通用和短句转写加速",
+        files=[KIRIN, KIRIN_LICENSE],
+        direct=[([KIRIN_BASE + "MODEL_LICENSE.md"], KIRIN_LICENSE)],
+    ),
     DownloadGroup(
         name="asr-sample",
         title="转写自检合成样音",
@@ -406,6 +433,26 @@ def extract_archive_member(archive: Path, suffix: str, dest: Path, target: Targe
         return False
 
 
+def assemble_kirin(dest: Path, cache: Path, force: bool) -> bool:
+    """Only publish a complete, verified pack. Individual shards stay outside rawfile."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as work:
+        temp = Path(work) / "pack"
+        with temp.open("wb") as out:
+            for shard in kirin_shards():
+                source = cache / "q8-v1" / shard.path
+                if force or not file_ok(source, shard):
+                    if not download_one([KIRIN_BASE + shard.path], source, shard.sha256, shard.size):
+                        return False
+                with source.open("rb") as src:
+                    shutil.copyfileobj(src, out)
+        if not file_ok(temp, KIRIN):
+            print("麒麟加速文件合并校验失败")
+            return False
+        temp.replace(dest)
+    return True
+
+
 def fetch_group(group: DownloadGroup, rawfile: Path, cache: Path, force: bool) -> bool:
     print(f"\n[{group.name}] {group.title}")
     missing = []
@@ -419,6 +466,11 @@ def fetch_group(group: DownloadGroup, rawfile: Path, cache: Path, force: bool) -
         return True
 
     missing_paths = {t.path for t in missing}
+
+    if KIRIN.path in missing_paths:
+        if not assemble_kirin(rawfile / KIRIN.path, cache, force):
+            return False
+        missing_paths.discard(KIRIN.path)
 
     # 1) 直接文件下载
     for urls, tf in group.direct:

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
+function issue({ bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage: m => sent.push(m) }
   const bytes = Buffer.alloc(44 + 3200)
@@ -11,11 +11,11 @@ function issue({ compact = false, shortReady = false, throws = false, flags = ''
   bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22)
   bytes.writeUInt32LE(16000, 24); bytes.writeUInt32LE(32000, 28); bytes.writeUInt16LE(2, 32)
   bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(bytes.length - 44, 40)
-  const worker = arkts('workers/LocalAsrWorker', ['NPU_OM_SIZES'], {
+  arkts('workers/LocalAsrWorker', [], {
     worker: { workerPort: port }, hilog: { info() {} }, TIER_SENSE_VOICE: 15,
     util: { TextDecoder: { create: () => ({ decodeToString: () => 'tokens' }) } },
     npuStatus: () => supported ? 'loaded=0' : 'ERR\tbackend_unavailable',
-    groupReady: (root, short, packed) => packed && compact && (!short || shortReady),
+    groupReady: (root, short, packed) => !missing && (packed === compact) && (!short || shortReady),
     npuInit(dir, tokens, flags, short, ...base) {
       calls.push(['init', dir, flags, short, ...base])
       if (throws) throw Error('bad descriptor')
@@ -33,7 +33,7 @@ function issue({ compact = false, shortReady = false, throws = false, flags = ''
     fileIo: {
       statSync(name) {
         if (name === 'wav') return { size: bytes.length }
-        return { size: worker.NPU_OM_SIZES[Number(name.match(/chunk(\d)/)[1])] }
+        throw Error('unexpected file access')
       },
       accessSync: name => !missing && !name.includes('om128'),
       mkdirSync() {}, listFileSync: () => [],
@@ -43,11 +43,17 @@ function issue({ compact = false, shortReady = false, throws = false, flags = ''
   })
   const context = { filesDir: 'local', resourceManager: {
     getRawFdSync(name) {
+      if (name === 'kirin/sensevoice.q8') {
+        if (!bundled) throw Error('no bundled pack')
+        calls.push(['open pack'])
+        return { fd: 22, offset: 512, length: 10125872 }
+      }
+      if (brokenBase) throw Error('bad CPU base')
       assert.match(name, /sense-voice-.*\/model\.int8\.onnx$/)
       calls.push(['open'])
       return { fd: 21, offset: 412, length: 239233841 }
     },
-    closeRawFdSync() { calls.push(['close']) },
+    closeRawFdSync(name) { calls.push([name.endsWith('.q8') ? 'close pack' : 'close']) },
     getRawFileContentSync(name) {
       if (!name.endsWith('tokens.txt')) throw Error('no model')
       return new Uint8Array(1)
@@ -113,4 +119,29 @@ test('production rejects mixed execution without suppressing application CPU fal
   const normal = issue({ compact: true, shortReady: true })
   assert.deepEqual(normal.calls[1].slice(0, 4), ['init', 'local/om', flags, 'local/om128'])
   assert.equal(normal.result.provider, 'npu')
+})
+
+test('signed bundle takes priority over existing files and closes both raw descriptors', () => {
+  for (const compact of [true, false]) {
+    const { calls, result } = issue({ bundled: true, compact })
+    assert.deepEqual(calls, [['open pack'], ['open'], ['init', 'local/om', flags, 'local/om128',
+      21, 412, 239233841, 22, 512, 10125872], ['close'], ['close pack'], ['npu']])
+    assert.equal(result.provider, 'npu')
+  }
+  const clean = issue({ bundled: true, missing: true })
+  assert.equal(clean.result.provider, 'npu')
+  assert.equal(clean.calls[2].length, 10)
+})
+
+test('bundle failure does not try older graphs or leak raw descriptors', () => {
+  for (const options of [{ throws: true }, { reject: 'ERR\tload_fail@0' }, { brokenBase: true }]) {
+    const { calls, result } = issue({ bundled: true, ...options })
+    assert.equal(result.provider, 'cpu')
+    assert.equal(calls.filter(c => c[0] === 'init').length, options.brokenBase ? 0 : 1)
+    assert.deepEqual(calls.slice(-2), [['close pack'], ['cpu']])
+    if (!options.brokenBase) assert.deepEqual(calls.at(-3), ['close'])
+  }
+  for (const options of [{ tier: 14 }, { lang: 'en' }, { supported: false }]) {
+    assert.deepEqual(issue({ bundled: true, ...options }).calls, [['cpu']])
+  }
 })

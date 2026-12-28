@@ -21,12 +21,17 @@
 ## 3. 本地 ASR 与麒麟 NPU（可选加速）
 
 - 默认路径是 CPU ONNX（sherpa-onnx SenseVoice / Paraformer 等）；CPU 小模型不随仓库分发，由 `scripts/fetch_models.py` 下载校验。
-- 麒麟生产转写走 CANN Kit / HiAI 的离线 OM（`OH_NN*`，设备名通常为 `HIAI_F`），模型被拆为固定形状 chunk（如 404 帧、运行时上限 23.5s）。OM 依赖特定机型/固件并体积极大，不在仓库分发；缺少时本地转写必须自动回退 CPU，不能静默失败。
-- 设置 → 语音转写 → 本地 → 自动识别。检测到 HIAI_F 后显示可选下载。应用按需从[魔搭](https://modelscope.cn/models/OpenRecode/SenseVoiceSmall-Kirin-NPU)取通用模型和可选短句加速，每个分片先下载到临时文件，经长度与内置 SHA-256 校验后再改名。重试复用已验证分片。下载后预留 2 GB 给更新和录音，模型不参与备份。设置 → 存储空间 → 离线模型可移除短句加速或两组模型。下一次转写按当前模型重新选择引擎。
-- 新下载使用 `q8-v1`。通用约 5.4 MB，短句另加约 4.8 MB。两者共用随包的 SenseVoice INT8 权重。加载时逐片还原浮点 OM 并核验摘要，应用不写出完整 OM。设备驱动决定运算精度和内存占用。旧版完整 OM 可继续使用，旧版短句包与原通用包配套。若要换用小包，先在存储空间移除旧的 NPU 模型，再重新下载。
-- 复现加速文件需要 Python、NumPy 和 ONNX。运行 `python3 scripts/kirin_q8.py <含两个原始OM目录的路径> <model.int8.onnx路径> <仓库外输出目录>`。脚本检查输入摘要、量化参数、图分片和还原结果。打包时保留基础 ONNX 的直接读取能力。
-- 社区原版只在华为 YEW-AL80、Kirin 8020A、HarmonyOS 7.0.0.130 验证。HIAI_F 表示设备提供后端，加载成功与实际使用需分别确认。先用通用模型运行样音，再决定是否下载短句加速。
-- 如需随包验证，基础包为 `resources/rawfile/npu_om/sv_chunk0.om` 至 `sv_chunk6.om`（T404，937,776,562 字节），支持全部句长，超长录音分段。可选的 `npu_om128/` 使用相同文件名（T128，937,158,322 字节），仅优化短句。词表与标准 SenseVoice 包共用。使用 `python3 scripts/check_hap.py --npu-sha256 SHA256SUMS` 核对原始提供者的校验清单，行格式为 `<64 位 SHA-256>  npu_om/sv_chunk0.om`。大小相同不能证明两个文件相同。工具不上传或下载任何文件。
+- 麒麟转写使用 CANN Kit / HiAI 的离线 OM。通用档 T404 和短句档 T128 各有 7 个分片，由模型准备脚本合并为 `kirin/sensevoice.q8`，共 10,125,872 字节。安装后即可使用，手机无需另外下载。设置里的样音显示本次实际选择的引擎。
+- 应用直接读取签名包内的加速数据和 SenseVoice INT8 权重，逐片在内存中还原浮点 OM 并校验摘要。两个资源都必须使用 ZIP 存储模式。短句线程独立持有文件描述符，通用档可先开始转写。执行精度和内存占用受设备驱动影响。
+- 应用优先使用内置文件。旧版下载不参与备份，可以在设置的存储空间中单独移除。只有无法打开内置加速资源时才查找旧文件，同一次初始化使用同一格式的两档。设备拒绝编译时不再尝试旧模型。
+- 复现加速分片需要 Python、NumPy 和 ONNX。运行 `python3 scripts/kirin_q8.py <含两个原始OM目录的路径> <model.int8.onnx路径> <仓库外输出目录>`。脚本检查输入摘要、量化参数、图分片和还原结果。构建时使用固定版本的分片，使用 `python3 -B scripts/check_hap.py <HAP路径>` 核对整包。
+- 可在主机上从实际 HAP 文件偏移还原两档并验证 14 个分片。以下检查不需要设备，Linux 主机编译时另加 `-lcrypto`。实际引擎和耗时仍需真机核实。
+
+```sh
+c++ -O2 -std=c++17 -Ientry/src/main/cpp tests/kirin_bundle_host.cpp -o "$TMPDIR/kirin_bundle_host"
+python3 -B tests/test_npu_package.py --native "$HAP" "$TMPDIR/kirin_bundle_host"
+```
+
 - 日常使用选择本地 SenseVoice 和自动识别说话语言。显式语种、轻量中文、模型缺失或设备不兼容均保留 CPU 路径。界面测试使用随包的合成样音，显示本次实际返回的推理后端。
 - 默认编译逐片要求 NPU 独占且不允许驱动混合回退。若通用模型不满足要求，工作线程直接改用随包 CPU 模型，不再加载短句档。若仅短句档失败，仍使用通用档。这样可以避免混合执行耗时过长和双档同时加载时的内存峰值。
 - 仅在隔离的内部验收构建开启现有调试钩子，冷启动执行 `hdc shell aa start -b app.resound.hmos -a EntryAbility --ps localtest npu_verify`。`npu_verify` 用固定样音，要求各分片请求并读回仅选 NPU 和禁用回退的编译选项，拦截工作线程的 CPU 兜底。查看本次 `npu_verify`、`sv_npu_route` 和 `local_asr_done`，核对耗时、结果与同一样音 CPU 文本。缺设备、模型、加载失败、推理失败、空文本均不得判通过。调试钩子在公开构建中保持关闭。
