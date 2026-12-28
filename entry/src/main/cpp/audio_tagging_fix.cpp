@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -392,6 +393,18 @@ napi_value AudioTaggingAcceptWaveformNapi(napi_env env, napi_callback_info info)
     return undefined;
 }
 
+// 部分设备的分类器会把接近零的概率算成 -2^-24，导致上层误判标签缺失。
+// 只修正这个舍入范围，其他异常值保持原样，交给调用方做完整性校验。
+constexpr float AudioEventProbability(float value)
+{
+    constexpr float tolerance = std::numeric_limits<float>::epsilon() / 2;
+    return value < 0 && value >= -tolerance ? 0.0f : value;
+}
+
+static_assert(AudioEventProbability(-0x1p-24f) == 0.0f);
+static_assert(AudioEventProbability(-0x1p-23f) < 0.0f);
+static_assert(AudioEventProbability(0x1p-24f) == 0x1p-24f);
+
 napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
 {
     size_t argc = 3;
@@ -436,7 +449,7 @@ napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
         napi_value prob = nullptr;
         napi_create_string_utf8(env, events[i]->name == nullptr ? "" : events[i]->name, NAPI_AUTO_LENGTH, &name);
         napi_create_int32(env, events[i]->index, &index);
-        napi_create_double(env, static_cast<double>(events[i]->prob), &prob);
+        napi_create_double(env, AudioEventProbability(events[i]->prob), &prob);
         napi_set_named_property(env, obj, "name", name);
         napi_set_named_property(env, obj, "index", index);
         napi_set_named_property(env, obj, "prob", prob);
