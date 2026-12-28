@@ -14,6 +14,7 @@ import { StarRec, Stars } from './Stars';
 import { DocIds } from './DocIds';
 import { DayThreadSource } from './DayThreadSource';
 import { EnvSound } from './EnvSound';
+import { Slicer } from './Coop';
 
 const DOW_SHORT: string[] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DOW_CN: string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -542,12 +543,19 @@ export class MemoryDocs {
     return { dailyPath: dp, dailyMd: daily, transcriptPath: tp, transcriptMd: tr };
   }
 
-  static buildCatalog(ctx: common.Context, flags: CatalogFlags, now: number = Date.now()): CatalogDoc[] {
+  static async buildCatalog(ctx: common.Context, flags: CatalogFlags, now: number = Date.now()): Promise<CatalogDoc[]> {
     const out: CatalogDoc[] = [];
     DocIds.ensure(ctx);
     if (!flags.byCategory) {
       return out;
     }
+    // 分类汇总要遍历全部历史条目/重点，过去在推送时同步反复读原话文件，60 天数据把主线程堵了 13 秒，
+    // 录音看门狗随即报麦克风停顿（12-27 12:01）。这里用时间片让出 + 当前天缓存，单次读盘不再串成长阻塞。
+    const slicer: Slicer = new Slicer();
+    let rowsDay: string = '';
+    let rowsCache: TranscriptRow[] = [];
+    let dgDay: string = '';
+    let dgCache: DigestResult = { events: [], items: [], doneIds: [] };
     const all: DocItem[] = MemoryDocs.allDocItems(ctx);
     const today: string = dateOfMs(now);
     const cutoff: string = `${parseDay(today).getFullYear() - 1}-${pad2(parseDay(today).getMonth() + 1)}-${pad2(parseDay(today).getDate())}`;
@@ -558,9 +566,18 @@ export class MemoryDocs {
     const archiveDecisions: Map<string, string[]> = new Map<string, string[]>();
     const monthAgo: string = dateOfMs(now - 29 * 86400000);
     for (let i = 0; i < all.length; i++) {
+      await slicer.step();
       const it: DocItem = all[i];
-      const rows: TranscriptRow[] = MemoryStore.transcripts(ctx, it.day);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, it.day);
+      if (it.day !== rowsDay) {
+        rowsDay = it.day;
+        rowsCache = MemoryStore.transcripts(ctx, it.day);
+      }
+      if (it.day !== dgDay) {
+        dgDay = it.day;
+        dgCache = MemoryStore.loadDay(ctx, it.day);
+      }
+      const rows: TranscriptRow[] = rowsCache;
+      const dg: DigestResult = dgCache;
       const line: string = MemoryDocs.itemLine(it, it.day, dg.events, rows);
       if (it.category === '待办' || it.category === '约定' || it.category === '备忘' || it.kind === '我要做') {
         if (!it.done || (it.doneDay !== '' && it.doneDay >= monthAgo)) {
@@ -603,9 +620,18 @@ export class MemoryDocs {
       return a.from - b.from;
     });
     for (let i = 0; i < starRecs.length; i++) {
+      await slicer.step();
       const rec: StarRec = starRecs[i];
-      const rows: TranscriptRow[] = MemoryStore.transcripts(ctx, rec.day);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, rec.day);
+      if (rec.day !== rowsDay) {
+        rowsDay = rec.day;
+        rowsCache = MemoryStore.transcripts(ctx, rec.day);
+      }
+      if (rec.day !== dgDay) {
+        dgDay = rec.day;
+        dgCache = MemoryStore.loadDay(ctx, rec.day);
+      }
+      const rows: TranscriptRow[] = rowsCache;
+      const dg: DigestResult = dgCache;
       let found: DigestEvent | undefined = undefined;
       for (let j = 0; j < dg.events.length; j++) {
         if (dg.events[j].from === rec.from && dg.events[j].to === rec.to) {
@@ -665,8 +691,13 @@ export class MemoryDocs {
     // - 日期 · N 件事 · 当日标题 · N 个重点 · 有当天文档时附 daily 链接
     const idx: string[] = [];
     for (let i = 0; i < 30; i++) {
+      await slicer.step();
       const d: string = dateOfMs(now - i * 86400000);
-      const dg: DigestResult = MemoryStore.loadDay(ctx, d);
+      if (d !== dgDay) {
+        dgDay = d;
+        dgCache = MemoryStore.loadDay(ctx, d);
+      }
+      const dg: DigestResult = dgCache;
       const es: DigestEvent[] = dg.events;
       const rv: ReviewDoc | undefined = Diary.load(ctx, d);
       let sc: number = 0;

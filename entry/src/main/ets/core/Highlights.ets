@@ -115,8 +115,8 @@ export class Highlights {
   }
 
   /** 原版分类文档格式：frontmatter + `- E<id> · 标题 · [[daily/...#E]]` + 进展。 */
-  static build(ctx: common.Context, now: number = Date.now()): string {
-    const docs: CatalogDoc[] = MemoryDocs.buildCatalog(ctx,
+  static async build(ctx: common.Context, now: number = Date.now()): Promise<string> {
+    const docs: CatalogDoc[] = await MemoryDocs.buildCatalog(ctx,
       { starred: true, todos: false, ideas: false, decisions: false, byCategory: true }, now);
     for (let i = 0; i < docs.length; i++) {
       if (docs[i].path === 'starred-highlights.md') {
