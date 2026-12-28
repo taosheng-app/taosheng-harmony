@@ -397,26 +397,22 @@ export class Rejudge {
       }
       const id: string | undefined = owner.get(rows[i].id);
       if (id === undefined) {
-        // 没覆盖到（音频缺失/过短）：档案已重建，旧行引用的结论一律作废，
-        // 否则会留下“档案早就没名字了、行里还写着老婆”的脏数据。
+        // 没覆盖到（音频缺失/过短/媒体段被跳过）：档案已重建，旧行引用的结论一律作废。
+        // 连 spkProfile 也必须清空：旧 id（如 P2/U7）会被新档案复用，留着会在下次快速重认时
+        // 把整段电视声错误继承成新档案的名字（12-28 整日重建实测发现）。
         uncovered++;
-        let pid: string = '';
         const rawPid: string | undefined = rows[i].spkProfile;
-        if (rawPid !== undefined && rawPid !== null) {
-          pid = rawPid;
+        if (rawPid !== undefined && rawPid !== null && rawPid !== '') {
+          cleared++;
         }
-        const old: ProfileName | undefined = pid === '' ? undefined : names.get(pid);
-        if (old === undefined || old.name === '') {
-          if (rows[i].spkName !== '' || rows[i].spkScore !== 0) {
-            cleared++;
-          }
-          rows[i].spkName = '';
-          rows[i].spkScore = 0;
-        }
+        rows[i].spkName = '';
+        rows[i].spkScore = 0;
+        rows[i].spkProfile = '';
         continue;
       }
       const pn: ProfileName | undefined = names.get(id);
-      rows[i].spkProfile = id;
+      rows[i].spkProfile = pn !== undefined && pn.mergeInto !== undefined && pn.mergeInto !== ''
+        ? pn.mergeInto : id;
       rows[i].spkName = pn === undefined ? '' : pn.name;
       rows[i].spkScore = pn === undefined ? 0 : pn.score;
       if (rows[i].spkName !== '') {

@@ -166,8 +166,11 @@ export class SpeakerProfile {
       }
     });
     // 冻结档案结算：匹配到已有同名可命名档案且满足强门槛时，合并质心并把行指向保留档案。
+    // 若当天没有任何同名可命名档案（例如 6 个名额被清晨噪声碎片占满），强证据溢出桶兜底命名；
+    // 多个溢出桶争同一名字时只留分最高的一条，其余清空，避免“一个名字贴两堆人”。
     const aliases: Map<string, string> = new Map<string, string>();
     const removed: string[] = [];
+    const overflow: ProfileRow[] = [];
     for (let i = 0; i < SpeakerProfile.rows.length; i++) {
       const r: ProfileRow = SpeakerProfile.rows[i];
       if (r.day !== day || r.locked !== true) {
@@ -187,6 +190,8 @@ export class SpeakerProfile {
         removed.push(r.id);
         log('spk_profile_merge',
           `${day}:${r.id}->${keep.id}:${keep.name}:${r.score.toFixed(3)}`);
+      } else if (r.name !== '') {
+        overflow.push(r);
       } else {
         r.name = '';
         r.score = 0;
@@ -194,6 +199,27 @@ export class SpeakerProfile {
         r.secondScore = 0;
       }
     }
+    const byOverflow: Map<string, ProfileRow[]> = new Map<string, ProfileRow[]>();
+    for (let i = 0; i < overflow.length; i++) {
+      const r: ProfileRow = overflow[i];
+      let list: ProfileRow[] | undefined = byOverflow.get(r.name);
+      if (list === undefined) {
+        list = [];
+        byOverflow.set(r.name, list);
+      }
+      list.push(r);
+    }
+    byOverflow.forEach((list: ProfileRow[]) => {
+      list.sort((a: ProfileRow, b: ProfileRow) => b.score - a.score);
+      const win: ProfileRow = list[0];
+      win.peak = win.score > (win.peak === undefined ? 0 : win.peak) ? win.score : win.peak;
+      log('spk_profile_overflow_name',
+        `${day}:${win.id}:${win.name}:${win.score.toFixed(3)}:n${win.n}`);
+      for (let i = 1; i < list.length; i++) {
+        list[i].name = '';
+        list[i].score = 0;
+      }
+    });
     if (removed.length > 0) {
       SpeakerProfile.rows = SpeakerProfile.rows.filter((r: ProfileRow) => removed.indexOf(r.id) < 0);
     }
@@ -392,7 +418,10 @@ export class SpeakerProfile {
 
   private static create(day: string, v: Float32Array, ms: number, count: number): ProfileRow {
     const now: number = Date.now();
-    // 超过可命名额的新档案一律冻结命名：它是“未知音源堆”，绝不能变成某个家人的名字。
+    // 超过可命名额的新档案一律冻结流式命名：它是“未知音源堆”，不能边收边变成某个家人的名字。
+    // 但满额不等于永远失明：结算时若某条溢出桶仍满足与正常档案相同的强门槛（分/领先/紧致度），
+    // 且当天没有同名可命名档案，由 resolve 兜底命名（12-28：6 个名额被清晨噪声碎片占满，
+    // 真实人声落入 U8，对「我」0.580/m0.218/t0.574 本可命中，却被“无同名保留档案”清空）。
     const locked: boolean = count >= SpeakerProfile.MAX_PER_DAY;
     const row: ProfileRow = {
       id: locked ? `U${count + 1}` : `P${count + 1}`,
@@ -423,7 +452,13 @@ export class SpeakerProfile {
     row.ms += ms;
     row.simSum = (row.simSum === undefined ? row.n - 1 : row.simSum) + (sim > 0 ? sim : 0);
     row.t1 = Date.now();
-    SpeakerProfile.tryName(row);
+    if (row.locked === true) {
+      // 溢出桶也按同一套强门槛（分/领先/紧致度）复评：达标就命名，后续句子即时带上名字；
+      // 不回灌模板、不参与流式互斥，最终身份仍由 resolve 统一裁决（无同名保留档案才兜底保留）。
+      SpeakerProfile.tryName(row, true, false);
+    } else {
+      SpeakerProfile.tryName(row);
+    }
   }
 
   /**
