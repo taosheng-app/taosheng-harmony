@@ -80,7 +80,7 @@ export struct CaptureStoreSection {
         })
     }.width('100%')
       .bindSheet($$this.packing, this.pack(), {
-        height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+        height: '89%', dragBar: true, showClose: false, backgroundColor: AppColors.card,
       })
   }
 }

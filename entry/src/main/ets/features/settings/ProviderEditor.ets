@@ -247,9 +247,9 @@ export struct ProviderEditor {
 
   @Builder
   chip(title: ResourceStr, active: boolean, run: () => void) {
-    Text(title).fontSize(14).lineHeight(20).fontWeight(FontWeight.Medium).maxLines(2)
+    Text(title).fontSize(this.picking ? 13 : 14).lineHeight(20).fontWeight(FontWeight.Medium).maxLines(2)
       .fontColor(active ? AppColors.primary : AppColors.text)
-      .padding({ left: 14, right: 14, top: 9, bottom: 9 }).borderRadius(22)
+      .padding({ left: this.picking ? 11 : 14, right: this.picking ? 11 : 14, top: 9, bottom: 9 }).borderRadius(22)
       .backgroundColor(active ? AppColors.primarySoft : AppColors.fill)
       .onClick(run)
   }
@@ -431,6 +431,6 @@ export struct ProviderEditor {
         }.width('100%')
       }
     }
-    .width('100%').height('100%').padding({ top: 8, bottom: 24, left: 20, right: 20 })
+    .width('100%').height('100%').padding({ top: this.picking ? 20 : 8, bottom: 24, left: 20, right: 20 })
   }
 }

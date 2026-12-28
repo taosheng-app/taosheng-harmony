@@ -3,7 +3,7 @@ import { ScreenArchive } from '../../core/screentime/ScreenArchive';
 import { common } from '@kit.AbilityKit';
 import { AppColors, AppHeader, AppMetrics, SectionCard } from '../AppUi';
 import { ChannelForm } from './ChannelForm';
-import { channelProblem, kindName, summary } from './ChannelLabels';
+import { channelTint, channelProblem, kindName, summary } from './ChannelLabels';
 import { DeliveryRow } from './DeliveryRow';
 import { ChannelPlanEditor } from './ChannelPlanEditor';
 import { FolderWatch } from '../../core/imports/FolderWatch';
@@ -399,20 +399,21 @@ export struct ChannelEditor {
 
   @Builder
   kinds(title: Resource, start: number, end: number) {
-    Column({ space: 9 }) {
-      Text(title).fontSize(14).lineHeight(20).fontWeight(500).fontColor(AppColors.sub).width('100%')
+    Column({ space: 10 }) {
+      Text(title).fontSize(12).lineHeight(18).fontWeight(500).fontColor(AppColors.sub).width('100%')
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
         ForEach(CHANNEL_KINDS.slice(start, end), (kind: string) => {
           Column() {
-            Column({ space: 4 }) {
-              Text(kindName(kind).substring(0, 1)).fontSize(16).fontWeight(600).fontColor(AppColors.primary)
-                .width(30).height(30).textAlign(TextAlign.Center).borderRadius(10).backgroundColor(AppColors.primarySoft)
-              Text(kindName(kind)).fontSize(13).minFontSize(11).maxFontSize(13).fontWeight(500)
-                .fontColor(this.row.kind === kind ? AppColors.primary : AppColors.text).maxLines(1)
-            }.width('100%').height(78).justifyContent(FlexAlign.Center).borderRadius(15)
-              .backgroundColor(this.row.kind === kind ? AppColors.primarySoft : AppColors.cardSoft)
-              .border({ width: 1, color: this.row.kind === kind ? AppColors.primary : Color.Transparent })
-              .accessibilityGroup(true).accessibilityText(kindName(kind)).onClick(() => this.switchTo(kind))
+            Column({ space: 6 }) {
+              Text(kindName(kind).substring(0, 1)).fontSize(14).fontWeight(600).fontColor(Color.White)
+                .width(30).height(30).textAlign(TextAlign.Center).borderRadius(15)
+                .backgroundColor(channelTint(kind, this.row.kind === kind ? 'FF' : 'D9'))
+              Text(kindName(kind)).fontSize(12).minFontSize(10).maxFontSize(12).fontWeight(500)
+                .fontColor(this.row.kind === kind ? AppColors.text : AppColors.sub).maxLines(1)
+            }.width('100%').height(76).justifyContent(FlexAlign.Center).borderRadius(14)
+              .backgroundColor(this.row.kind === kind ? channelTint(kind, '24') : AppColors.fill)
+              .border({ width: 1.5, color: this.row.kind === kind ? channelTint(kind) : Color.Transparent })
+              .accessibilitySelected(this.row.kind === kind).accessibilityGroup(true).accessibilityText(kindName(kind)).onClick(() => this.switchTo(kind))
           }.width('33.33%').padding({ left: 3, right: 3, bottom: 8 })
         }, (kind: string) => kind)
       }.width('100%')
@@ -467,11 +468,22 @@ export struct ChannelEditor {
 
   build() {
     Column({ space: AppMetrics.gap }) {
-      AppHeader({ title: this.view === 'preview' ? UiLanguage.text($r('app.string.ui_ch_preview')) :
+      if (this.embedded && !this.view && !this.row.revision && !this.blocked) {
+        Row() {
+          Text($r('app.string.ui_ps_add_title')).fontSize(20).lineHeight(28).fontWeight(600)
+            .fontColor(AppColors.text).layoutWeight(1)
+          Text($r('app.string.ui_cancel')).fontSize(14).fontColor(AppColors.sub)
+            .padding(8).onClick(() => this.back())
+          Button($r('app.string.ui_save')).height(32).fontSize(14).backgroundColor(AppColors.primarySoft)
+            .fontColor(AppColors.primary).enabled(!this.job).onClick(() => this.save())
+        }.width('100%').padding({ left: 3, right: 3, bottom: 8 })
+      } else {
+        AppHeader({ title: this.view === 'preview' ? UiLanguage.text($r('app.string.ui_ch_preview')) :
         this.view === 'history' ? UiLanguage.text($r('app.string.ui_ch_history')) :
           this.row.revision ? kindName(this.row.kind) : UiLanguage.text($r('app.string.ui_ps_add_title')),
         actionText: this.blocked || this.job || this.view ? '' : UiLanguage.text($r('app.string.ui_save')),
         onBack: () => { this.back(); }, onAction: () => { this.save(); } })
+      }
       if (this.job && this.job !== 'test' && this.job !== 'preview' && this.job !== 'folder' && this.row.enabled) {
         Button($r('app.string.ui_pause')).height(36).fontSize(14).backgroundColor(AppColors.card)
           .fontColor(AppColors.primary).onClick(() => { this.pause(); })

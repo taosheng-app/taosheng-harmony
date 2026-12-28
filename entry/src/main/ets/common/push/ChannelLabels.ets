@@ -3,6 +3,18 @@ import { topicLabel } from '../../core/push/PushContent';
 import { enabledTopics } from '../../core/push/Subscription';
 import { UiLanguage } from '../../i18n/UiLanguage';
 
+// Keep the badge and the selected tile in sync across the list and editor.
+const CHANNEL_COLORS: Record<string, string> = {
+  'PushPlus': '#2E9C93', 'WeCom': '#4F86C6', 'ServerChan': '#7E68C2', 'Webhook': '#B08A2E',
+  'Feishu': '#3370FF', 'DingTalk': '#1F7AE0', 'Telegram': '#2AA3DF', 'Email': '#D0743C',
+  'Notion': '#5F5A54', 'Ima': '#2C6BE0', 'MarkdownFolder': '#7C5CC4', 'LocalFolder': '#5E8C61'
+};
+
+export function channelTint(kind: string, alpha: string = 'FF'): string {
+  const color = CHANNEL_COLORS[kind] ?? '#737373';
+  return '#' + alpha + color.substring(1);
+}
+
 export function kindName(kind: string): string {
   switch (kind) {
     case 'WeCom': return UiLanguage.text($r('app.string.ui_ch_wecom'));

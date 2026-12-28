@@ -1,10 +1,11 @@
+import { AppFlags, Settings } from '../../core/Settings';
 import { Access, Feature } from '../../core/access/Access';
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { SectionCard, AppColors } from '../../common/AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { RecorderHub, RecorderState, RecordingChoice } from '../../core/devices/RecorderHub';
-import { SavedRecorder, RecorderPeer, TAG } from '../../core/devices/Discovery';
+import { SavedRecorder, RecorderPeer, TAG, BEAN, SONI } from '../../core/devices/Discovery';
 import { AsrRouter } from '../../core/AsrRouter';
 import { cardStatus, cardSummary, cardDescription, cardDate, cardSize } from './RecorderText';
 
@@ -12,6 +13,9 @@ import { cardStatus, cardSummary, cardDescription, cardDate, cardSize } from './
 export struct RecorderSection {
   @StorageProp('cardRevision') @Watch('sync') revision: number = 0;
   @State private data: RecorderState = new RecorderState();
+  @State private expanded: boolean = false;
+  @State private hidden: string[] = AppFlags.hiddenRecorderKinds.slice();
+  private readonly families: string[] = [BEAN, SONI, TAG];
   @State private limit: number = 12;
   @State private more: boolean = false;
   @State private message: string = '';
@@ -207,37 +211,78 @@ export struct RecorderSection {
     }
   }
 
+  private visiblePeers(): RecorderPeer[] {
+    return this.data.nearby.filter((p: RecorderPeer) => !this.hidden.includes(p.kind));
+  }
+
+  private enabledCount(): number {
+    return this.families.filter((kind: string) => !this.hidden.includes(kind)).length;
+  }
+
+  @Builder
+  supported() {
+    Row() {
+      Text(UiLanguage.text($r('app.string.ui_dev_supported'), [String(this.enabledCount())]))
+        .fontSize(14).fontColor(AppColors.primary)
+      Text(this.expanded ? '⌄' : '›').fontSize(17).fontColor(AppColors.primary).margin({ left: 6 })
+    }.width('100%').height(40).onClick(() => { this.expanded = !this.expanded; })
+    if (this.expanded) {
+      Column({ space: 6 }) {
+        Text($r('app.string.ui_dev_filter')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')
+        ForEach(this.families, (kind: string) => {
+          Row() {
+            Text(kind === BEAN ? 'D3200' : kind === SONI ? 'SoniCloud QS668 / CB08' : 'DayoTag')
+              .fontSize(15).fontColor(AppColors.text).layoutWeight(1)
+            Toggle({ type: ToggleType.Switch, isOn: !this.hidden.includes(kind) }).selectedColor(AppColors.primary)
+              .onChange((on: boolean) => {
+                if (on !== this.hidden.includes(kind)) return;
+                this.hidden = on ? this.hidden.filter((k: string) => k !== kind) : this.hidden.concat([kind]);
+                Settings.saveHiddenRecorderKinds(getContext() as common.UIAbilityContext, this.hidden);
+              })
+          }.width('100%').height(44)
+        }, (kind: string) => kind)
+      }.width('100%').backgroundColor(AppColors.card).padding(16).borderRadius(20)
+    }
+  }
+
   build() {
-    SectionCard({ stacked: true }) {
+    Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text($r('app.string.ui_dev_equipment')).fontSize(16).fontWeight(600).fontColor(AppColors.text).layoutWeight(1)
+        Text($r('app.string.ui_dev_equipment')).fontSize(13).fontWeight(500).fontColor(AppColors.sub).layoutWeight(1)
         if (Access.canUse(Feature.Recorder) && !this.data.action && !this.data.readOnly) {
-          this.action($r('app.string.ui_search'), () => { this.hub.scan(); })
+          this.action($r('app.string.ui_search'), () => {
+            if (this.enabledCount() === 0) this.expanded = true;
+            else this.hub.scan(this.hidden);
+          })
         }
       }.width('100%')
-      if (!this.message && !this.data.action && !this.data.readOnly && !this.data.remembered.length && !this.data.nearby.length) {
-        Text($r('app.string.ui_dev_find_here')).fontSize(14).fontColor(AppColors.sub).lineHeight(21).width('100%')
-      }
-      if (this.message) {
-        this.progressRow()
-      }
-      ForEach(this.data.remembered, (row: SavedRecorder) => {
-        this.saved(row)
-      }, (row: SavedRecorder) => row.id + '/' + row.auto + '/' + row.lastSync)
-      if (!this.data.action && !this.data.readOnly) {
-        if (this.data.nearby.length) {
-          Text($r('app.string.ui_card_choose')).fontSize(13).fontColor(AppColors.sub).width('100%')
-          ForEach(this.data.nearby, (peer: RecorderPeer) => {
-            Row({ space: 10 }) {
-              Text(peer.name).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
-              Text(peer.rssi + ' dBm').fontSize(12).fontColor(AppColors.sub)
-              this.action($r('app.string.ui_card_connect'), () => this.pair(peer))
-            }.width('100%')
-          }, (peer: RecorderPeer) => peer.handle + '/' + peer.rssi + '/' + peer.name)
+      SectionCard({ stacked: true }) {
+        if (!this.message && !this.data.action && !this.data.readOnly && !this.data.remembered.length && !this.visiblePeers().length) {
+          Text(this.enabledCount() ? $r('app.string.ui_dev_find_here') : $r('app.string.ui_dev_none')).fontSize(14).fontColor(AppColors.sub).lineHeight(21).width('100%')
         }
-        Text($r('app.string.ui_dev_after')).fontSize(13).fontColor(AppColors.sub).lineHeight(19).width('100%')
-        Text($r('app.string.ui_card_models')).fontSize(12).fontColor(AppColors.sub).lineHeight(18).width('100%')
+        if (this.message) {
+          this.progressRow()
+        }
+        ForEach(this.data.remembered, (row: SavedRecorder) => {
+          this.saved(row)
+        }, (row: SavedRecorder) => row.id + '/' + row.auto + '/' + row.lastSync)
+        if (!this.data.action && !this.data.readOnly) {
+          if (this.visiblePeers().length) {
+            Text($r('app.string.ui_card_choose')).fontSize(13).fontColor(AppColors.sub).width('100%')
+            ForEach(this.visiblePeers(), (peer: RecorderPeer) => {
+              Row({ space: 10 }) {
+                Text(peer.name).fontSize(15).fontColor(AppColors.text).layoutWeight(1)
+                Text(peer.rssi + ' dBm').fontSize(12).fontColor(AppColors.sub)
+                this.action($r('app.string.ui_card_connect'), () => this.pair(peer))
+              }.width('100%')
+            }, (peer: RecorderPeer) => peer.handle + '/' + peer.rssi + '/' + peer.name)
+          }
+        }
       }
-    }
+      if (!this.data.action && !this.data.readOnly) {
+        Text($r('app.string.ui_dev_after')).fontSize(13).fontColor(AppColors.sub).lineHeight(19).width('100%')
+        this.supported()
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }

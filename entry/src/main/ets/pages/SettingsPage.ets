@@ -611,6 +611,8 @@ export struct SettingsView {
 
   /** 二级页开关同步到 AppStorage，MainShell.onBackPress 据此先回设置首页。 */
   onPageChanged(): void {
+    // Status text belongs to the page that initiated the action.
+    this.msg = '';
     this.panelNav.reset();
     ShellNav.setSettingsSub(this.page !== 'home');
     if (this.active && (this.page === 'transcript' || this.page === 'location')) {
@@ -853,7 +855,7 @@ export struct SettingsView {
     try {
       const ctx = getContext() as common.UIAbilityContext;
       const msg: string = await Diagnostics.export(ctx);
-      this.msg = msg;
+      if (this.page === 'advanced') this.msg = msg;
       promptAction.showToast({ message: msg });
     } finally {
       this.advExportBusy = false;
@@ -2517,7 +2519,26 @@ export struct SettingsView {
     this.skillTryBusy = false;
   }
 
-  private skillCopyMine(): void {
+  private editCardFields(): void {
+    const d = this.skillDetail;
+    if (!d) return;
+    if (d.origin === 'Mine') {
+      this.startSkillEdit(d.id, false);
+      return;
+    }
+    promptAction.showDialog({
+      title: UiLanguage.text($r('app.string.ui_sk_copy_title')),
+      message: UiLanguage.text($r('app.string.ui_sk_copy_body'), [d.name]),
+      buttons: [
+        { text: UiLanguage.text($r('app.string.ui_cancel')), color: '#777777' },
+        { text: UiLanguage.text($r('app.string.ui_sk_copy_action')), color: '#E46822' }
+      ]
+    }).then((res: promptAction.ShowDialogSuccessResponse) => {
+      if (res.index === 1 && this.skillDetail?.id === d.id) this.skillCopyMine(true);
+    }).catch(() => {});
+  }
+
+  private skillCopyMine(edit: boolean = false): void {
     const d: SkillDef | undefined = this.skillDetail;
     if (d === undefined) {
       return;
@@ -2529,6 +2550,7 @@ export struct SettingsView {
       return;
     }
     this.openSkillDetail(nid);
+    if (edit) this.startSkillEdit(nid, false);
     this.skillListMsg = '已复制为我的版本，可以改字段/提示词/时间，官方原版不动';
   }
 
@@ -2851,9 +2873,9 @@ export struct SettingsView {
     const ctx = getContext() as common.UIAbilityContext;
     if (Digest.saveUserRules(ctx, this.rules)) {
       this.rules = Digest.userRules;
-      this.rulesNote = '已保存，下一轮整理开始生效';
+      this.rulesNote = UiLanguage.text($r('app.string.ui_sr_saved'));
     } else {
-      this.rulesNote = '没保存成功，再试一次';
+      this.rulesNote = UiLanguage.text($r('app.string.ui_sr_failed'));
     }
   }
 
@@ -4048,19 +4070,26 @@ export struct SettingsView {
   }
 
   /** #239 环境声音整页（对齐原版 EnvSoundViews.EnvSoundPage，文案按手机原版 0.8.13）。 */
+  private envSwitchValue(kind: string): boolean {
+    if (kind === 'enabled') return this.envEnabled;
+    if (kind === 'tags') return this.envTags;
+    if (kind === 'sounds') return this.envSounds;
+    return this.envShow;
+  }
+
   @Builder
-  envSwitchRow(title: string, desc: string, on: boolean, kind: string) {
+  envSwitchRow(title: string, desc: string, kind: string) {
     Row() {
       Column({ space: 2 }) {
         Text(title).fontSize(15).fontColor(AppColors.text)
-        Text(desc).fontSize(11).fontColor(AppColors.sub).lineHeight(16)
+        Text(kind === 'enabled' ? this.envModelDesc() : desc).fontSize(11).fontColor(AppColors.sub).lineHeight(16)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: on })
-        .enabled(on || Access.canUse(Feature.Environment))
+      Toggle({ type: ToggleType.Switch, isOn: this.envSwitchValue(kind) })
+        .enabled(this.envSwitchValue(kind) || Access.canUse(Feature.Environment))
         .selectedColor(AppColors.primary)
         .width(50).height(30)
         .onChange((v: boolean) => {
-          if (v === on) {
+          if (v === this.envSwitchValue(kind)) {
             return;
           }
           const next: EnvSoundSettings = this.envNext();
@@ -4087,7 +4116,7 @@ export struct SettingsView {
       .fontSize(13).fontColor(AppColors.sub).width('100%').lineHeight(19).padding({ left: 4, right: 4 })
 
     SectionCard({ title: '', hint: '' }) {
-      this.envSwitchRow(UiLanguage.text($r('app.string.ui_env_model_go')), this.envModelDesc(), this.envEnabled, 'enabled')
+      this.envSwitchRow(UiLanguage.text($r('app.string.ui_env_model_go')), '', 'enabled')
       if (this.envEnabled && this.envModel === ENV_MODEL_DOWNLOADING) {
         Stack({ alignContent: Alignment.Start }) {
           Row().width('100%').height(4).borderRadius(2).backgroundColor(AppColors.primarySoft)
@@ -4102,9 +4131,11 @@ export struct SettingsView {
             const ctx = getContext() as common.UIAbilityContext;
             EnvSound.ensureModel(ctx).then((ok: boolean) => {
               this.refreshEnvUi(ctx);
+              if (this.page !== 'env') return;
               this.msg = ok ? '环境声音识别模型已就绪' : `模型准备失败：${EnvSound.modelMessage()}`;
             }).catch((e: Error) => {
               this.refreshEnvUi(ctx);
+              if (this.page !== 'env') return;
               this.msg = `模型准备失败：${e.message}`;
             });
           })
@@ -4182,11 +4213,11 @@ export struct SettingsView {
 
     if (this.envEnabled) {
       SectionCard({ title: '', hint: '' }) {
-        this.envSwitchRow('记下环境', '雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流', this.envTags, 'tags')
+        this.envSwitchRow('记下环境', '雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流', 'tags')
         Divider().color(AppColors.line).margin({ top: 14, bottom: 14 })
-        this.envSwitchRow('记下对话中的特别声音', '婴儿哭声、敲门、狗叫、警笛；只记录，不提醒', this.envSounds, 'sounds')
+        this.envSwitchRow('记下对话中的特别声音', '婴儿哭声、敲门、狗叫、警笛；只记录，不提醒', 'sounds')
         Divider().color(AppColors.line).margin({ top: 14, bottom: 14 })
-        this.envSwitchRow('在卡片和回顾里显示', '关掉后照常记录，只是不显示', this.envShow, 'show')
+        this.envSwitchRow('在卡片和回顾里显示', '关掉后照常记录，只是不显示', 'show')
       }
     }
   }
@@ -5354,8 +5385,12 @@ export struct SettingsView {
 
       // ---- 卡片字段 ----
       Column({ space: 8 }) {
-        Text(`卡片内容 · ${this.det().fields.length} 项`).fontSize(13).fontWeight(FontWeight.Medium)
-          .fontColor(AppColors.sub).width('100%')
+        Row({ space: 8 }) {
+          Text(UiLanguage.text($r('app.string.ui_sk_fields'), [String(this.det().fields.length)]))
+            .fontSize(15).fontWeight(600).fontColor(AppColors.text).layoutWeight(1)
+          Text($r('app.string.ui_edit')).fontSize(14).fontColor(AppColors.primary)
+          Text('›').fontSize(18).fontColor(AppColors.primary)
+        }.width('100%').constraintSize({ minHeight: 32 })
         ForEach(this.det().fields, (f: SkillFieldDef) => {
           Row({ space: 8 }) {
             Column({ space: 2 }) {
@@ -5367,6 +5402,7 @@ export struct SettingsView {
           }.width('100%').alignItems(VerticalAlign.Top).padding({ top: 5, bottom: 5 })
         }, (f: SkillFieldDef) => `df_${f.key}_${f.label}_${this.det().id}_${this.det().version}`)
       }.width('100%').padding(14).backgroundColor(AppColors.card).borderRadius(20).alignItems(HorizontalAlign.Start)
+        .onClick(() => { this.editCardFields(); })
 
       // ---- 提示词 ----
       Column({ space: 8 }) {
@@ -5830,105 +5866,105 @@ export struct SettingsView {
 
   @Builder
   rulesPage() {
-    Text('官方的提取规则照常生效，这里写你自己的补充，一行一条。和官方规则冲突时，以你写的为准；只影响以后的整理，已整理的内容不变。')
-      .fontSize(12).fontColor(AppColors.sub).width('100%').lineHeight(18).padding({ left: 4, right: 4 })
-    SectionCard() {
-      TextArea({ text: $$this.rules, placeholder: '例如：别人说的关键信息不用记' }).maxLength(500)
-        .height(140).width('100%').fontSize(14)
+    Text($r('app.string.ui_sr_intro')).fontSize(13).fontColor(AppColors.sub).width('100%').lineHeight(19)
+      .padding({ left: 4, right: 4 })
+    Column() {
+      TextArea({ text: $$this.rules, placeholder: $r('app.string.ui_sr_hint') }).maxLength(500)
+        .height(166).width('100%').fontSize(15).padding(16)
         .fontColor(AppColors.text).placeholderColor(AppColors.faint)
-        .backgroundColor(AppColors.cardSoft).borderRadius(12)
-        .border({ width: 1, color: AppColors.line })
-        .onChange(() => {
-          this.rulesNote = '';
-        })
-      Text(`${this.rules.length} / 500`).fontSize(11).fontColor(AppColors.faint).width('100%').textAlign(TextAlign.End)
-      Text('点一下加入').fontSize(11).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).width('100%')
-      Flex({ wrap: FlexWrap.Wrap }) {
-        ForEach(['别人说的关键信息、知识不用记，只记和我有关的', '客户约的回电、回消息都算待办',
-          '家务、买菜这类日常小事不用提成待办', '孩子学校布置的事算我的待办'], (ex: string) => {
-          Text(`+ ${ex}`).fontSize(12).fontColor(AppColors.text)
-            .backgroundColor(AppColors.cardSoft).borderRadius(14)
-            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
-            .margin({ right: 8, bottom: 8 })
-            .clickEffect(AppMotion.press())
-            .onClick(() => {
-              this.addRuleExample(ex);
-            })
-        }, (ex: string) => `rule_ex_${ex}`)
-      }.width('100%')
-      if (this.rulesNote !== '') {
-        Text(this.rulesNote).fontSize(12).fontColor(AppColors.primary).width('100%')
-      }
-      Button('保存').height(38).width('100%').fontSize(13)
-        .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(19)
-        .enabled(this.rules.trim() !== Digest.userRules.trim())
-        .onClick(() => {
-          this.saveRules();
-        })
-      Text('规则会和原话一起发给整理模型，写得越具体越准；写太多会让模型顾此失彼，建议不超过 10 条。')
-        .fontSize(11).fontColor(AppColors.faint).width('100%').lineHeight(16)
+        .backgroundColor(AppColors.card).borderRadius(20)
+        .onChange(() => { this.rulesNote = ''; })
+      Text(`${this.rules.length} / 500`).fontSize(12).fontColor(AppColors.faint).width('100%')
+        .textAlign(TextAlign.End).padding({ right: 16, bottom: 12 })
+    }.width('100%').backgroundColor(AppColors.card).borderRadius(20)
+    Text($r('app.string.ui_sr_add')).fontSize(12).fontWeight(500).fontColor(AppColors.sub).width('100%')
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach([$r('app.string.ui_sr_a'), $r('app.string.ui_sr_b'), $r('app.string.ui_sr_c'),
+        $r('app.string.ui_sr_d')], (example: Resource) => {
+        Text('+ ' + UiLanguage.text(example)).fontSize(13).fontColor(AppColors.text)
+          .backgroundColor(AppColors.card).borderRadius(18)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .margin({ right: 8, bottom: 8 })
+          .clickEffect(AppMotion.press())
+          .onClick(() => { this.addRuleExample(UiLanguage.text(example)); })
+      }, (example: Resource) => String(example.id))
+    }.width('100%')
+    if (this.rulesNote !== '') {
+      Text(this.rulesNote).fontSize(12).fontColor(AppColors.primary).width('100%')
     }
+    Button($r('app.string.ui_save')).height(48).width('100%').fontSize(16).fontWeight(600)
+      .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).borderRadius(16)
+      .enabled(this.rules.trim() !== Digest.userRules.trim())
+      .onClick(() => { this.saveRules(); })
+    Text($r('app.string.ui_sr_note')).fontSize(12).fontColor(AppColors.faint).width('100%').lineHeight(18)
+  }
+
+  private syncReminderSettings(): void {
+    Reminders.sync(getContext() as common.UIAbilityContext).catch(() => {
+      promptAction.showToast({ message: UiLanguage.text($r('app.string.ui_to_sync_error')) });
+    });
+  }
+
+  private leadLabel(minutes: number): string {
+    if (!minutes) return UiLanguage.text($r('app.string.ui_provider_alert_off'));
+    return UiLanguage.text(minutes < 60 ? $r('app.string.ui_rh_mins') : $r('app.string.ui_rh_hours'),
+      [String(minutes < 60 ? minutes : minutes / 60)]);
+  }
+
+  @Builder
+  reminderOption(label: string, selected: boolean, choose: () => void) {
+    Text(label).fontSize(14).minFontSize(11).maxFontSize(14).maxLines(1).fontWeight(500)
+      .textAlign(TextAlign.Center).height(38).layoutWeight(1).borderRadius(19)
+      .fontColor(selected ? AppColors.onSelected : AppColors.sub)
+      .backgroundColor(selected ? AppColors.selected : AppColors.fill)
+      .accessibilitySelected(selected).onClick(choose)
   }
 
   @Builder
   todoPage() {
-    SectionCard({ title: '待办提醒', hint: '对齐原版：开始前提醒 · 头一晚提醒 · 强提醒' }) {
-      Row({ space: 8 }) {
-        this.settingLabel('开始前', this.todoLeadMin === 0 ? '不提醒' : `${this.todoLeadMin} 分钟前`)
-        Blank()
-      }.width('100%')
+    SectionCard() {
+      Text($r('app.string.ui_to_before')).fontSize(16).fontWeight(600).fontColor(AppColors.text).width('100%')
       Row({ space: 6 }) {
-        ForEach([[0, '不提醒'], [15, '15 分钟'], [30, '30 分钟'], [60, '1 小时'], [120, '2 小时']],
-          (opt: Object[]) => {
-            Text(`${opt[1]}`).fontSize(11)
-              .fontColor(this.todoLeadMin === (opt[0] as number) ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.todoLeadMin === (opt[0] as number) ? AppColors.primary : AppColors.cardSoft)
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(13)
-              .onClick(() => {
-                const ctx = getContext() as common.UIAbilityContext;
-                this.todoLeadMin = opt[0] as number;
-                Settings.saveTodoLead(ctx, this.todoLeadMin);
-                Reminders.sync(ctx).catch((e: Error) => this.msg = `提醒排程失败：${e.message}`);
-                this.msg = this.todoLeadMin === 0 ? '开始前不再提醒' : `开始前 ${this.todoLeadMin} 分钟提醒`;
-              })
-          }, (opt: Object[]) => `lead_${opt[0]}`)
+        ForEach([0, 15, 30, 60, 120], (minutes: number) => {
+          this.reminderOption(this.leadLabel(minutes), this.todoLeadMin === minutes, () => {
+            if (this.todoLeadMin === minutes) return;
+            this.todoLeadMin = minutes;
+            Settings.saveTodoLead(getContext() as common.UIAbilityContext, minutes);
+            this.syncReminderSettings();
+          })
+        }, (minutes: number) => String(minutes) + String(this.todoLeadMin === minutes))
       }.width('100%')
-      Divider().color(AppColors.line)
-      Row({ space: 10 }) {
-        this.settingLabel('头一天晚上提醒', '第二天有时间的待办，前一晚先说一声')
-        Toggle({ type: ToggleType.Switch, isOn: this.todoEvening })
-          .selectedColor(AppColors.primary)
-          .width(50).height(30)
+    }
+    SectionCard() {
+      Row({ space: 12 }) {
+        Column({ space: 4 }) {
+          Text($r('app.string.ui_to_evening')).fontSize(16).fontWeight(600).fontColor(AppColors.text)
+          Text($r('app.string.ui_to_evening_hint')).fontSize(13).lineHeight(19).fontColor(AppColors.sub)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        Toggle({ type: ToggleType.Switch, isOn: this.todoEvening }).selectedColor(AppColors.primary)
+          .accessibilityText($r('app.string.ui_to_evening'))
           .onChange((on: boolean) => {
             this.todoEvening = on;
-            const ctx = getContext() as common.UIAbilityContext;
-            Settings.saveTodoEvening(ctx, on);
-            Reminders.sync(ctx).catch((e: Error) => this.msg = `提醒排程失败：${e.message}`);
-            this.msg = on ? '已开启头一晚提醒' : '已关闭头一晚提醒';
+            Settings.saveTodoEvening(getContext() as common.UIAbilityContext, on);
+            this.syncReminderSettings();
           })
       }.width('100%')
       if (this.todoEvening) {
         Row({ space: 6 }) {
-          ForEach([20, 21, 22], (h: number) => {
-            Text(`${h}:00`).fontSize(11)
-              .fontColor(this.todoEveningHour === h ? AppColors.onAccent : AppColors.sub)
-              .backgroundColor(this.todoEveningHour === h ? AppColors.primary : AppColors.cardSoft)
-              .padding({ left: 12, right: 12, top: 6, bottom: 6 }).borderRadius(13)
-              .onClick(() => {
-                const ctx = getContext() as common.UIAbilityContext;
-                this.todoEveningHour = h;
-                Settings.saveTodoEveningHour(ctx, h);
-                Reminders.sync(ctx).catch((e: Error) => this.msg = `提醒排程失败：${e.message}`);
-                this.msg = `头一晚 ${h}:00 提醒`;
-              })
-          }, (h: number) => `eve_${h}`)
+          ForEach([20, 21, 22], (hour: number) => {
+            this.reminderOption(String(hour) + ':00', this.todoEveningHour === hour, () => {
+              if (this.todoEveningHour === hour) return;
+              this.todoEveningHour = hour;
+              Settings.saveTodoEveningHour(getContext() as common.UIAbilityContext, hour);
+              this.syncReminderSettings();
+            })
+          }, (hour: number) => String(hour) + String(this.todoEveningHour === hour))
         }.width('100%')
       }
-      Text('强提醒在每条待办上单独开（待办列表点铃铛），到点响铃震动直到你回应；由系统代发，App 没在跑也会响。')
-        .fontSize(10).fontColor(AppColors.faint).width('100%')
     }
+    Text($r('app.string.ui_to_alarm')).fontSize(13).lineHeight(20).fontColor(AppColors.sub)
+      .padding({ left: 4, right: 4 }).width('100%')
   }
-
 
   @Builder
   reviewPage() {
@@ -6078,7 +6114,7 @@ export struct SettingsView {
       }
     }
 
-    SectionCard({ title: '什么时候推', hint: '各类内容可以分别设时间（对齐原版）' }) {
+    SectionCard({ title: '什么时候推', hint: '各类内容可以分别设时间' }) {
       if (!this.hasAnyTimingRow()) {
         Text('还没有打开要推送的内容，先在上面的「推什么」里选一项。')
           .fontSize(11).fontColor(AppColors.faint).width('100%').lineHeight(16)
@@ -6162,7 +6198,7 @@ export struct SettingsView {
       }.width('100%')
       Text(this.psLayout === 'day'
         ? '一天一个文件：每日文档与原话合并进 daily/，不再单独写 transcripts/。'
-        : '按内容分文件：daily/ 每日文档、transcripts/ 原话、footprint/ 足迹分别存放（对齐原版）。')
+        : '按内容分文件：daily/ 每日文档、transcripts/ 原话、footprint/ 足迹分别存放。')
         .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(14)
     }
 
@@ -7117,8 +7153,8 @@ export struct SettingsView {
             .width(26).height(26).textAlign(TextAlign.Center).backgroundColor(AppColors.primarySoft)
             .borderRadius(8)
           Column({ space: 2 }) {
-            Text('看出谁占了麦克风').fontSize(15).lineHeight(21).fontColor(AppColors.text).width('100%')
-            Text('鸿蒙版无法读取其他应用的前台占用；麦克风被其他应用占用时，可下拉控制中心看绿色麦克风指示。')
+            Text($r('app.string.ui_adv_mic_title')).fontSize(15).lineHeight(21).fontColor(AppColors.text).width('100%')
+            Text($r('app.string.ui_adv_mic_help'))
               .fontSize(12).lineHeight(16).fontColor(AppColors.sub).width('100%')
           }.layoutWeight(1).margin({ left: 12, right: 8 }).alignItems(HorizontalAlign.Start)
           Text('鸿蒙限制').fontSize(12).lineHeight(16).fontColor(AppColors.faint).flexShrink(0)
@@ -7222,7 +7258,7 @@ export struct SettingsView {
       }
 
       SectionCard({ title: '隐私 · 这段别记', hint: '原话、录音、事件、条目一起删，删了无法恢复' }) {
-        Text('删除最近一段（对齐原版：点一下先看会删多少，再确认）。已确认寻物记录、回顾和问问历史保留；' +
+        Text('先查看最近一段的删除范围，再确认删除。已确认寻物记录、回顾和问问历史保留；' +
           '已推到坚果云或邮箱的旧文档、旧备份不自动删，需要的话自己去删。')
           .fontSize(10).fontColor(AppColors.faint).width('100%').lineHeight(15)
         Row({ space: 8 }) {

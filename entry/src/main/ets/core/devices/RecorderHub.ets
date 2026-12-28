@@ -284,7 +284,7 @@ export class RecorderHub {
     this.publish();
   }
 
-  scan(): Promise<void> {
+  scan(hidden: string[] = []): Promise<void> {
     return this.perform('scan', async (): Promise<void> => {
       this.view.nearby = [];
       await ensureBluetooth(true);
@@ -292,7 +292,7 @@ export class RecorderHub {
       const scanner = new CardScanner();
       this.scanner = scanner;
       await scanner.search(10000, (_peer: RecorderPeer, list: RecorderPeer[]): boolean => {
-        this.view.nearby = list.filter((p: RecorderPeer) =>
+        this.view.nearby = list.filter((p: RecorderPeer) => !hidden.includes(p.kind) &&
           !this.view.remembered.some((d: SavedRecorder) => sameRecorder(d, p)));
         if (Date.now() - this.lastPaint >= 250) {
           this.lastPaint = Date.now();

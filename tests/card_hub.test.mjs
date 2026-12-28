@@ -295,3 +295,14 @@ test('蓝牙连接期间暂停不会在配对完成后启动卡，重连仅监�
   await settled(hub)
   assert.equal(hub.view.connected,'')
 })
+
+test('设备类型筛选只影响本次手动发现，重新打开后可以继续搜索', async t => {
+  const {hub, d, runtime} = environment(t)
+  await hub.scan([d.kind])
+  assert.equal(hub.view.nearby.length, 0)
+  assert.equal(hub.view.remembered.length, 0)
+  await hub.scan([])
+  assert.equal(hub.view.nearby.length, 1)
+  assert.equal(hub.view.nearby[0].kind, d.kind)
+  assert.equal(runtime.unpaired, undefined)
+})

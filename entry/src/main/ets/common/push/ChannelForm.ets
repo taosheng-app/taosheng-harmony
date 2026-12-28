@@ -1,4 +1,4 @@
-import { AppColors, SectionCard } from '../AppUi';
+import { AppColors } from '../AppUi';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { ChannelField, fields, formats, PushChannel } from '../../core/push/ChannelRules';
 import { RecordingFolders } from '../../platform/RecordingFolders';
@@ -71,14 +71,14 @@ export struct ChannelForm {
     } else if (field.key === 'headers') {
       ForEach(this.headerLines(), (index: number) => {
         TextInput({ text: (this.edits[field.key] ?? '').split('\n')[index] ?? '', placeholder: this.hint(field) })
-          .width('100%').height(44).fontSize(14).type(InputType.Password).enableAutoFill(false)
+          .width('100%').height(46).borderRadius(14).fontSize(14).type(InputType.Password).enableAutoFill(false)
           .fontColor(AppColors.text).backgroundColor(AppColors.cardSoft)
           .onChange((value: string) => { this.header(field, index, value); })
       }, (index: number) => String(index))
       Text($r('app.string.ui_ch_header_hint')).fontSize(12).fontColor(AppColors.faint).width('100%')
     } else {
       TextInput({ text: field.secret ? (this.edits[field.key] ?? '') : (this.row.values[field.key] ?? ''),
-        placeholder: this.hint(field) }).width('100%').height(44).fontSize(14)
+        placeholder: this.hint(field) }).width('100%').height(46).borderRadius(14).fontSize(14)
         .type(field.secret ? InputType.Password : field.key === 'port' ? InputType.Number : InputType.Normal)
         .enableAutoFill(false).backgroundColor(AppColors.cardSoft).fontColor(AppColors.text)
         .onChange((value: string) => { this.update(field, value); })
@@ -86,8 +86,9 @@ export struct ChannelForm {
   }
 
   build() {
-    SectionCard({ title: $r('app.string.ui_ch_destination'), hint: $r('app.string.ui_ch_secure'), stacked: true }) {
-      TextInput({ text: this.row.name, placeholder: $r('app.string.ui_ch_name') }).height(44).width('100%')
+    Column({ space: 12 }) {
+      Text($r('app.string.ui_ch_name')).fontSize(13).fontColor(AppColors.sub).width('100%')
+      TextInput({ text: this.row.name, placeholder: $r('app.string.ui_ch_name') }).height(46).width('100%').borderRadius(14)
         .backgroundColor(AppColors.cardSoft).fontColor(AppColors.text).fontSize(16).maxLength(60)
         .onChange((value: string) => { if (this.row.name === value) return; this.row.name = value; this.dirty = true; })
       if (this.row.kind === 'MarkdownFolder') {
@@ -100,12 +101,15 @@ export struct ChannelForm {
       ForEach(fields(this.row.kind, this.row.values['backend']), (field: ChannelField) => {
         this.input(field)
       }, (field: ChannelField) => this.row.revision + ':' + this.row.values['backend'] + ':' + field.key)
+      if (fields(this.row.kind, this.row.values['backend']).some((f: ChannelField) => f.secret)) {
+        Text($r('app.string.ui_ch_secure')).fontSize(12).lineHeight(18).fontColor(AppColors.faint).width('100%')
+      }
       if (formats(this.row.kind).length > 1) {
         Choices({ label: $r('app.string.ui_ch_format'), values: formats(this.row.kind), current: this.row.format,
           changed: (v: string) => { if (this.row.format === v) return; this.row.format = v; this.dirty = true; } })
       }
       SwitchRow({ label: $r('app.string.ui_ch_enabled'), on: this.row.enabled,
         changed: (v: boolean) => { if (this.row.enabled === v) return; this.row.enabled = v; this.dirty = true; } })
-    }
+    }.width('100%').padding({ left: 3, right: 3 }).alignItems(HorizontalAlign.Start)
   }
 }

@@ -178,6 +178,7 @@ export class AppFlags {
   /** 首页今日节奏折叠态（原版 SharedPreferences "ui"/"rhythmCollapsed"，重启记住）。 */
   static rhythmCollapsed: boolean = false;
   /** 外观主题（对齐原版 prefs("ui").theme）：System=自动 / Light=浅色 / Dark=深色。 */
+  static hiddenRecorderKinds: string[] = [];
   static themeMode: string = 'System';
 }
 
@@ -435,6 +436,7 @@ export class Settings {
         `speakerMode=${AppFlags.asrSpeakerMode},separate=${AppFlags.separateSpeakers},classUntil=${AppFlags.classModeUntil},` +
         `doubaoFallback=${AppFlags.doubaoFallback}`);
       AppFlags.rhythmCollapsed = p.getSync(KEY_RHYTHM_COLLAPSED, false) as boolean;
+      AppFlags.hiddenRecorderKinds = (p.getSync('hiddenRecorderKinds', '') as string).split(',').filter((k: string) => !!k);
       AppFlags.themeMode = Settings.cleanTheme(p.getSync(KEY_THEME, 'System') as string);
       AppFlags.nightParallel = p.getSync(KEY_NIGHT_PARALLEL, false) as boolean;
       AppFlags.nightAuto = p.getSync(KEY_NIGHT_AUTO, true) as boolean;
@@ -484,6 +486,11 @@ export class Settings {
   /** 主题只认 System / Light / Dark，脏值回落跟随系统。 */
   static cleanTheme(v: string): string {
     return v === 'Light' || v === 'Dark' ? v : 'System';
+  }
+
+  static saveHiddenRecorderKinds(ctx: common.Context, hidden: string[]): void {
+    AppFlags.hiddenRecorderKinds = hidden.slice();
+    Settings.put(ctx, 'hiddenRecorderKinds', hidden.join(','));
   }
 
   static saveTheme(ctx: common.Context, mode: string): void {

@@ -193,9 +193,9 @@ export struct RecordingPackSheet {
       this.toggle($r('app.string.ui_rp_night'), $r('app.string.ui_rp_night_info'), this.withNight, (v: boolean) => { this.withNight = v; })
     }
     Text(this.estimate.bytes ? this.total() : UiLanguage.text($r('app.string.ui_rp_select'))).fontSize(14).lineHeight(20)
-      .fontColor(AppColors.sub).width('100%').padding(14).backgroundColor(AppColors.cardSoft).borderRadius(14)
+      .fontColor(AppColors.sub).width('100%')
     Text($r('app.string.ui_rp_file_info')).fontSize(13).lineHeight(18).fontColor(AppColors.faint).width('100%')
-    Button($r('app.string.ui_rp_start')).height(46).width('100%').fontSize(15).fontWeight(600).enabled(this.estimate.bytes > 0)
+    Button($r('app.string.ui_rp_start')).height(49).borderRadius(16).width('100%').fontSize(16).fontWeight(600).enabled(this.estimate.bytes > 0)
       .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).onClick(() => {
         this.job = RecordingPacker.start(this.ctx, this.clips, this.range(), this.options());
         this.tick();
@@ -206,7 +206,7 @@ export struct RecordingPackSheet {
   result() {
     Text($r('app.string.ui_rp_ready')).fontSize(17).fontWeight(600).fontColor(AppColors.text).width('100%')
     Text(this.readyName).fontSize(14).lineHeight(20).fontColor(AppColors.sub).width('100%')
-    Button(this.saved ? $r('app.string.ui_rp_saved_again') : $r('app.string.ui_of_export')).height(46).width('100%').fontSize(15).fontWeight(600)
+    Button(this.saved ? $r('app.string.ui_rp_saved_again') : $r('app.string.ui_of_export')).height(49).borderRadius(16).width('100%').fontSize(16).fontWeight(600)
       .backgroundColor(AppColors.primary).fontColor(AppColors.onAccent).enabled(!this.sending)
       .onClick(() => { this.send(true); })
     Button($r('app.string.ui_rp_share')).height(44).width('100%').fontSize(15).fontColor(AppColors.primary)
@@ -218,7 +218,7 @@ export struct RecordingPackSheet {
   build() {
     Scroll() {
       Column({ space: 15 }) {
-        Text($r('app.string.ui_rp_heading')).fontSize(22).lineHeight(30).fontColor(AppColors.text).fontWeight(650).width('100%')
+        Text($r('app.string.ui_rp_heading')).fontSize(20).lineHeight(28).fontColor(AppColors.text).fontWeight(650).width('100%')
         Text($r('app.string.ui_rp_hint')).fontSize(14).lineHeight(20).fontColor(AppColors.sub).width('100%')
         if (this.state === 'loading') {
           Text($r('app.string.ui_rp_read')).fontSize(15).fontColor(AppColors.sub).width('100%')
@@ -249,7 +249,7 @@ export struct RecordingPackSheet {
             router.pushUrl({ url: 'pages/AudioExportPage' });
           })
         }
-      }.width('100%').padding({ left: 20, right: 20, top: 4, bottom: 36 })
+      }.width('100%').padding({ left: 20, right: 20, top: 24, bottom: 36 })
     }.width('100%').scrollBar(BarState.Off)
   }
 }

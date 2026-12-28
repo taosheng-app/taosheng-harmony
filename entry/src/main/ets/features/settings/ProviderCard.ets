@@ -305,7 +305,7 @@ export struct ProviderCard {
             .enabled(Access.canUse(Feature.CustomModel))
             .clickEffect(AppMotion.press()).onClick(() => this.show(''))
             .bindSheet($$this.open, this.editor(), {
-              height: this.picking ? 462 : SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
+              height: this.picking ? 400 : SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card,
             })
           Text($r('app.string.ui_provider_secure')).fontSize(12).lineHeight(17).fontColor(AppColors.faint).width('100%')
         }

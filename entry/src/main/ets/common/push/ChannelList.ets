@@ -8,7 +8,7 @@ import { PushChannel } from '../../core/push/ChannelRules';
 import { ChannelRunner } from '../../core/push/ChannelRunner';
 import { ChannelStore } from '../../core/push/ChannelStore';
 import { Receipt, recent } from '../../core/push/Receipts';
-import { channelProblem, kindName, summary } from './ChannelLabels';
+import { channelTint, channelProblem, kindName, summary } from './ChannelLabels';
 
 @Component
 export struct ChannelList {
@@ -78,6 +78,9 @@ export struct ChannelList {
   @Builder
   channel(row: PushChannel) {
     Row({ space: 8 }) {
+      Text(kindName(row.kind).substring(0, 1)).fontSize(15).fontWeight(600).fontColor(channelTint(row.kind))
+        .width(36).height(36).textAlign(TextAlign.Center).borderRadius(18)
+        .backgroundColor(channelTint(row.kind, '24')).onClick(() => { this.open(row.kind, row.id); })
       Column({ space: 5 }) {
         Text(row.name).fontSize(16).fontWeight(500).fontColor(AppColors.text).width('100%').maxLines(2)
         Text(summary(row, this.hasScreenHistory) + ' → ' + kindName(row.kind)).fontSize(12).fontColor(AppColors.sub).maxLines(3)
@@ -97,31 +100,33 @@ export struct ChannelList {
   build() {
     Column({ space: 12 }) {
       Text($r('app.string.ui_ch_intro')).fontSize(13).fontColor(AppColors.sub).width('100%').lineHeight(20)
+      Row({ space: 6 }) {
+        Text(UiLanguage.text($r('app.string.ui_ch_list'), [String(this.rows.length)])).layoutWeight(1)
+          .fontColor(AppColors.sub).fontWeight(500).fontSize(13)
+        Button($r('app.string.ui_ch_add')).height(32).fontSize(13).backgroundColor(AppColors.primarySoft)
+          .fontColor(AppColors.primary).enabled(!this.warning)
+          .onClick(() => { this.open('PushPlus', ''); })
+          .bindSheet($$this.adding, this.form(), {
+            height: '89%', dragBar: true, showClose: false, backgroundColor: AppColors.card,
+            onWillDismiss: (action: DismissSheetAction) => {
+              if (this.nav.back) this.nav.back();
+              else action.dismiss();
+            },
+            onDisappear: () => { this.nav.back = undefined; this.refresh(); }
+          })
+      }.width('100%')
       SectionCard() {
-        Row({ space: 6 }) {
-          Text(UiLanguage.text($r('app.string.ui_ch_list'), [String(this.rows.length)])).layoutWeight(1)
-            .fontColor(AppColors.text).fontWeight(600).fontSize(16)
-          Button($r('app.string.ui_ch_add')).height(36).fontSize(14).backgroundColor(AppColors.action)
-            .fontColor(AppColors.onAction).enabled(!this.warning)
-            .onClick(() => { this.open('PushPlus', ''); })
-            .bindSheet($$this.adding, this.form(), {
-              height: '84%', dragBar: true, showClose: false, backgroundColor: AppColors.card,
-              onWillDismiss: (action: DismissSheetAction) => {
-                if (this.nav.back) this.nav.back();
-                else action.dismiss();
-              },
-              onDisappear: () => { this.nav.back = undefined; this.refresh(); }
-            })
-        }.width('100%')
         if (this.warning) {
           Text(this.warning).fontSize(13).fontColor(AppColors.danger).width('100%')
         } else if (!this.rows.length) {
           Text($r('app.string.ui_ch_none')).fontSize(13).fontColor(AppColors.faint).width('100%')
         }
-        ForEach(this.rows, (row: PushChannel) => {
-          Divider().color(AppColors.hairline)
+        ForEach(this.rows, (row: PushChannel, i: number) => {
+          if (i > 0) {
+            Divider().color(AppColors.hairline)
+          }
           this.channel(row)
-        }, (row: PushChannel) => row.id + row.revision + String(this.version))
+        }, (row: PushChannel, i: number) => row.id + row.revision + String(this.version) + '-' + i)
       }
       if (this.receipts.length) {
         SectionCard({ title: $r('app.string.ui_ch_recent') }) {

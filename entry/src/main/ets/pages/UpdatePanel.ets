@@ -112,12 +112,12 @@ export struct UpdatePanel {
                     AppColors.danger).fontSize(13).lineHeight(19).width('100%')
                 }
               }
-              Button($r('app.string.ui_up_check')).width('100%').height(44).fontSize(15)
-                .backgroundColor(this.check.state === UpdateState.Available ? AppColors.fill : AppColors.action)
-                .fontColor(this.check.state === UpdateState.Available ? AppColors.text : AppColors.onAction)
-                .enabled(!this.opening && !this.checking).onClick(() => { this.refresh(true); })
             }.width('100%')
           }
+          Button($r('app.string.ui_up_check')).height(36).fontSize(14).fontWeight(500)
+            .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary)
+            .margin({ top: 8, bottom: 4 }).enabled(!this.opening && !this.checking)
+            .onClick(() => { this.refresh(true); })
           SectionCard() {
             Row({ space: 12 }) {
               Column({ space: 5 }) {

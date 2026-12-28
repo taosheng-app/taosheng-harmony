@@ -49,14 +49,19 @@ export struct ServiceChoices {
   onSelect: (scope: string, on: boolean) => void = () => {};
   onLimit: (value: number) => void = () => {};
 
+  private selected(scope: string): boolean {
+    if (scope === 'asr') return this.speech || this.confirmSpeech;
+    return scope === 'digest' ? this.digest : this.ask;
+  }
+
   @Builder
-  choice(label: Resource, scope: string, selected: boolean) {
+  choice(label: Resource, scope: string) {
     Row({ space: 12 }) {
       Text(label).fontSize(15).lineHeight(22).layoutWeight(1).fontColor(AppColors.text)
-      Toggle({ type: ToggleType.Switch, isOn: selected })
-        .accessibilityText(label).selectedColor(AppColors.primary).enabled(!this.busy || selected)
+      Toggle({ type: ToggleType.Switch, isOn: this.selected(scope) })
+        .accessibilityText(label).selectedColor(AppColors.primary).enabled(!this.busy || this.selected(scope))
         .onChange((on: boolean) => {
-          if (on === selected) return;
+          if (on === this.selected(scope)) return;
           if (scope === 'asr' && (on || this.confirmSpeech)) this.confirmSpeech = on;
           else this.onSelect(scope, on);
         })
@@ -66,7 +71,7 @@ export struct ServiceChoices {
   build() {
     SectionCard({ title: $r('app.string.ui_oc_use') }) {
       if (Modules.has(Part.Speech)) {
-        this.choice($r('app.string.ui_oc_asr'), 'asr', this.speech || this.confirmSpeech)
+        this.choice($r('app.string.ui_oc_asr'), 'asr')
         if (this.confirmSpeech && !this.speech) {
           Text($r('app.string.ui_oc_asr_ask')).fontSize(14).lineHeight(21).fontColor(AppColors.text).width('100%')
           Row({ space: 8 }) {
@@ -86,10 +91,10 @@ export struct ServiceChoices {
         Divider().color(AppColors.line)
       }
       if (Modules.has(Part.Digest)) {
-        this.choice($r('app.string.ui_oc_use_llm'), 'digest', this.digest)
+        this.choice($r('app.string.ui_oc_use_llm'), 'digest')
       }
       if (Modules.has(Part.Ask)) {
-        this.choice($r('app.string.ui_ask'), 'ask', this.ask)
+        this.choice($r('app.string.ui_ask'), 'ask')
       }
       if (Modules.has(Part.Digest) || Modules.has(Part.Ask)) {
         Text($r('app.string.ui_oc_llm_help')).fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')

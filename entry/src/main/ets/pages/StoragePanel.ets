@@ -1,3 +1,4 @@
+import { Modules } from '../core/modules/Modules';
 import { NpuPacks } from '../core/NpuPacks';
 import { common } from '@kit.AbilityKit';
 import { statfs } from '@kit.CoreFileKit';
@@ -284,8 +285,14 @@ export struct StoragePanel {
             .fontColor(AppColors.sub).width('100%').padding({ left: 4 })
           Column({ space: 12 }) {
             Text($r('app.string.ui_store_explain')).fontSize(14).lineHeight(21).fontColor(AppColors.text)
-            Text($r('app.string.ui_backup')).fontSize(15).fontColor(AppColors.primary).width('100%')
-              .onClick(() => { this.navigation.next('DataPage'); })
+            Row({ space: 18 }) {
+              Text($r('app.string.ui_backup')).fontSize(14).fontColor(AppColors.primary).height(36)
+                .onClick(() => { this.navigation.next('DataPage'); })
+              if (this.navigation.embedded && Modules.route('push')) {
+                Text($r('app.string.ui_push')).fontSize(14).fontColor(AppColors.primary).height(36)
+                  .onClick(() => { this.navigation.next('push'); })
+              }
+            }.width('100%')
           }.padding(16).alignItems(HorizontalAlign.Start).width('100%').borderRadius(22).backgroundColor(AppColors.card)
         }.width('100%').padding({ bottom: 30 + this.bottomPad })
       }.layoutWeight(1).width('100%').align(Alignment.TopStart).scrollBar(BarState.Off)
