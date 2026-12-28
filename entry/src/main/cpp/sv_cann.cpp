@@ -2,7 +2,7 @@
  * #251 CANN Kit 离线模型（.om）NPU 推理试验：
  * OMG(DDK-tools-next-5.1.1.1) 把 SenseVoice 7 段 ONNX 转成 .om；
  * 真机上用 NNRt OfflineModel + HIAI_F 设备编译/执行，链式跑完整模型。
- * 生产模型与诊断共用执行器。strictnpu 只用于冷启动样音验收，不改变普通构建的策略。
+ * 生产与验收共用 strictnpu 编译检查。生产模式允许工作线程另起 CPU 识别器。
  */
 #include <napi/native_api.h>
 #include <hilog/log.h>
@@ -70,7 +70,7 @@ std::string ProcMem()
     return " rss=" + rss + " hwm=" + hwm;
 }
 
-// #256 NPU 加载选项（由 npuInit 第三参传入；空串=生产默认 "nocompat,par"）。只影响加载方式，不改动模型数值：
+// #256 NPU 加载选项（由 npuInit 第三参传入；空串=原生默认 "nocompat,par"）。只影响加载方式，不改动模型数值：
 //   nocompat=跳过 HMS_HiAICompatibility_CheckFromFile（它会整读 126MB×7，每段多 ~600ms；不兼容时 Build 自会失败回退 CPU）
 //   par=7 段 OM 并行构造（IO/执行器构造重叠，8.3s→3.7s；失败自动退回串行）
 //   f16=允许 FP16 推理（实测对本机离线 OM 无效）  extreme=OH_NN_PERFORMANCE_EXTREME（实测无变化）  buf=buffer 方式构造

@@ -28,6 +28,7 @@
 - 社区原版只在华为 YEW-AL80、Kirin 8020A、HarmonyOS 7.0.0.130 验证。HIAI_F 表示设备提供后端，加载成功与实际使用需分别确认。先用通用模型运行样音，再决定是否下载短句加速。
 - 如需随包验证，基础包为 `resources/rawfile/npu_om/sv_chunk0.om` 至 `sv_chunk6.om`（T404，937,776,562 字节），支持全部句长，超长录音分段。可选的 `npu_om128/` 使用相同文件名（T128，937,158,322 字节），仅优化短句。词表与标准 SenseVoice 包共用。使用 `python3 scripts/check_hap.py --npu-sha256 SHA256SUMS` 核对原始提供者的校验清单，行格式为 `<64 位 SHA-256>  npu_om/sv_chunk0.om`。大小相同不能证明两个文件相同。工具不上传或下载任何文件。
 - 日常使用选择本地 SenseVoice 和自动识别说话语言。显式语种、轻量中文、模型缺失或设备不兼容均保留 CPU 路径。界面测试使用随包的合成样音，显示本次实际返回的推理后端。
+- 默认编译逐片要求 NPU 独占且不允许驱动混合回退。若通用模型不满足要求，工作线程直接改用随包 CPU 模型，不再加载短句档。若仅短句档失败，仍使用通用档。这样可以避免混合执行耗时过长和双档同时加载时的内存峰值。
 - 仅在隔离的内部验收构建开启现有调试钩子，冷启动执行 `hdc shell aa start -b app.resound.hmos -a EntryAbility --ps localtest npu_verify`。`npu_verify` 用固定样音，要求各分片请求并读回仅选 NPU 和禁用回退的编译选项，拦截工作线程的 CPU 兜底。查看本次 `npu_verify`、`sv_npu_route` 和 `local_asr_done`，核对耗时、结果与同一样音 CPU 文本。缺设备、模型、加载失败、推理失败、空文本均不得判通过。调试钩子在公开构建中保持关闭。
 - [CANN Kit 设备顺序和回退选项](https://developer.huawei.com/consumer/en/doc/harmonyos-references/cannkit/)在编译阶段生效。离线 OM 是否实际由 NPU 执行还应在相同机型和系统版本上结合运行时性能轨迹核对。音频预处理和解码仍会用到 CPU。
 - 适配新机型时的关键坑：**OM 能构建、能加载不代表数值正确**。曾遇到位置编码的 `Range → Exp → Sin/Cos` 子图在 NPU 上从某一行开始崩坏（±65504 饱和/清零），最终转写表现为末尾丢句、重复或乱码。

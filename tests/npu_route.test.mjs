@@ -83,7 +83,7 @@ test('普通转写保持 CPU 自动回退，明确语种与轻量模型跳过华
 test('短句包缺失时仍能使用标准七段模型，严格参数传给原生初始化', () => {
   for (const value of ['', flags]) {
     const { calls, result } = issue({ flags: value })
-    assert.deepEqual(calls, [['init', 'local/om', value, ''], ['npu']])
+    assert.deepEqual(calls, [['init', 'local/om', flags, ''], ['npu']])
     assert.equal(result.provider, 'npu')
     assert.equal(result.text, '样音')
   }
@@ -99,4 +99,18 @@ test('compact init borrows the ONNX file region and closes it even if native ini
   const { calls, result } = issue({ compact: true, throws: true })
   assert.equal(result.provider, 'cpu')
   assert.deepEqual(calls.slice(-2), [['close'], ['cpu']])
+})
+
+test('production rejects mixed execution without suppressing application CPU fallback', () => {
+  for (const compact of [true, false]) {
+    const { calls, result } = issue({ compact, shortReady: true, reject: 'ERR\tload_fail@0|build=1' })
+    assert.equal(calls.find(c => c[0] === 'init')[2], flags)
+    assert.equal(calls.some(c => c[0] === 'npu'), false)
+    assert.deepEqual(calls.at(-1), ['cpu'])
+    assert.equal(result.ok, true)
+    assert.equal(result.provider, 'cpu')
+  }
+  const normal = issue({ compact: true, shortReady: true })
+  assert.deepEqual(normal.calls[1].slice(0, 4), ['init', 'local/om', flags, 'local/om128'])
+  assert.equal(normal.result.provider, 'npu')
 })

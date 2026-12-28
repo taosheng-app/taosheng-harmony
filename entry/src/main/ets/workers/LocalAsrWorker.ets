@@ -480,12 +480,18 @@ function ensureNpuShortModels(ctx: Context): string {
   return omDir;
 }
 
+// Reject a mixed device graph before the short graph can start loading.
+// Only an explicit diagnostic request disables our own CPU recognizer.
+function engineFlags(): string {
+  return initNpuFlags === '' ? 'nocompat,par,strictnpu' : initNpuFlags;
+}
+
 function initCompact(ctx: Context, tokens: string): string {
   const path = TOKENS_RAWFILE.replace('tokens.txt', 'model.int8.onnx');
   const shortDir = groupReady(ctx.filesDir, true, true) ? ctx.filesDir + '/om128' : '';
   const raw = ctx.resourceManager.getRawFdSync(path);
   try {
-    return npuInit(ctx.filesDir + '/om', tokens, initNpuFlags, shortDir, raw.fd, raw.offset, raw.length);
+    return npuInit(ctx.filesDir + '/om', tokens, engineFlags(), shortDir, raw.fd, raw.offset, raw.length);
   } finally {
     ctx.resourceManager.closeRawFdSync(path);
   }
@@ -517,7 +523,7 @@ function ensureNpu(ctx: Context): boolean {
     const tokensText: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
     npuFailure = 'init_failed';
     const res: string = compact ? initCompact(ctx, tokensText) :
-      npuInit(ctx.filesDir + '/om', tokensText, initNpuFlags, ensureNpuShortModels(ctx));
+      npuInit(ctx.filesDir + '/om', tokensText, engineFlags(), ensureNpuShortModels(ctx));
     log('local_asr_npu_init', `${res.length > 180 ? res.substring(0, 180) : res}:${Date.now() - t0}ms`);
     if (res.indexOf('OK\t') === 0) {
       npuLoaded = true;
