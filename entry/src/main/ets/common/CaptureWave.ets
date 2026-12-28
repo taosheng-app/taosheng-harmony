@@ -47,6 +47,8 @@ export struct CaptureWave {
   @Prop @Watch('onColorState') active: boolean = false;
   /** VAD 确认当前有人声（真正在录这段话）。 */
   @Prop @Watch('onSpeaking') speaking: boolean = false;
+  readLevel?: () => number;
+  @Prop @Watch('onColorState') inverted: boolean = false;
   @Prop waveHeight: number = 64;
   @StorageProp('homeMicLevel') level: number = 0;
   @StorageProp('appForeground') @Watch('onFg') appFg: boolean = true;
@@ -172,7 +174,7 @@ export struct CaptureWave {
       this.lastPush = now - WAVE_PUSH_MS;
     }
     if (now - this.lastPush >= WAVE_PUSH_MS) {
-      const target: number = this.speaking ? loudness(this.level) : 0;
+      const target: number = this.speaking ? loudness(this.readLevel ? this.readLevel() : this.level) : 0;
       this.history[this.head] = target;
       this.head = (this.head + 1) % WAVE_BARS;
       this.lastPush = now;
@@ -202,7 +204,7 @@ export struct CaptureWave {
     const gap: number = w / (WAVE_BARS - 1);
     const barW: number = gap * 0.46;
     const r: number = barW / 2;
-    const hex: string = this.speaking ? ThemeManager.hex('primary') :
+    const hex: string = this.inverted ? '#FFFFFF' : this.speaking ? ThemeManager.hex('primary') :
       (this.active ? ThemeManager.hex('primary') : ThemeManager.hex('faint'));
     const baseAlpha: number = this.speaking ? 1 : (this.active ? 0.75 : 0.5);
     for (let i = 0; i < WAVE_BARS; i++) {

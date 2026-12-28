@@ -35,6 +35,7 @@ import { Export, ExportFormat } from '../core/Export';
 import { PushDaily, PushRecord } from '../core/PushDaily';
 import { DailyDocBuilder, DailyDoc } from '../core/DailyDoc';
 import { TodoReminder } from '../core/TodoReminder';
+import { CaptureWave } from '../common/CaptureWave';
 import { QuickVoice } from '../core/QuickVoice';
 import { ManualTodo, ManualTodoDraft, ManualTodoDrafts } from '../core/ManualTodo';
 import { Reminders, hasClock } from '../core/Reminders';
@@ -248,6 +249,57 @@ function memDueMs(due: string): number {
 }
 
 @Component
+struct TodoVoiceStatus {
+  @Prop stage: number = 0;
+  @Prop cancelArmed: boolean = false;
+  @State remaining: number = 60;
+  private timer: number = -1;
+
+  private stopClock(): void {
+    if (this.timer >= 0) {
+      clearInterval(this.timer);
+      this.timer = -1;
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.stopClock();
+  }
+
+  build() {
+    Column({ space: 2 }) {
+      if (this.stage === 1) {
+        CaptureWave({ waveHeight: 36, active: true, speaking: true, inverted: this.cancelArmed,
+          readLevel: () => QuickVoice.level() })
+          .margin({ bottom: 6 })
+          .onAppear(() => {
+            this.stopClock();
+            this.remaining = QuickVoice.secondsLeft();
+            this.timer = setInterval(() => {
+              this.remaining = QuickVoice.secondsLeft();
+            }, 250);
+          })
+          .onDisAppear(() => this.stopClock())
+        Text(this.cancelArmed ? $r('app.string.ui_quick_cancel') : $r('app.string.ui_quick_listen'))
+          .fontSize(14).fontColor(this.cancelArmed ? AppColors.onAccent : AppColors.text)
+        Text(this.cancelArmed ? UiLanguage.text($r('app.string.ui_quick_resume')) :
+          (this.remaining <= 10 ? UiLanguage.text($r('app.string.ui_quick_left'), [String(this.remaining)])
+            : UiLanguage.text($r('app.string.ui_quick_swipe'))))
+          .fontSize(12).fontColor(this.cancelArmed ? AppColors.onAccent : AppColors.sub)
+      } else {
+        Text(this.stage === 2 ? $r('app.string.ui_quick_recognize') : $r('app.string.ui_quick_working'))
+          .fontSize(14).fontColor(AppColors.text)
+      }
+    }
+    .width(240).constraintSize({ maxWidth: '92%' })
+    .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+    .backgroundColor(this.cancelArmed ? AppColors.danger : AppColors.card).borderRadius(20)
+    .shadow({ radius: 12, color: '#30000000', offsetX: 0, offsetY: 3 })
+    .alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
 export struct MemoryView {
   /**
    * #194 方案 B：作为 MainShell 常驻页签嵌入。
@@ -449,6 +501,8 @@ export struct MemoryView {
   /** 模型正在拆卡（点按/语音共用）；期间加号不可重复触发。 */
   @State draftWorking: boolean = false;
   /** 按住说话：0 空闲 1 收音中 2 识别中。 */
+  @State showAddHint: boolean = false;
+  private hintChecked: boolean = false;
   @State quickStage: number = 0;
   @State quickMsg: string = '';
   @State quickCancelArmed: boolean = false;
@@ -584,6 +638,7 @@ export struct MemoryView {
         this.openTodoId = this.readTodoParam();
         this.readNavParams();
       }
+      this.checkAddHint();
       this.diaryCloudSync = AppFlags.diaryCloudSync;
       this.reloadDays();
       if (this.tEnter > 0) {
@@ -1695,11 +1750,21 @@ export struct MemoryView {
   }
 
   /** 从别的页签切回本页签：消费可能已排队的请求；否则并回今天默认态（对齐原版重新进入）。 */
+  private checkAddHint(): void {
+    if (this.active && this.isTodoMode() && !this.hintChecked) {
+      this.hintChecked = true;
+      this.showAddHint = Settings.takeTodoAddHint(getContext(this) as common.UIAbilityContext);
+    }
+  }
+
   onActiveChange(): void {
     if (!this.active) {
+      this.hintChecked = false;
+      this.showAddHint = false;
       this.closeAllOverlaysNow();
       return;
     }
+    this.checkAddHint();
     if (!this.embedded) {
       return;
     }
@@ -4935,58 +5000,52 @@ export struct MemoryView {
     this.resetAddDraft();
   }
 
-  /** 加号按住时的状态卡：正在听 / 正在识别 / 正在生成待办。 */
-  @Builder
-  addVoiceStatus() {
-    Column({ space: 2 }) {
-      Text(this.quickStage === 1
-        ? (this.quickCancelArmed ? '松开取消' : '正在听，松开生成待办')
-        : (this.quickStage === 2 ? '正在识别…' : '正在生成待办…'))
-        .fontSize(13).fontWeight(FontWeight.Medium)
-        .fontColor(this.quickCancelArmed ? AppColors.danger : AppColors.text)
-      if (this.quickStage === 1) {
-        Text(this.quickCancelArmed ? '已上滑，松开就取消' : '上滑取消')
-          .fontSize(11).fontColor(this.quickCancelArmed ? AppColors.danger : AppColors.faint)
-      }
-    }
-    .padding({ left: 14, right: 14, top: 9, bottom: 9 })
-    .backgroundColor(AppColors.card).borderRadius(16)
-    .shadow({ radius: 12, color: '#30000000', offsetX: 0, offsetY: 3 })
-    .alignItems(HorizontalAlign.Center)
-  }
-
   /** 点按加号：自然语言输入页（对齐原版 TypeSheet）。 */
   @Builder
   addTypeSheet() {
-    Row({ space: 8 }) {
-      Text('添加待办').fontSize(18).fontWeight(FontWeight.Bold).fontColor(AppColors.text).layoutWeight(1)
-      Text('取消').fontSize(13).fontColor(AppColors.sub)
-        .padding({ left: 10, right: 4, top: 4, bottom: 4 })
-        .onClick(() => {
-          if (!this.draftWorking) {
-            this.closeOverlayAnimated('add');
-          }
-        })
-    }.width('100%').alignItems(VerticalAlign.Center)
-    Text('像平时说话一样写，几件事写在一起也行。').fontSize(13).fontColor(AppColors.sub).width('100%')
-    TextArea({ text: this.newContent, placeholder: '例如：明天下午三点给张总回电话，周五前把报销单交了' })
-      .fontSize(15).fontColor(AppColors.text).placeholderColor(AppColors.faint)
-      .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line })
-      .borderRadius(14).height(118).width('100%').maxLength(500)
-      .onChange((v: string) => {
-        this.newContent = v;
+    Row() {
+      Row().width(36).height(5).borderRadius(3).backgroundColor(AppColors.line)
+    }
+    .width('100%').height(25).justifyContent(FlexAlign.Center)
+    .gesture(PanGesture({ direction: PanDirection.Down, distance: 4 })
+      .onActionUpdate((e: GestureEvent) => {
+        if (!this.draftWorking) {
+          this.overlayY = Math.max(0, e.offsetY);
+        }
       })
-    Row({ space: 8 }) {
-      Text(`${this.newContent.trim().length}/500`).fontSize(10).fontColor(AppColors.faint).layoutWeight(1)
-      Text(this.draftWorking ? '正在生成…' : '生成待办卡').fontSize(14).fontWeight(FontWeight.Medium)
-        .fontColor(this.newContent.trim() !== '' && !this.draftWorking ? AppColors.onAccent : AppColors.faint)
-        .textAlign(TextAlign.Center).height(42).width(150)
-        .backgroundColor(this.newContent.trim() !== '' && !this.draftWorking ? AppColors.primary : AppColors.card)
-        .borderRadius(21)
-        .onClick(() => {
-          this.submitTypeDraft();
+      .onActionEnd((e: GestureEvent) => {
+        if (!this.draftWorking && (e.offsetY >= 72 || e.velocityY > 900)) {
+          this.closeOverlayAnimated('add');
+        } else {
+          this.restoreAddSheet();
+        }
+      })
+      .onActionCancel(() => this.restoreAddSheet()))
+    Column({ space: 12 }) {
+      Text($r('app.string.ui_quick_title')).fontSize(22).fontWeight(FontWeight.Bold).fontColor(AppColors.text)
+      Text($r('app.string.ui_quick_desc')).fontSize(14).lineHeight(20).fontColor(AppColors.sub)
+      TextArea({ text: this.newContent, placeholder: $r('app.string.ui_quick_example') })
+        .fontSize(16).lineHeight(23).fontColor(AppColors.text).placeholderColor(AppColors.faint)
+        .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+        .backgroundColor(AppColors.fill).borderRadius(16).height(100).width('100%').maxLength(500)
+        .onChange((v: string) => {
+          this.newContent = v;
         })
-    }.width('100%').alignItems(VerticalAlign.Center).padding({ top: 4 })
+      Button(this.draftWorking ? $r('app.string.ui_quick_busy') : $r('app.string.ui_quick_create'),
+        { type: ButtonType.Normal })
+        .fontSize(16).fontWeight(600).fontColor(AppColors.onAccent)
+        .width('100%').height(50).borderRadius(16).backgroundColor(AppColors.primary)
+        .enabled(this.newContent.trim() !== '' && !this.draftWorking)
+        .onClick(() => this.submitTypeDraft())
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  private restoreAddSheet(): void {
+    if (this.adding && this.overlayTimer < 0) {
+      this.getUIContext().animateTo(AppMotion.sheetInParam(), () => {
+        this.overlayY = 0;
+      });
+    }
   }
 
   /** 确认页里的一个类型胶囊。 */
@@ -5194,15 +5253,17 @@ export struct MemoryView {
             this.closeOverlayAnimated('add');
           }
         })
-      Column({ space: 10 }) {
+      Column({ space: this.addStep === 'review' ? 10 : 0 }) {
         if (this.addStep === 'review') {
           this.addDraftSheet()
         } else {
           this.addTypeSheet()
         }
       }
-      .width('100%').padding({ left: 18, right: 18, top: 16, bottom: 34 })
-      .backgroundColor(AppColors.bg)
+      .width('100%').padding(this.addStep === 'review'
+        ? { left: 18, right: 18, top: 16, bottom: 34 }
+        : { left: 20, right: 20, top: 0, bottom: 34 })
+      .backgroundColor(this.addStep === 'review' ? AppColors.bg : AppColors.card)
       .borderRadius({ topLeft: 24, topRight: 24 })
       .translate({ y: this.overlayY })
       .onClick(() => {
@@ -5231,25 +5292,38 @@ export struct MemoryView {
 
       if (!this.adding && (this.quickStage !== 0 || this.draftWorking)) {
         Column() {
-          this.addVoiceStatus()
+          TodoVoiceStatus({ stage: this.quickStage, cancelArmed: this.quickCancelArmed })
         }.margin({ right: 14, bottom: this.bottomPad + 92 })
       }
 
       if (!this.adding) {
-        Stack({ alignContent: Alignment.Center }) {
-          Text(this.quickStage === 1 ? '●' : '＋').fontSize(28).fontColor(AppColors.onAccent)
-        }
-        .width(60).height(60).borderRadius(30)
-        .backgroundColor(this.quickStage === 1 ? AppColors.danger : AppColors.primary)
-        .shadow({ radius: 12, color: '#40000000', offsetX: 0, offsetY: 4 })
-        .margin({ right: 4, bottom: this.bottomPad + 20 })
-        .onTouch((e: TouchEvent) => {
-          this.onAddFabTouch(e);
-        })
-      }
-
-      if (this.adding) {
-        this.addTodoOverlay()
+        Row({ space: 10 }) {
+          if (this.showAddHint && this.quickStage === 0 && !this.draftWorking) {
+            Text($r('app.string.ui_quick_hint')).fontSize(12).fontColor(AppColors.sub)
+              .backgroundColor(AppColors.card).borderRadius(18)
+              .padding({ left: 12, right: 12, top: 6, bottom: 6 }).constraintSize({ maxWidth: '70%' })
+              .hitTestBehavior(HitTestMode.None)
+          }
+          Stack({ alignContent: Alignment.Center }) {
+            if (this.quickStage === 1 && !this.quickCancelArmed) {
+              SymbolGlyph($r('sys.symbol.mic_fill')).fontSize(26).fontColor([AppColors.onAccent])
+            } else {
+              Stack() {
+                Row().width(26).height(3).borderRadius(2).backgroundColor(AppColors.onAccent)
+                Row().width(3).height(26).borderRadius(2).backgroundColor(AppColors.onAccent)
+              }.rotate({ angle: this.quickCancelArmed ? 45 : 0 })
+            }
+          }
+          .width(60).height(60).borderRadius(30)
+          .backgroundColor(this.quickCancelArmed ? AppColors.danger : AppColors.primary)
+          .opacity(this.draftWorking || this.quickStage === 2 ? 0.6 : 1)
+          .shadow({ radius: 12, color: '#40000000', offsetX: 0, offsetY: 4 })
+          .accessibilityGroup(true).accessibilityText($r('app.string.ui_quick_title'))
+          .accessibilityDescription($r('app.string.ui_quick_hint'))
+          .onTouch((e: TouchEvent) => {
+            this.onAddFabTouch(e);
+          })
+        }.margin({ right: 4, bottom: this.bottomPad + 20 }).hitTestBehavior(HitTestMode.Transparent)
       }
     }.layoutWeight(1).width('100%')
   }
@@ -8870,6 +8944,9 @@ export struct MemoryView {
       }
       if (this.moreOpen && !this.isTodoMode()) {
         this.moreOverlay()
+      }
+      if (this.adding) {
+        this.addTodoOverlay()
       }
       if (this.reminderOpen && this.isTodoMode()) {
         this.reminderOverlay()

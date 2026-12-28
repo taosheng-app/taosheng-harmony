@@ -1391,6 +1391,20 @@ export class Settings {
   }
 
   /** 开始前提前几分钟；0=不提醒。 */
+  static takeTodoAddHint(ctx: common.Context): boolean {
+    const key = 'todoAddHintViews';
+    try {
+      const views = open(ctx).getSync(key, 0) as number;
+      if (views >= 5) {
+        return false;
+      }
+      Settings.put(ctx, key, views + 1);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static saveTodoLead(ctx: common.Context, min: number): void {
     AppFlags.todoLeadMin = Math.max(0, Math.min(120, min));
     Settings.put(ctx, KEY_TODO_LEAD, AppFlags.todoLeadMin);

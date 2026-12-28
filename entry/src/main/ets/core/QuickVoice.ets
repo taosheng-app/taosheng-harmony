@@ -42,6 +42,22 @@ class VoiceTap implements PcmSink {
     this.total += copy.length;
   }
 
+  level(): number {
+    const last = this.chunks[this.chunks.length - 1];
+    if (!last || last.length === 0 || this.total >= MAX_SAMPLES) {
+      return 0;
+    }
+    let sum: number = 0;
+    for (let i = 0; i < last.length; i++) {
+      sum += last[i] * last[i];
+    }
+    return Math.sqrt(sum / last.length);
+  }
+
+  secondsLeft(): number {
+    return Math.max(0, Math.ceil((MAX_SAMPLES - this.total) / 16000));
+  }
+
   ms(): number {
     return Math.round(this.total * 1000 / 16000);
   }
@@ -192,6 +208,14 @@ export class QuickVoice {
       }
     }
     return t.trim();
+  }
+
+  static level(): number {
+    return QuickVoice.tap?.level() ?? 0;
+  }
+
+  static secondsLeft(): number {
+    return QuickVoice.tap?.secondsLeft() ?? 60;
   }
 
   static recording(): boolean {
