@@ -33,6 +33,12 @@ export interface DayRhythm {
   peakHour: number;
 }
 
+/** 节奏与逐句归属一次性返回：首页原话列表复用同一份「人声」集合，避免再跑一遍 Attribution。 */
+export interface DayRhythmWithFiled {
+  rhythm: DayRhythm;
+  filedIds: string[];
+}
+
 export interface RhythmBaseline {
   days: number;
   speechMinutes: number;
@@ -50,6 +56,7 @@ interface RhythmBaseDiskRec {
 interface DayRhythmCacheRec {
   sig: string;
   value: DayRhythm;
+  filedIds: string[];
 }
 
 function zero24(): number[] {
@@ -220,11 +227,16 @@ export class Rhythm {
 
   static ofDay(day: string, rows: TranscriptRow[], events: DigestEvent[],
     items: DigestItem[]): DayRhythm {
+    return Rhythm.ofDayWithFiled(day, rows, events, items).rhythm;
+  }
+
+  static ofDayWithFiled(day: string, rows: TranscriptRow[], events: DigestEvent[],
+    items: DigestItem[]): DayRhythmWithFiled {
     const sig: string = Rhythm.daySig(day, rows, events, items);
     const hit: DayRhythmCacheRec | undefined = Rhythm.dayCache.get(day);
     if (hit !== undefined && hit.sig === sig) {
       log('rhythm_day_cache', `${day}:${rows.length}句`);
-      return Rhythm.copyDayRhythm(hit.value);
+      return { rhythm: Rhythm.copyDayRhythm(hit.value), filedIds: hit.filedIds.slice() };
     }
     const speech: number[] = zero24();
     const media: number[] = zero24();
@@ -232,9 +244,11 @@ export class Rhythm {
     // 机器声算外放。原来用“整段媒体”一刀切，混合场景里说话分钟会被算成 0。
     const attr: AttrDay = Attribution.ofDay(rows);
     const filed: Set<string> = new Set<string>();
+    const filedIds: string[] = [];
     for (let i = 0; i < attr.lines.length; i++) {
       if (attr.lines[i].label === 'people') {
         filed.add(attr.lines[i].rowId);
+        filedIds.push(attr.lines[i].rowId);
       }
     }
     let speechSec: number = 0;
@@ -325,8 +339,8 @@ export class Rhythm {
     if (Rhythm.dayCache.size >= 16) {
       Rhythm.dayCache.clear();
     }
-    Rhythm.dayCache.set(day, { sig: sig, value: out });
-    return Rhythm.copyDayRhythm(out);
+    Rhythm.dayCache.set(day, { sig: sig, value: out, filedIds: filedIds });
+    return { rhythm: Rhythm.copyDayRhythm(out), filedIds: filedIds.slice() };
   }
 
   /**

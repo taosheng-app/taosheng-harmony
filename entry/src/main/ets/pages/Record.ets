@@ -31,7 +31,7 @@ import { DigestReadiness } from '../core/DigestReadiness';
 import { DigestSchedule, DigestHistory, DigestTicket } from '../core/DigestSchedule';
 import { SkillEngine } from '../core/SkillEngine';
 import { Providers, ProviderRec } from '../core/Providers';
-import { Rhythm, DayRhythm } from '../core/Rhythm';
+import { Rhythm, DayRhythm, DayRhythmWithFiled } from '../core/Rhythm';
 import { Stars, StarRec } from '../core/Stars';
 import { TabNav } from '../common/BottomDock';
 import { HomeWave } from '../common/HomeWave';
@@ -720,6 +720,8 @@ export struct RecordView {
   private rawAudioNames: string[] = [];
   /** 音频目录索引对应的转写签名：新增/变更原话后刷新，避免旧目录快照把新录音误判成「录音已删」。 */
   private rawAudioSig: string = '';
+  /** 今日真正会进入日常整理的原话 id（剔专题/环境音不整理/外放媒体）；原话卡片只对这些人声计「等着整理」。 */
+  private todayDigestibleIds: Set<string> = new Set<string>();
   /** #315 首页原话列表长按菜单当前行。 */
   @State lineMenuId: string = '';
   @State lineMenuText: string = '';
@@ -2539,7 +2541,9 @@ export struct RecordView {
       this.starKeys = keys;
       const t1a: number = Date.now();
       // 今日节奏（对齐原版 RhythmCard）：说话时长、四列统计、24 小时分布。
-      const rh: DayRhythm = Rhythm.ofDay(day, rows, dg.events, dg.items);
+      const rr: DayRhythmWithFiled = Rhythm.ofDayWithFiled(day, rows, dg.events, dg.items);
+      const rh: DayRhythm = rr.rhythm;
+      this.todayDigestibleIds = this.digestibleRowIds(ctx, rows, rr.filedIds);
       const t1b: number = Date.now();
       this.rhythmMinutes = rh.speechMinutes;
       this.rhythmPeople = rh.people;
@@ -2585,6 +2589,36 @@ export struct RecordView {
     } catch (e) {
       log('today_line_error', `${e}`);
     }
+  }
+
+  /**
+   * 首页原话「等着整理」的资格集合：和 MemoryStore.runDigest 的输入口径一致。
+   * 专题内、环境音不整理段、Attribution 判为外放媒体的句子不会进模型，不能一直挂着待整理。
+   */
+  private digestibleRowIds(ctx: common.UIAbilityContext, rows: TranscriptRow[],
+    filedIds: string[]): Set<string> {
+    const out: Set<string> = new Set<string>();
+    if (rows.length === 0 || filedIds.length === 0) {
+      return out;
+    }
+    let candidates: TranscriptRow[] = rows;
+    try {
+      candidates = Topic.outside(ctx, rows);
+    } catch (e) {
+      log('digestible_topic_error', `${e}`);
+    }
+    try {
+      candidates = EnvSound.filterForDigest(ctx, candidates);
+    } catch (e) {
+      log('digestible_env_error', `${e}`);
+    }
+    const people: Set<string> = new Set<string>(filedIds);
+    for (let i = 0; i < candidates.length; i++) {
+      if (people.has(candidates[i].id)) {
+        out.add(candidates[i].id);
+      }
+    }
+    return out;
   }
 
   /**
@@ -3299,7 +3333,9 @@ export struct RecordView {
     for (let i = 0; i < rows.length; i++) {
       const ev: DigestEvent | null = this.rowEventOf(rows[i].id);
       if (ev === null) {
-        waiting++;
+        if (this.todayDigestibleIds.has(rows[i].id)) {
+          waiting++;
+        }
       } else {
         if (firstEvent === null) {
           firstEvent = ev;
@@ -9769,6 +9805,8 @@ export struct RecordView {
       const ctx = getContext(this) as common.UIAbilityContext;
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, this.homeDay());
       this.todayRows = rows;
+      const rr: DayRhythmWithFiled = Rhythm.ofDayWithFiled(this.homeDay(), rows, this.todayEvents, this.todayItems);
+      this.todayDigestibleIds = this.digestibleRowIds(ctx, rows, rr.filedIds);
     } catch (e) {
       promptAction.showToast({ message: '刷新原话失败，请下拉重试' });
     }
