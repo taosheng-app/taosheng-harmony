@@ -10,6 +10,7 @@
 #include "CANNKit/hiai_options.h"
 #include "CANNKit/hiai_helper.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -23,6 +24,8 @@
 #include <thread>
 #include <vector>
 
+#include <CryptoArchitectureKit/crypto_digest.h>
+#include "kirin_ctc.h"
 #include "sv_frontend.h"
 
 namespace {
@@ -93,7 +96,7 @@ const char *DtName(int dt)
 std::string DescStr(const NN_TensorDesc *desc)
 {
     char buf[320];
-    const char *name = "?";
+    const char *name = nullptr;
     OH_NNTensorDesc_GetName(desc, &name);
     int32_t *shape = nullptr;
     size_t shapeLen = 0;
@@ -364,16 +367,43 @@ bool ReadFileBuf(const std::string &path, std::vector<uint8_t> *buf, std::string
     return true;
 }
 
+bool Sha256(uint8_t *data, size_t size, uint8_t out[32])
+{
+    OH_CryptoDigest *ctx = nullptr;
+    if (OH_CryptoDigest_Create("SHA256", &ctx) != CRYPTO_SUCCESS) return false;
+    Crypto_DataBlob result{};
+    bool ok = true;
+    for (size_t offset = 0; offset < size && ok; ) {
+        const size_t length = std::min<size_t>(size - offset, 1024 * 1024);
+        Crypto_DataBlob part{data + offset, length};
+        ok = OH_CryptoDigest_Update(ctx, &part) == CRYPTO_SUCCESS;
+        offset += length;
+    }
+    ok = ok && OH_CryptoDigest_Final(ctx, &result) == CRYPTO_SUCCESS && result.len == 32 && result.data;
+    if (ok) std::memcpy(out, result.data, 32);
+    if (result.data) OH_Crypto_FreeDataBlob(&result);
+    OH_DigestCrypto_Destroy(ctx);
+    return ok;
+}
+
 bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId, ChunkRunner *r,
-               std::string *log)
+               std::string *log, bool *buildFailed = nullptr, bool folded = false)
 {
     char buf[512];
-    memset(r, 0, 0);  // no-op; fields already initialized
     const bool strict = HasFlag("strictnpu");
     const bool useBuf = mode.find("buffer") != std::string::npos || HasFlag("buf");
     OH_NNCompilation *comp = nullptr;
     const long long t0 = NowMs();
-    if (useBuf) {
+    // NNRt borrows this buffer until OH_NNCompilation_Destroy. Keep it
+    // scoped to compilation rather than retaining both frame buckets.
+    std::unique_ptr<uint8_t[]> ctcModel;
+    if (folded) {
+        if (!kirin::ctc::Load(path, ctcModel, Sha256)) {
+            *log += "|ctc_unverified";
+            return false;
+        }
+        comp = OH_NNCompilation_ConstructWithOfflineModelBuffer(ctcModel.get(), kirin::ctc::kResultSize);
+    } else if (useBuf) {
         std::string rerr;
         if (!ReadFileBuf(path, &r->modelBuf, &rerr)) {
             *log += "|read_fail:" + rerr;
@@ -483,6 +513,7 @@ bool LoadChunk(const std::string &path, const std::string &mode, size_t deviceId
     snprintf(buf, sizeof(buf), "|ctor=%lldms", tb - t0);
     *log += buf;
     rc = OH_NNCompilation_Build(comp);
+    if (buildFailed) *buildFailed = (rc == OH_NN_FAILED);
     snprintf(buf, sizeof(buf), "|build=%d:%lldms", static_cast<int>(rc), NowMs() - tb);
     *log += buf;
     if (rc != OH_NN_SUCCESS) {
@@ -1256,6 +1287,21 @@ bool WriteFloats(NN_Tensor *t, int dt, const float *src, size_t count, std::stri
     return false;
 }
 
+// Keep the original graph whenever it builds. Some Kirin compilers fail
+// tiling the final CTC broadcast Add. Retry only that shard, under the
+// same device policy, without mutating the downloaded model.
+bool LoadEngineChunk(size_t i, const std::string &path, size_t devId, ChunkRunner *r, std::string *log)
+{
+    bool buildFailed = false;
+    if (LoadChunk(path, "file", devId, r, log, &buildFailed)) return true;
+    if (i != kSvChunkCount - 1 || !buildFailed) return false;
+    r->Destroy();
+    *log += "|ctc_fold";
+    const bool ok = LoadChunk(path, "file", devId, r, log, nullptr, true);
+    LogI(std::string("sv_npu_ctc_fold ") + (ok ? "loaded" : "failed"));
+    return ok;
+}
+
 struct NpuEngine {
     std::mutex mu;
     bool loaded = false;
@@ -1374,14 +1420,14 @@ struct NpuEngine {
             // #256：7 段 OM 互不依赖，并行构造编译/执行器把首句等待从 ~4.7s 压到 ~3.7s（设备侧编译在驱动内仍是串行的，
             // 收益来自 IO/执行器构造重叠）；任一段失败就整体销毁、退回串行重试，再失败才回退 CPU。
             std::vector<std::string> clogs(kSvChunkCount);
-            std::vector<bool> oks(kSvChunkCount, false);
+            std::vector<uint8_t> oks(kSvChunkCount, 0);
             std::vector<long long> cms(kSvChunkCount, 0);
             std::vector<std::thread> ths;
             for (size_t i = 0; i < kSvChunkCount; i++) {
                 ths.emplace_back([this, i, &clogs, &oks, &cms]() {
                     std::string path = this->omDir + "/sv_chunk" + std::to_string(i) + ".om";
                     const long long tc = NowMs();
-                    oks[i] = LoadChunk(path, "file", this->devId, &this->chunks[i], &clogs[i]);
+                    oks[i] = LoadEngineChunk(i, path, this->devId, &this->chunks[i], &clogs[i]);
                     cms[i] = NowMs() - tc;
                 });
             }
@@ -1406,7 +1452,7 @@ struct NpuEngine {
                 std::string path = omDir + "/sv_chunk" + std::to_string(i) + ".om";
                 std::string clog;
                 const long long tc = NowMs();
-                if (!LoadChunk(path, "file", devId, &chunks[i], &clog)) {
+                if (!LoadEngineChunk(i, path, devId, &chunks[i], &clog)) {
                     *e = "load_fail@" + std::to_string(i) + clog;
                     log += "|c" + std::to_string(i) + "_fail";
                     LogI(log);

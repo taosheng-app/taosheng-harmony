@@ -15,7 +15,7 @@ target_link_libraries(taobackup PRIVATE libace_napi.z.so libz.so)
 
 add_library(taocann SHARED sv_cann.cpp)
 target_compile_features(taocann PRIVATE cxx_std_17)
-target_link_libraries(taocann PRIVATE libace_napi.z.so libhilog_ndk.z.so ${cann_lib} libneural_network_core.so)
+target_link_libraries(taocann PRIVATE libace_napi.z.so libhilog_ndk.z.so ${cann_lib} libneural_network_core.so libohcrypto.so)
 add_library(taomslite SHARED sv_mslite.cpp)
 target_compile_features(taomslite PRIVATE cxx_std_17)
 target_link_libraries(taomslite PRIVATE libace_napi.z.so libhilog_ndk.z.so libmindspore_lite_ndk.so)

@@ -30,7 +30,21 @@
 - [CANN Kit 设备顺序和回退选项](https://developer.huawei.com/consumer/en/doc/harmonyos-references/cannkit/)在编译阶段生效。离线 OM 是否实际由 NPU 执行还应在相同机型和系统版本上结合运行时性能轨迹核对。音频预处理和解码仍会用到 CPU。
 - 适配新机型时的关键坑：**OM 能构建、能加载不代表数值正确**。曾遇到位置编码的 `Range → Exp → Sin/Cos` 子图在 NPU 上从某一行开始崩坏（±65504 饱和/清零），最终转写表现为末尾丢句、重复或乱码。
 - 可靠流程：先用 ONNX Runtime CPU FP32 跑出参考与中间张量；用 Identity 临时暴露中间节点，逐层对比 `cos/rel/maxdiff` 定位首个崩坏算子；对输入无关、可静态求值的分支（位置编码、固定 mask、词表常量等）做**常量折叠**再转 OM；改图前后必须先过 ORT bit-identical，真机 NPU 对比 FP32 参考达到 `cos ≥ 0.999` 且关键 row 无饱和，再看最终文本。
-- 生产代码不保留诊断 dump/动态输出名兜底；加载/单块失败一律记录原因并回退 CPU。日志只保留 `src=npu/cpu`、加载耗时、chunk 数等必要信息，不打印转写原文。
+- 生产代码不保留诊断 dump/动态输出名兜底；模型兼容重试后仍失败或单块推理失败时记录原因并回退 CPU。日志只保留 `src=npu/cpu`、加载耗时、chunk 数等必要信息，不打印转写原文。
+
+### 部分麒麟设备的 CTC 输出层兼容处理
+
+Mate 80 Pro 和 Mate 80 Pro Max 风驰上，原版最后一片的广播加法可能出现 `Add ProduceTiling failed`。原图构建成功的设备继续使用原图。只有第七片的 `OH_NNCompilation_Build` 返回 `OH_NN_FAILED` 时才尝试兼容图。该返回码不特指加法失败。
+
+社区转换版将偏置和矩阵连续存放。兼容图用 PadV2 在隐藏向量前补 1，以 `[1, x] × [b; W]` 计算 `xW + b`，保留原词表与输出名。T404 与 T128 分别固定原文件和结果的 SHA-256。临时副本随编译结束释放，不写回模型目录。日志 `sv_npu_ctc_fold loaded` 表示该分片加载成功。若校验或编译失败，仍沿用原有串行重试和 CPU 兜底，严格验收禁止 CPU 兜底。
+
+模型维护时用包含 `npu_om` 和 `npu_om128` 的本地目录复核。生成器只处理已核验的社区版本，换模型时需要重新核对偏置、矩阵、常量 1、图布局和新旧摘要，禁止仅替换摘要。以下命令仅校验，显式传入 `--write` 才更新描述符。Linux 主机编译测试时另加 `-lcrypto`。
+
+```sh
+python3 scripts/kirin_ctc.py "$MODEL_ROOT"
+c++ -std=c++17 -Ientry/src/main/cpp tests/kirin_ctc_host.cpp -o "$TMPDIR/kirin_ctc_host"
+"$TMPDIR/kirin_ctc_host" "$MODEL_ROOT"
+```
 
 ## 4. 权限与后台行为
 
