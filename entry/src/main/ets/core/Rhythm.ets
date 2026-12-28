@@ -276,6 +276,9 @@ export class Rhythm {
       if (row === '') {
         return false;
       }
+      if (e.rowIds !== undefined && e.rowIds.length > 0) {
+        return e.rowIds.indexOf(row) >= 0;
+      }
       const n: number | undefined = rowNo.get(row);
       return n !== undefined && n >= e.from && n <= e.to;
     };

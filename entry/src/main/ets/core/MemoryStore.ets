@@ -386,6 +386,7 @@ export class MemoryStore {
             // 带回来会被 Digest.save 再 append 一次，专题事件变两条。
             startMs: e.startMs ? e.startMs : 0,
             endMs: e.endMs ? e.endMs : 0,
+            rowIds: e.rowIds !== undefined && e.rowIds !== null ? e.rowIds.slice() : undefined,
             editedAt: e.editedAt ? e.editedAt : 0,
             origTitle: e.origTitle,
             origSummary: e.origSummary,
@@ -461,7 +462,7 @@ export class MemoryStore {
     const out: DigestEvent = {
       from: e.from, to: e.to, scene: e.scene, title: e.title, summary: e.summary, points: e.points,
       people: people, place: e.place, topicId: e.topicId, startMs: e.startMs, endMs: e.endMs,
-      editedAt: e.editedAt, origTitle: e.origTitle, origSummary: e.origSummary, origPoints: e.origPoints,
+      rowIds: e.rowIds, editedAt: e.editedAt, origTitle: e.origTitle, origSummary: e.origSummary, origPoints: e.origPoints,
       transcriptEditedAt: e.transcriptEditedAt, peopleEdits: changes,
     };
     return out;

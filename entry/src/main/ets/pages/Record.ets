@@ -2858,6 +2858,14 @@ export struct RecordView {
     return n === undefined ? -1 : n;
   }
 
+  private eventHasRow(e: DigestEvent, rowId: string): boolean {
+    if (e.rowIds !== undefined && e.rowIds.length > 0) {
+      return e.rowIds.indexOf(rowId) >= 0;
+    }
+    const n: number = this.rowNoOf(rowId);
+    return n >= e.from && n <= e.to;
+  }
+
   private eventHasCats(e: DigestEvent, cats: string[]): boolean {
     for (let i = 0; i < this.todayItems.length; i++) {
       const it: DigestItem = this.todayItems[i];
@@ -2868,8 +2876,7 @@ export struct RecordView {
       if (row === '') {
         continue;
       }
-      const n: number = this.rowNoOf(row);
-      if (n >= e.from && n <= e.to) {
+      if (this.eventHasRow(e, row)) {
         return true;
       }
     }
@@ -2908,8 +2915,7 @@ export struct RecordView {
       if (row === '') {
         continue;
       }
-      const n: number = this.rowNoOf(row);
-      if (n < e.from || n > e.to) {
+      if (!this.eventHasRow(e, row)) {
         continue;
       }
       const cat: string = it.category !== '' ? it.category : '其他';
@@ -3313,13 +3319,9 @@ export struct RecordView {
   }
 
   private rowEventOf(rowId: string): DigestEvent | null {
-    const no: number | undefined = this.rowNoById.get(rowId);
-    if (no === undefined || no <= 0) {
-      return null;
-    }
     for (let i = 0; i < this.todayEvents.length; i++) {
       const e: DigestEvent = this.todayEvents[i];
-      if (no >= e.from && no <= e.to) {
+      if (this.eventHasRow(e, rowId)) {
         return e;
       }
     }

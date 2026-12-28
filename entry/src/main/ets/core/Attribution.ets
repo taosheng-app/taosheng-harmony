@@ -123,6 +123,16 @@ export class Attribution {
    */
   static readonly DUTY_LOOSE_COV: number = 0.25;
   static readonly DUTY_LONG_DUR: number = 8000;
+  /**
+   * 外放尾句补延：5 分钟占空比窗口会在节目刚结束、后半段变稀疏时截断，
+   * 留下十几分钟“同一条外放音源”的尾句没被标成媒体（12-28 的 16:55–17:06 短剧尾部）。
+   * 若某个未命名声纹簇在已判媒体段内的占比 ≥75%（且至少 12 行），它就是这个外放音源；
+   * 节目结束后 15 分钟内该簇仍出现，就把媒体段顺延到它最后一句的句末。
+   * 只延到锚点句末、不按固定时长外推，避免吞掉紧跟着的真实对话。
+   */
+  static readonly TAIL_PROFILE_MIN: number = 12;
+  static readonly TAIL_PROFILE_RATIO: number = 0.75;
+  static readonly TAIL_EXTEND_MS: number = 15 * 60 * 1000;
   /** 机器播报的重复特征：同一句台词反复出现 ≥3 次（闹钟/提醒/语音助手固定话术）。 */
   static readonly REPEAT_MIN: number = 3;
   static readonly REPEAT_MAX_MS: number = 8000;
@@ -342,6 +352,83 @@ export class Attribution {
     return out;
   }
 
+  /**
+   * 外放尾句补延：用“媒体段内占主导的未命名声纹簇”当同一外放音源的锚点，
+   * 把媒体段顺延到它在这段尾部的最后一句句末。纯函数，不改数据。
+   */
+  static extendMediaTail(rows: TranscriptRow[], ranges: MediaRange[]): MediaRange[] {
+    if (rows.length === 0 || ranges.length === 0) {
+      return ranges;
+    }
+    const total: Map<string, number> = new Map<string, number>();
+    const inside: Map<string, number> = new Map<string, number>();
+    const profs: string[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r: TranscriptRow = rows[i];
+      if (Attribution.named(r) || r.spkName === '外放') {
+        continue;
+      }
+      const p: string = r.spkProfile !== undefined ? r.spkProfile : '';
+      if (p === '') {
+        continue;
+      }
+      let n: number | undefined = total.get(p);
+      if (n === undefined) {
+        total.set(p, 1);
+        profs.push(p);
+      } else {
+        total.set(p, n + 1);
+      }
+      if (Attribution.rangeOf(r.startMs, ranges) !== undefined) {
+        const c: number | undefined = inside.get(p);
+        inside.set(p, c === undefined ? 1 : c + 1);
+      }
+    }
+    const heavy: Set<string> = new Set<string>();
+    for (let i = 0; i < profs.length; i++) {
+      const p: string = profs[i];
+      const n: number | undefined = total.get(p);
+      const c: number | undefined = inside.get(p);
+      const cnt: number = n === undefined ? 0 : n;
+      const ins: number = c === undefined ? 0 : c;
+      if (cnt >= Attribution.TAIL_PROFILE_MIN && ins / cnt >= Attribution.TAIL_PROFILE_RATIO) {
+        heavy.add(p);
+        log('attr_tail_profile', `${p}:${ins}/${cnt}`);
+      }
+    }
+    if (heavy.size === 0) {
+      return ranges;
+    }
+    const out: MediaRange[] = [];
+    for (let i = 0; i < ranges.length; i++) {
+      const rg: MediaRange = ranges[i];
+      let to: number = rg.to;
+      let anchors: number = 0;
+      for (let k = 0; k < rows.length; k++) {
+        const r: TranscriptRow = rows[k];
+        if (Attribution.named(r) || r.spkName === '外放') {
+          continue;
+        }
+        const p: string = r.spkProfile !== undefined ? r.spkProfile : '';
+        if (!heavy.has(p) || r.startMs <= rg.to || r.startMs > rg.to + Attribution.TAIL_EXTEND_MS) {
+          continue;
+        }
+        const re: number = r.startMs + (r.durMs > 0 ? r.durMs : 1000);
+        if (re > to) {
+          to = re;
+          anchors++;
+        }
+      }
+      if (to > rg.to) {
+        log('attr_tail_extend', `${rg.from}:${rg.to}->${to}:${anchors}`);
+        out.push({ from: rg.from, to: to, rows: rg.rows, why: `${rg.why}|尾延${anchors}` });
+      } else {
+        out.push(rg);
+      }
+    }
+    return out;
+  }
+
   /** 两组媒体区间求并，重叠的合并，按时间排序。 */
   static unionRanges(a: MediaRange[], b: MediaRange[]): MediaRange[] {
     const all: MediaRange[] = a.concat(b);
@@ -469,7 +556,8 @@ export class Attribution {
 
   /** 扫一天，给每行定归属。纯函数，不改数据。 */
   static ofDay(rows: TranscriptRow[]): AttrDay {
-    const ranges: MediaRange[] = Attribution.unionRanges(MediaGuard.ranges(rows), Attribution.dutyBlocks(rows));
+    const baseRanges: MediaRange[] = Attribution.unionRanges(MediaGuard.ranges(rows), Attribution.dutyBlocks(rows));
+    const ranges: MediaRange[] = Attribution.extendMediaTail(rows, baseRanges);
     const lines: AttrLine[] = [];
     const filed: TranscriptRow[] = [];
     let people: number = 0;
