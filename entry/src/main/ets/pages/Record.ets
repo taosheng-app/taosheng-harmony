@@ -128,7 +128,8 @@ const AUTO_RETRY_AFTER_CANCEL_MS: number = 30 * 60 * 1000;
 const AUTO_SUPPRESS_AFTER_DONE_MS: number = 6 * 3600 * 1000;
 /** 已确认整夜记录的超长保护上限（对齐原版 SleepWindows 时长钳制 1080 分钟 = 18 小时）。
  *  这只是失控兜底，不是起床判定：正常起床由 WakeRules 证据（亮屏簇/拔电/拿起/醒满 30 分）收口，
- *  不再到点硬切——12-19 夜就是 6:00 窗口边界把已睡会话杀掉，误判成起床。 */
+ *  不再到点硬切——12-19 夜就是 6:00 窗口边界把已睡会话杀掉，误判成起床。
+ *  SleepTracker 内部 18 小时定时器也回调本页 stopSleep，不能绕过页面状态自行停表。 */
 const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
 
 /** "22:30" -> 1350；非法值返回 -1。 */
@@ -7547,6 +7548,16 @@ export struct RecordView {
       this.ready = false;
     }
     this.sleepStatus = auto ? '自动睡眠：正在启动夜间监测…' : '启动夜间监测…';
+    // 18 小时超长保护必须走本页统一收口：清 sleeping/自动状态、写 auto.log 超长保护原因，
+    // 并触发停止后的梦话转写；不能在 SleepTracker 里直接 stop 留下“页面仍睡眠”的假状态。
+    this.sleepTracker.onTimeout = () => {
+      if (!this.sleeping) {
+        const ctxT = getContext() as common.UIAbilityContext;
+        this.sleepTracker.stop(ctxT);
+        return;
+      }
+      this.stopSleep(false, '超长保护结束');
+    };
     const ok: boolean = await this.sleepTracker.start(ctx, (s: string) => {
       this.sleepStatus = s;
     }, auto, shared);
