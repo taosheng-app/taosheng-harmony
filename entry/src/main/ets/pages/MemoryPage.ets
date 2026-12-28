@@ -37,7 +37,7 @@ import { Settings, AppFlags } from '../core/Settings';
 import { AppColors, AppHeader, AppMetrics, EmptyState, StatusPill } from '../common/AppUi';
 import { AppMotion } from '../common/AppMotion';
 import { ThemeManager } from '../common/AppTheme';
-import { ShellNav, ShellParams, SHELL_TAB_MEMORY } from '../common/ShellNav';
+import { ShellNav, ShellParams, SHELL_TAB_MEMORY, SHELL_TAB_TODO } from '../common/ShellNav';
 import { EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetStore } from '../common/ItemSheetStore';
 import { SwipeRow } from '../common/SwipeRow';
@@ -470,8 +470,8 @@ export struct MemoryView {
   @State pendingTodos: TodoItem[] = [];
   /** 0=未完成 1=已完成 2=待确认（对齐原版三栏：待确认 N / 未完成 N / 已完成）。 */
   @State todoMode: number = 0;
-  /** 进待办页只自动选一次初始栏（待确认→未完成→已完成，取第一个有内容的）。 */
-  @State todoTabInited: boolean = false;
+  /** 点底栏「待办」进入时按当前待确认数落初始栏（有待确认看待确认，否则直接进行中）。 */
+  private todoLandPending: boolean = true;
   /** 已完成栏「最近 N 天」，点「查看更早」每次 +30 天。 */
   @State doneWindow: number = 7;
   private ignoreArmTimer: number = -1;
@@ -1634,7 +1634,11 @@ export struct MemoryView {
     if (!this.active) {
       return;
     }
+    const hadPending: number = this.pendingTodos.length;
     this.loadDay();
+    if (hadPending > 0) {
+      this.leaveEmptyPending();
+    }
     if (!this.byDay && (this.cat === 0 || (this.cat >= 2 && this.cat <= 5))) {
       this.scheduleCatLists(this.cat);
     }
@@ -1781,9 +1785,33 @@ export struct MemoryView {
     }, 0);
   }
 
-  /** 再点底栏「记忆」（当前页签 reselect）：回今天默认态并回顶。 */
+  /** 再点底栏「记忆」：回今天默认态并回顶；再点「待办」：无待确认时回进行中并回顶。 */
   onReselect(): void {
-    if (!this.active || this.isTodoMode() || this.reselectTab !== SHELL_TAB_MEMORY) {
+    if (!this.active) {
+      return;
+    }
+    if (this.isTodoMode()) {
+      if (this.reselectTab !== SHELL_TAB_TODO) {
+        return;
+      }
+      setTimeout(() => {
+        if (!this.active || !this.isTodoMode()) {
+          return;
+        }
+        if (this.pendingTodos.length === 0 && this.todoMode !== 0) {
+          this.todoMode = 0;
+          this.includeDone = false;
+          this.selecting = false;
+          this.selectedIds = [];
+        }
+        try {
+          this.listScroller.scrollEdge(Edge.Top);
+        } catch (e) {
+        }
+      }, 0);
+      return;
+    }
+    if (this.reselectTab !== SHELL_TAB_MEMORY) {
       return;
     }
     setTimeout(() => {
@@ -1806,6 +1834,9 @@ export struct MemoryView {
     if (p !== null) {
       this.applyNavParams(p);
       this.lastPendingAt = Date.now();
+      if (this.isTodoMode()) {
+        this.todoLandPending = true;
+      }
       this.reloadDays();
       return;
     }
@@ -1817,6 +1848,7 @@ export struct MemoryView {
     setTimeout(() => {
       if (this.active) {
         if (this.isTodoMode()) {
+          this.todoLandPending = true;
           this.reloadDays();
         } else {
           this.resetMemoryToToday();
@@ -2402,28 +2434,15 @@ export struct MemoryView {
     const todosAll: TodoItem[] = MemoryStore.todosFromState(st, allItems, true);
     this.refreshStarProgress(ctx, allStars, todosAll, this.rows);
     const todosUndone: TodoItem[] = todosAll.filter((x: TodoItem) => !x.done);
-    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone.slice();
     this.orderIds = st.order;
     this.pendingTodos = MemoryStore.pendingFromState(st, allItems, 0);
-    // 原版进待办页默认停在第一个有内容的栏：待确认 → 未完成 → 已完成（全空停未完成）。
-    if (this.isTodoMode() && !this.todoTabInited) {
-      this.todoTabInited = true;
-      const und: number = todosUndone.length;
-      if (this.pendingTodos.length > 0) {
-        this.todoMode = 2;
-        this.includeDone = false;
-      } else if (und > 0) {
-        this.todoMode = 0;
-        this.includeDone = false;
-      } else if (todosAll.length - und > 0) {
-        this.todoMode = 1;
-        this.includeDone = true;
-        this.todos = todosAll.slice();
-      } else {
-        this.todoMode = 0;
-        this.includeDone = false;
-      }
+    // 点击底栏「待办」：有待确认先看待确认；没有就直接落「进行中」，不再停在空待确认页。
+    if (this.isTodoMode() && this.todoLandPending && this.active) {
+      this.todoLandPending = false;
+      this.todoMode = this.pendingTodos.length > 0 ? 2 : 0;
+      this.includeDone = false;
     }
+    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone.slice();
     const tStar1: number = Date.now();
     // 按天日记：回顾、三组待办（当天提到/到期/完成）、分类笔记；直接用上面已加载的数据分组，不重复读盘。
     this.review = Diary.load(ctx, this.day);
@@ -4063,6 +4082,7 @@ export struct MemoryView {
                 const ctx = getContext() as common.UIAbilityContext;
                 MemoryStore.remove(ctx, it.id);
                 this.loadDay();
+                this.leaveEmptyPending();
                 this.syncReminders();
                 promptAction.showToast({ message: '已删除待确认条目' });
               }
@@ -4084,6 +4104,7 @@ export struct MemoryView {
     MemoryStore.acceptTodo(ctx, it.id);
     log('ui_todo_accept', it.id);
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
     promptAction.showToast({ message: '已加入未完成' });
   }
@@ -4093,6 +4114,7 @@ export struct MemoryView {
     MemoryStore.ignoreTodo(ctx, it.id);
     log('ui_todo_ignore', it.id);
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
   }
 
@@ -4107,16 +4129,30 @@ export struct MemoryView {
     promptAction.showToast({ message: n > 0 ? `已接受 ${n} 条` : '没有待确认' });
   }
 
+  /** 待确认清空后（逐条接受/忽略/删除、全部忽略、详情抽屉接受）：落到进行中，不停在空待确认页。 */
+  private leaveEmptyPending(): void {
+    if (!this.isTodoMode() || this.todoMode !== 2 || this.pendingTodos.length > 0) {
+      return;
+    }
+    this.todoMode = 0;
+    this.includeDone = false;
+    this.selecting = false;
+    this.selectedIds = [];
+    try {
+      this.listScroller.scrollEdge(Edge.Top);
+    } catch (e) {
+    }
+    log('todo_pending_empty_to_doing', '');
+  }
+
   /** 一键忽略全部待确认（对齐原版「全部忽略」）：只从待办里拿掉，提取项还在。 */
   private ignoreAllPending(): void {
     const ctx = getContext() as common.UIAbilityContext;
     const n: number = MemoryStore.ignoreAllPending(ctx);
     this.pendingIgnoreArm = false;
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
-    if (this.pendingTodos.length === 0 && this.visibleTodos().length === 0) {
-      this.setTodoMode(1);
-    }
     promptAction.showToast({ message: n > 0 ? `已忽略 ${n} 条（提取项还在）` : '没有待确认' });
   }
 
