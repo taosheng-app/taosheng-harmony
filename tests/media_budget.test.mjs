@@ -82,3 +82,38 @@ test('4000 文件只有一条等待，队列满时不枚举，半满后只复查
   assert.equal(w.all(ctx)[1].files.at(-1).state,'linked')
   assert.equal(lists,1)
 })
+
+test('严重内存压力下重载只启用长图，压力解除后等空闲再恢复双图', async () => {
+  let now = 100000, id = 0
+  const timers = new Map(), starts = []
+  const { MediaBudget } = arkts('core/MediaBudget', ['MediaBudget'], { Date: { now: () => now } })
+  class ThreadWorker {
+    postMessage(m) {
+      if (m.msgType !== 'init') return
+      starts.push(m.deferShort)
+      queueMicrotask(() => {
+        this.onmessage({ data: { msgType: 'ready', ok: true, preloading: true } })
+        this.onmessage({ data: { msgType: 'preload', npu: true } })
+      })
+    }
+    terminate() {}
+  }
+  const { LocalAsr: asr } = arkts('core/LocalAsr', ['LocalAsr'], {
+    MediaBudget, worker: { ThreadWorker }, TIER_SENSE_VOICE: 15, hilog: { info() {} },
+    Runtime: { numThreads: 1, arenaOff: true }, ContentLanguage: { current: 'zh' }, recognitionCode: v => v,
+    setTimeout(fn, ms) { timers.set(++id, { fn, ms }); return id }, clearTimeout(i) { timers.delete(i) }
+  })
+  MediaBudget.pressure(true)
+  assert.ok(await asr.ensure(ctx, 15, 'auto'))
+  assert.equal(timers.get(asr.idleTimer).ms, 1500)
+  now += 91000
+  assert.ok(await asr.ensure(ctx, 15, 'auto'))
+  assert.deepEqual(starts, [true])
+  const idle = timers.get(asr.idleTimer)
+  assert.equal(idle.ms, 30000)
+  idle.fn()
+  assert.equal(asr.readyNow(), false)
+  assert.ok(await asr.ensure(ctx, 15, 'auto'))
+  assert.deepEqual(starts, [true, false])
+  assert.equal(asr.idleTimer, -1)
+})

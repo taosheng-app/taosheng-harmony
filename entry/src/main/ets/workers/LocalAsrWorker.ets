@@ -34,6 +34,7 @@ interface InitMsg {
   arenaOff: boolean;
   language: string;
   npuFlags?: string;
+  deferShort?: boolean;
 }
 
 interface JobMsg {
@@ -165,6 +166,7 @@ let initLang: string = 'auto';
 let initThreads: number = 1;
 let initArenaOff: boolean = true;
 let initNpuFlags: string = '';
+let deferShort: boolean = false;
 let npuLoaded: boolean = false;
 let npuTried: boolean = false;
 let npuFailure: string = 'ineligible';
@@ -219,6 +221,7 @@ function onInit(msg: InitMsg): void {
     initThreads = msg.numThreads;
     initArenaOff = msg.arenaOff;
     // Runtime 是线程内单例，worker 看不到主线程的调试开关，必须随 init 消息传过来。
+    deferShort = msg.deferShort === true;
     initNpuFlags = msg.npuFlags !== undefined ? msg.npuFlags : '';
     // CPU sherpa 改为懒加载：NPU（SenseVoice + auto）可用时无需加载 228MB CPU 模型，省约 4-6s 启动与内存；
     // NPU 不可用/失败/显式语种时在首次转写前自动加载。
@@ -269,7 +272,8 @@ function engineFlags(): string {
 // Prefer the signed bundle. Never mix a new pack with short shards left by an older app.
 function initLocalModels(ctx: Context, tokens: string): string {
   const dir = ctx.filesDir + '/om';
-  const shortDir = ctx.filesDir + '/om128';
+  // 严重内存压力下重新加载时，避免异步编译短图拖住原生释放。长图仍覆盖所有输入。
+  const shortDir = deferShort ? '' : ctx.filesDir + '/om128';
   const manager = ctx.resourceManager;
   const path = TOKENS_RAWFILE.replace('tokens.txt', 'model.int8.onnx');
   let bundled = false;

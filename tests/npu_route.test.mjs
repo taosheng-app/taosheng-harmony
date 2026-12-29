@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
+function issue({ deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
   attempts = 1, bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage: m => sent.push(m) }
@@ -71,7 +71,7 @@ function issue({ seconds = 0.1, failAt = 0, loud = false, autoThreads = false, c
       return new Uint8Array(1)
     }
   } }
-  port.onmessage({ data: { msgType: 'init', context, tier, language: lang, arenaOff: false, npuFlags: flags } })
+  port.onmessage({ data: { msgType: 'init', context, tier, language: lang, arenaOff: false, npuFlags: flags, deferShort } })
   for (let i = 0; i < attempts; ++i) {
     if (i === 3) now += 61000
     port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing } })
@@ -228,4 +228,15 @@ test('电量、热状态、可用内存和手动线程上限约束 CPU 调度，
   assert.equal(cpuLimit(2, false, false), 1)
   mode = 600
   for (kb of [1024, 0]) assert.equal(cpuLimit(2, false, false), 1)
+})
+
+test('内存严重紧张时只初始化长图，仍执行严格 NPU，下一次正常冷启动恢复双图', () => {
+  for (const source of [{ bundled: true }, { compact: true }, {}]) {
+    for (const deferShort of [true, false]) {
+      const { calls, result } = issue({ ...source, seconds: 3, shortReady: true, deferShort, flags })
+      assert.equal(result.provider, 'npu')
+      assert.equal(calls.find(c => c[0] === 'init')[3], deferShort ? '' : 'local/om128')
+      assert.equal(calls.some(c => c[0] === 'cpu'), false)
+    }
+  }
 })

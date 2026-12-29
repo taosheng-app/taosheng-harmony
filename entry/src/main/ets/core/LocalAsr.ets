@@ -88,6 +88,7 @@ export class LocalAsr {
   static waiters: LocalWaiter[] = [];
   static idleTimer: number = -1;
   private static preloading: boolean = false;
+  private static shortDeferred: boolean = false;
 
   static readyNow(): boolean {
     return LocalAsr.ready;
@@ -126,10 +127,12 @@ export class LocalAsr {
     if (!LocalAsr.ready || LocalAsr.worker === undefined) {
       return;
     }
-    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0 && !MediaBudget.critical()) {
+    // 压力下只装长图的实例不能永久常驻。等当前队列空闲后再回到正常双图。
+    const critical = MediaBudget.critical();
+    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0 && !critical && !LocalAsr.shortDeferred) {
       return;  // 仅纯 NPU 常驻，回退时加载的 CPU 模型随空闲超时一并释放
     }
-    const wait = MediaBudget.critical() ? 1500 : (MediaBudget.constrained() ? 30000 : IDLE_RELEASE_MS);
+    const wait = critical ? 1500 : ((MediaBudget.constrained() || LocalAsr.shortDeferred) ? 30000 : IDLE_RELEASE_MS);
     LocalAsr.idleTimer = setTimeout(() => {
       LocalAsr.idleTimer = -1;
       if (LocalAsr.waiters.length > 0 || LocalAsr.loading !== null || !LocalAsr.ready || LocalAsr.preloading) {
@@ -260,10 +263,11 @@ export class LocalAsr {
           }
           LocalAsr.failAll('worker_error');
         };
+        LocalAsr.shortDeferred = MediaBudget.critical() && useTier === TIER_SENSE_VOICE && useLang === 'auto';
         w.postMessage({
           msgType: 'init', context: ctx, tier: useTier,
           numThreads: Runtime.numThreads, arenaOff: Runtime.arenaOff, language: useLang,
-          npuFlags: Runtime.npuFlags,
+          npuFlags: Runtime.npuFlags, deferShort: LocalAsr.shortDeferred,
         });
         loadTimer = setTimeout(() => {
           if (!settled) {
@@ -429,6 +433,7 @@ export class LocalAsr {
     LocalAsr.lastProvider = '';
     LocalAsr.activeCpuThreads = 0;
     LocalAsr.preloading = false;
+    LocalAsr.shortDeferred = false;
     LocalAsr.loading = null;
     LocalAsr.loadingKey = '';
     if (old !== undefined) {
