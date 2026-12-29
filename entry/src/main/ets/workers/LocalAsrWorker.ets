@@ -13,9 +13,9 @@ import { ErrorEvent, MessageEvents, ThreadWorkerGlobalScope, util, worker } from
 import { OfflineRecognizer, OfflineRecognizerConfig, OfflineRecognizerResult, OfflineStream } from 'sherpa_onnx';
 import { Context } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { hilog } from '@kit.PerformanceAnalysisKit';
+import { hidebug, hilog } from '@kit.PerformanceAnalysisKit';
 import { tierModelConfig, tierModelPath, TIER_SENSE_VOICE } from '../core/ModelTier';
-import { npuInit, npuTranscribe, npuRelease, npuStatus } from 'libtaoaac.so';
+import { npuInit, npuTrimShort, npuResumeShort, npuTranscribe, npuRelease, npuStatus } from 'libtaoaac.so';
 
 const workerPort: ThreadWorkerGlobalScope = worker.workerPort;
 const DOMAIN: number = 0x0001;
@@ -43,6 +43,7 @@ interface JobMsg {
   path: string;
   capturing?: boolean;
   autoThreads?: boolean;
+  constrained?: boolean;
 }
 
 interface PauseChunk {
@@ -270,7 +271,8 @@ function engineFlags(): string {
 }
 
 // Prefer the signed bundle. Never mix a new pack with short shards left by an older app.
-function initLocalModels(ctx: Context, tokens: string): string {
+function initLocalModels(ctx: Context, tokens: string, resume: boolean = false): string {
+  const start = resume ? npuResumeShort : npuInit;
   const dir = ctx.filesDir + '/om';
   // 严重内存压力下重新加载时，避免异步编译短图拖住原生释放。长图仍覆盖所有输入。
   const shortDir = deferShort ? '' : ctx.filesDir + '/om128';
@@ -283,7 +285,7 @@ function initLocalModels(ctx: Context, tokens: string): string {
     try {
       const base = manager.getRawFdSync(path);
       try {
-        return npuInit(dir, tokens, engineFlags(), shortDir, base.fd, base.offset, base.length,
+        return start(dir, tokens, engineFlags(), shortDir, base.fd, base.offset, base.length,
           pack.fd, pack.offset, pack.length);
       } finally {
         manager.closeRawFdSync(path);
@@ -300,16 +302,70 @@ function initLocalModels(ctx: Context, tokens: string): string {
   if (groupReady(ctx.filesDir, false, true)) {
     const base = manager.getRawFdSync(path);
     try {
-      return npuInit(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, true) ? shortDir : '',
+      return start(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, true) ? shortDir : '',
         base.fd, base.offset, base.length);
     } finally {
       manager.closeRawFdSync(path);
     }
   }
   if (groupReady(ctx.filesDir, false, false)) {
-    return npuInit(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, false) ? shortDir : '');
+    return start(dir, tokens, engineFlags(), groupReady(ctx.filesDir, true, false) ? shortDir : '');
   }
   return 'ERR\tom_missing';
+}
+
+function readTokens(ctx: Context): string {
+  const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(TOKENS_RAWFILE);
+  return util.TextDecoder.create('utf-8').decodeToString(bytes);
+}
+
+// 一次测量只在空闲时执行。常规占用较低的设备保留双图。
+const SHORT_TRIM_KB: number = 768 * 1024;
+const SHORT_RESTORE_FREE_KB: number = 2 * 1024 * 1024;
+let shortTrimmed: boolean = false;
+let burstStart: number = 0;
+let burstCount: number = 0;
+
+function trimShort(constrained: boolean): void {
+  if (!npuLoaded || deferShort || shortTrimmed) return;
+  try {
+    if (constrained || Number(hidebug.getPss()) >= SHORT_TRIM_KB) {
+      shortTrimmed = npuTrimShort();
+      burstCount = 0;
+    }
+  } catch (_) {
+    log('local_asr_trim_skipped', 1);
+  }
+}
+
+// 只上报短句需求，压力可能在当前识别过程中发生，由主线程再次判断。
+function wantsShort(duration: number, eligible: boolean): boolean {
+  if (!shortTrimmed) return false;
+  if (!eligible || duration > 7400) {
+    burstCount = 0;
+    return false;
+  }
+  const now = Date.now();
+  if (burstCount === 0 || now < burstStart || now - burstStart > 30000) {
+    burstStart = now;
+    burstCount = 0;
+  }
+  if (++burstCount < 3) return false;
+  burstCount = 0;
+  return true;
+}
+
+function resumeShort(): void {
+  if (!shortTrimmed || workerContext === undefined) return;
+  try {
+    if (!(Number(hidebug.getSystemMemInfo().availableMem) >= SHORT_RESTORE_FREE_KB)) return;
+    // 每次回收至多触发一次恢复，资源不可用时继续使用通用图。
+    shortTrimmed = false;
+    const result = initLocalModels(workerContext, readTokens(workerContext), true);
+    if (!result.startsWith('OK\t')) log('local_asr_short_resume_skipped', 1);
+  } catch (_) {
+    log('local_asr_short_resume_skipped', 1);
+  }
 }
 
 function ensureNpu(ctx: Context): boolean {
@@ -328,8 +384,7 @@ function ensureNpu(ctx: Context): boolean {
       return false;
     }
     npuFailure = 'tokens_unavailable';
-    const bytes: Uint8Array = ctx.resourceManager.getRawFileContentSync(TOKENS_RAWFILE);
-    const tokensText: string = util.TextDecoder.create('utf-8').decodeToString(bytes);
+    const tokensText = readTokens(ctx);
     npuFailure = 'init_failed';
     const res: string = initLocalModels(ctx, tokensText);
     if (res === 'ERR\tom_missing') npuFailure = 'om_missing_or_invalid';
@@ -470,6 +525,7 @@ function onTranscribe(msg: JobMsg): void {
     log('local_asr_done', `${msg.id}:${wav.durMs}ms:${elapsed}ms:chunks=${completed}:src=${provider}:threads=${npu ? 0 : cpuThreads}`);
     workerPort.postMessage({
       msgType: 'result', id: msg.id, ok: true, text: text, segments: segs, ms: elapsed,
+      resumeShort: wantsShort(wav.durMs, npu && msg.constrained !== true && text.trim() !== ''),
       err: '', durMs: wav.durMs, lang: lang, provider: provider, cpuThreads: cpuThreads,
     });
   } catch (e) {
@@ -491,6 +547,10 @@ workerPort.onmessage = (e: MessageEvents) => {
       onInit(e.data as InitMsg);
     } else if (type === 'transcribe') {
       onTranscribe(e.data as JobMsg);
+    } else if (type === 'trimShort') {
+      trimShort((e.data as Record<string, Object>).constrained === true);
+    } else if (type === 'resumeShort') {
+      resumeShort();
     } else if (type === 'shutdown') {
       if (npuLoaded) {
         try {

@@ -1643,7 +1643,7 @@ struct NpuEngine {
 };
 
 NpuEngine gNpu;
-// #259 T128 短帧桶：与 404 基线同时常驻（约多 0.9GB 宿主/设备内存已实测可承载），
+// #259 T128 短帧桶可独立释放。404 基线可处理全部长度，
 // 输入 LFR 帧数 <=124（valid=nLfr+4<=128，约 8s 内短句）路由到这里；超长句仍走 404。
 // 启动时先让 404 就绪并立即返回，T128 在后台线程加载，未就绪期间短句照常走 404（不会等 4s 预加载）。
 NpuEngine gNpuShort;
@@ -1683,9 +1683,15 @@ std::string RunNpuEngine(NpuEngine &eng, const float *samples, int numSamples)
 void ReleaseLocked();
 
 std::string NpuInit(napi_env owner, const std::string &omDir, const std::string &tokensText, const std::string &flags,
-                    const std::string &shortDir, kirin::q8::Base cpu)
+                    const std::string &shortDir, kirin::q8::Base cpu, bool resumeShort)
 {
     std::lock_guard<std::mutex> lifecycle(gLifecycle);
+    // A late resume from an old worker must never acquire or replace the live long graph.
+    if (resumeShort && (gOwner != owner || !gNpu.loaded || gNpu.compact != (cpu.fd >= 0) ||
+        omDir != gNpu.omDir || flags != gFlags || shortDir.empty() ||
+        gShortLoading.load() || gShortReady.load())) {
+        return "ERR\tshort_resume_unavailable";
+    }
     if (gOwner && gOwner != owner) ReleaseLocked();
     gOwner = owner;
     if (gShortLoadThread.joinable()) {
@@ -1694,7 +1700,7 @@ std::string NpuInit(napi_env owner, const std::string &omDir, const std::string 
     gShortReady.store(false);
     std::string e;
     long long ms = 0;
-    {
+    if (!resumeShort) {
         std::lock_guard<std::mutex> lock(gNpu.mu);
         // 避免把上一次按默认策略加载的执行器误报为严格测试通过。
         const std::string requested = flags.empty() ? std::string("nocompat,par") : flags;
@@ -1791,27 +1797,31 @@ std::string NpuStatus()
            " err=" + gNpu.err;
 }
 
-void ReleaseLocked()
+// Call only with gLifecycle held. Full shutdown can wait for a pending load.
+void ReleaseShortLocked()
 {
-    gOwner = nullptr;
     if (gShortLoadThread.joinable()) {
         gShortLoadThread.join();
     }
     gShortReady.store(false);
     gShortLoading.store(false);
+    std::lock_guard<std::mutex> lock(gNpuShort.mu);
+    gNpuShort.DestroyLocked();
+    gNpuShort.failed = false;
+    gNpuShort.err.clear();
+    gNpuShort.tokens.clear();
+}
+
+void ReleaseLocked()
+{
+    gOwner = nullptr;
+    ReleaseShortLocked();
     {
         std::lock_guard<std::mutex> lock(gNpu.mu);
         gNpu.DestroyLocked();
         gNpu.failed = false;
         gNpu.err.clear();
         gNpu.tokens.clear();
-    }
-    {
-        std::lock_guard<std::mutex> lock(gNpuShort.mu);
-        gNpuShort.DestroyLocked();
-        gNpuShort.failed = false;
-        gNpuShort.err.clear();
-        gNpuShort.tokens.clear();
     }
     LogI("sv_npu_release" + ProcMem());
 }
@@ -2431,6 +2441,7 @@ napi_value MakeString(napi_env env, const std::string &s)
     return res;
 }
 
+template<bool ResumeShort>
 napi_value NpuInitNapi(napi_env env, napi_callback_info info)
 {
     size_t argc = 11;
@@ -2458,7 +2469,7 @@ napi_value NpuInitNapi(napi_env env, napi_callback_info info)
     if (omDir.empty() || tokensText.empty()) {
         return MakeString(env, "ERR\tbad_args");
     }
-    return MakeString(env, NpuInit(env, omDir, tokensText, flags, shortDir, cpu));
+    return MakeString(env, NpuInit(env, omDir, tokensText, flags, shortDir, cpu, ResumeShort));
 }
 
 napi_value NpuTranscribeNapi(napi_env env, napi_callback_info info)
@@ -2516,6 +2527,21 @@ napi_value NpuStatusNapi(napi_env env, napi_callback_info info)
     return MakeString(env, NpuStatus());
 }
 
+napi_value NpuTrimShortNapi(napi_env env, napi_callback_info)
+{
+    bool released = false;
+    {
+        std::lock_guard<std::mutex> lifecycle(gLifecycle);
+        if (gOwner == env && gNpu.loaded && gShortReady.load() && !gShortLoading.load()) {
+            ReleaseShortLocked();
+            released = true;
+        }
+    }
+    napi_value result = nullptr;
+    napi_get_boolean(env, released, &result);
+    return result;
+}
+
 napi_value NpuReleaseNapi(napi_env env, napi_callback_info info)
 {
     (void)info;
@@ -2538,7 +2564,9 @@ extern "C" __attribute__((visibility("default"))) void RegisterTaoCann(napi_env 
         {"cannScale", nullptr, ScaleNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cannRealAlign", nullptr, AlignNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"cannDyn1", nullptr, Dyn1Napi, nullptr, nullptr, nullptr, napi_default, nullptr},
-        {"npuInit", nullptr, NpuInitNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"npuInit", nullptr, NpuInitNapi<false>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"npuResumeShort", nullptr, NpuInitNapi<true>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"npuTrimShort", nullptr, NpuTrimShortNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuTranscribe", nullptr, NpuTranscribeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuDevice", nullptr, NpuDeviceNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"npuStatus", nullptr, NpuStatusNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

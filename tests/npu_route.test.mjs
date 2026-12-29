@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
+function issue({ cache, deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
   attempts = 1, bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage: m => sent.push(m) }
@@ -21,6 +21,16 @@ function issue({ deferShort = false, seconds = 0.1, failAt = 0, loud = false, au
     Date: { now: () => now }, cpuLimit: (n, auto, rec) => auto && !rec ? 2 : 1,
     worker: { workerPort: port }, hilog: { info() {} }, TIER_SENSE_VOICE: 15,
     util: { TextDecoder: { create: () => ({ decodeToString: () => 'tokens' }) } },
+    hidebug: {
+      getPss() { return BigInt(cache.pss) * 1024n },
+      getSystemMemInfo() { return { availableMem: BigInt(cache.free) * 1024n } }
+    },
+    npuTrimShort() { calls.push(['trim']); return cache.ready !== false },
+    npuResumeShort(dir, tokens, flags, short, ...base) {
+      calls.push(['resume', dir, flags, short, ...base])
+      if (cache.throwOnResume) throw Error('unavailable')
+      return 'OK\t0'
+    },
     npuStatus: () => supported ? 'loaded=0' : 'ERR\tbackend_unavailable',
     groupReady: (root, short, packed) => !missing && (packed === compact) && (!short || shortReady),
     npuInit(dir, tokens, flags, short, ...base) {
@@ -31,6 +41,7 @@ function issue({ deferShort = false, seconds = 0.1, failAt = 0, loud = false, au
     npuTranscribe(view) {
       calls.push(['npu'])
       views.push(view)
+      if (cache?.silenceAt === views.length) return 'OK\tzh\t'
       return fail || ++npuCalls === failAt ? 'ERR\trun' : 'OK\tzh\t样音'
     },
     tierModelConfig: () => ({ senseVoice: {} }), tierModelPath: () => '',
@@ -72,9 +83,12 @@ function issue({ deferShort = false, seconds = 0.1, failAt = 0, loud = false, au
     }
   } }
   port.onmessage({ data: { msgType: 'init', context, tier, language: lang, arenaOff: false, npuFlags: flags, deferShort } })
+  if (cache) port.onmessage({ data: { msgType: 'trimShort', constrained: cache.warning } })
   for (let i = 0; i < attempts; ++i) {
-    if (i === 3) now += 61000
-    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing } })
+    if (i === 3 || cache?.gap === i) now += 61000
+    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing,
+      constrained: cache?.warningAt === i + 1 } })
+    if (sent.at(-1).resumeShort) port.onmessage({ data: { msgType: 'resumeShort' } })
   }
   return { calls, views, cpuLengths, result: sent.at(-1) }
 }
@@ -238,5 +252,42 @@ test('内存严重紧张时只初始化长图，仍执行严格 NPU，下一次�
       assert.equal(calls.find(c => c[0] === 'init')[3], deferShort ? '' : 'local/om128')
       assert.equal(calls.some(c => c[0] === 'cpu'), false)
     }
+  }
+})
+
+test('高占用时单独回收短图，第三次密集短句后只恢复一次，长图持续可用', () => {
+  const cache = { pss: 1150, free: 4096 }
+  for (const source of [{ bundled: true }, { compact: true }, {}]) {
+    const opts = { ...source, cache, seconds: 3, shortReady: true, attempts: 6, flags }
+    const { calls, result } = issue(opts)
+    const names = calls.map(c => c[0])
+    assert.deepEqual(names.filter(n => ['init', 'trim', 'npu', 'resume', 'cpu'].includes(n)),
+      ['init', 'trim', 'npu', 'npu', 'npu', 'resume', 'npu', 'npu', 'npu'])
+    assert.deepEqual(calls.find(c => c[0] === 'resume').slice(1), calls.find(c => c[0] === 'init').slice(1))
+    assert.equal(result.provider, 'npu')
+    assert.equal(result.text, '样音')
+  }
+  const failure = issue({ cache: { ...cache, throwOnResume: true }, bundled: true, attempts: 6 })
+  assert.deepEqual(failure.calls.filter(c => c[0].startsWith('close')).map(c => c[0]),
+    ['close', 'close pack', 'close', 'close pack'])
+  assert.equal(failure.calls.filter(c => c[0] === 'resume').length, 1)
+  assert.equal(failure.result.provider, 'npu')
+})
+
+test('低占用保留双图，内存告警优先，长句、静音、内存不足与稀疏短句不触发重载', () => {
+  function path(cache, opts = {}) {
+    const { calls } = issue({ attempts: 3, seconds: 3, bundled: true, ...opts,
+      cache: { pss: 1150, free: 4096, ...cache } })
+    return calls.map(c => c[0]).filter(k => k === 'trim' || k === 'resume')
+  }
+  assert.deepEqual(path({ pss: 289 }), [])
+  assert.deepEqual(path({ pss: undefined }), [])
+  assert.deepEqual(path({ pss: 289, warning: true, warningAt: 3 }), ['trim'])
+  assert.deepEqual(path({}, { deferShort: true }), [])
+  assert.deepEqual(path({}, { supported: false }), [])
+  assert.deepEqual(path({}, { seconds: 10 }), ['trim'])
+  for (const condition of [{ free: 1024 }, { free: undefined }, { gap: 2 }, { ready: false },
+    { warningAt: 2 }, { silenceAt: 2 }]) {
+    assert.deepEqual(path(condition), ['trim'])
   }
 })

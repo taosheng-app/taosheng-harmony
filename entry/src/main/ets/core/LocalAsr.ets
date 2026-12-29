@@ -4,7 +4,7 @@ import { MediaBudget } from './MediaBudget';
  * - 主线程只发 WAV 路径与收结果，模型加载/解码都在 LocalAsrWorker；
  * - 模型档位跟随 Runtime.tier（type14 paraformer-small / type15 SenseVoice），语言跟随 AppFlags.localLang；
  * - 同一配置复用常驻 worker，配置改变后下次转写自动重建；CPU 档安静 6 分钟后释放内存（UI 承诺一致），
- *   NPU 档常驻（重载要 8–11s，见 #256）；
+ *   NPU 通用图通常常驻，空闲且占用高时单独回收短句图；
  * - 空识别（纯静音/环境声）按成功空结果处理，不当作失败反复重试；返回 AsrResult 与 CloudAsr 同契约。
  */
 import { common } from '@kit.AbilityKit';
@@ -27,8 +27,7 @@ const TAG: string = 'TAOSHENG';
 const LOAD_TIMEOUT_MS: number = 20000;
 const JOB_TIMEOUT_MS: number = 180000;
 const IDLE_RELEASE_MS: number = 6 * 60 * 1000;
-/** #256：NPU 档（SenseVoice+自动语言）常驻不按空闲释放——重载 7 段 OM 要 8–11s，会让间隔几分钟后的下一句白等；常驻只多约 95MB。 */
-const IDLE_RELEASE_NPU_MS: number = 0;
+const SHORT_IDLE_MS: number = 90000;
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
@@ -51,6 +50,7 @@ interface LocalResultMsg {
   ms: number;
   err: string;
   cpuThreads?: number;
+  resumeShort?: boolean;
   durMs: number;
   lang: string;
 }
@@ -129,14 +129,23 @@ export class LocalAsr {
     }
     // 压力下只装长图的实例不能永久常驻。等当前队列空闲后再回到正常双图。
     const critical = MediaBudget.critical();
-    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0 && !critical && !LocalAsr.shortDeferred) {
-      return;  // 仅纯 NPU 常驻，回退时加载的 CPU 模型随空闲超时一并释放
-    }
-    const wait = critical ? 1500 : ((MediaBudget.constrained() || LocalAsr.shortDeferred) ? 30000 : IDLE_RELEASE_MS);
+    const shortOnly = LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0 && !critical && !LocalAsr.shortDeferred;
+    const wait = critical ? 1500 : ((MediaBudget.constrained() || LocalAsr.shortDeferred) ?
+      30000 : (shortOnly ? SHORT_IDLE_MS : IDLE_RELEASE_MS));
     LocalAsr.idleTimer = setTimeout(() => {
       LocalAsr.idleTimer = -1;
       if (LocalAsr.waiters.length > 0 || LocalAsr.loading !== null || !LocalAsr.ready || LocalAsr.preloading) {
         LocalAsr.armIdle();
+        return;
+      }
+      if (shortOnly) {
+        // 只检查一次。读取进程内存和销毁执行器都交给串行识别线程。
+        try {
+          const w = LocalAsr.worker;
+          if (w !== undefined) w.postMessage({ msgType: 'trimShort', constrained: MediaBudget.constrained() });
+        } catch (_) {
+          log('local_asr_trim_skipped', 1);
+        }
         return;
       }
       log('local_asr_idle_release', wait);
@@ -238,6 +247,13 @@ export class LocalAsr {
                 LocalAsr.waiters.splice(i, 1);
                 clearTimeout(w0.timer);
                 w0.resolve(r);
+                if (r.ok && r.resumeShort === true && !MediaBudget.constrained()) {
+                  try {
+                    w.postMessage({ msgType: 'resumeShort' });
+                  } catch (_) {
+                    log('local_asr_short_resume_skipped', 1);
+                  }
+                }
                 break;
               }
             }
@@ -366,7 +382,7 @@ export class LocalAsr {
       }, timeoutMs);
       LocalAsr.waiters.push({ id: id, resolve: resolve, timer: timer });
       w.postMessage({ msgType: 'transcribe', id: id, path: path, capturing: capturing,
-        autoThreads: Runtime.autoAsrThreads });
+        autoThreads: Runtime.autoAsrThreads, constrained: MediaBudget.constrained() });
     });
     out.elapsedMs = Date.now() - t0;
     if (!res.ok) {

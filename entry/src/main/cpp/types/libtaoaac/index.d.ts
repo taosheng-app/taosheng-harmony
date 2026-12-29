@@ -50,6 +50,10 @@ export const npuTranscribe: (samples: Float32Array) => string;
 export const npuDevice: () => string;
 export const npuStatus: () => string;
 
+/** 空闲时只回收短句图，恢复时要求调用方仍持有同一通用图。 */
+export const npuTrimShort: () => boolean;
+export const npuResumeShort: typeof npuInit;
+
 /** 生产：释放 NPU 模型与张量（worker 释放前调用）。 */
 export const npuRelease: () => void;
 

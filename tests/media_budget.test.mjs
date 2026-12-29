@@ -4,7 +4,7 @@ import { arkts } from './arkts.mjs'
 import { context as ctx, harness, idle } from './import_harness.mjs'
 
 test('低内存和识别期间暂缓扫描，严重压力时只回收真正空闲的加速模型', ()=>{
-  let now=1000000, timer, shutdown=0
+  let now=1000000, timer, shutdown=0, trimmed=0
   const {MediaBudget:b}=arkts('core/MediaBudget',['MediaBudget'],{Date:{now:()=>now}})
   const {LocalAsr:asr}=arkts('core/LocalAsr',['LocalAsr'],{MediaBudget:b,
     setTimeout:(fn,ms)=>{timer={fn,ms};return 1},clearTimeout:()=>{timer=undefined},hilog:{info(){}}})
@@ -12,11 +12,18 @@ test('低内存和识别期间暂缓扫描，严重压力时只回收真正空�
   assert.ok(b.deferScan())
   b.endDecode()
   assert.equal(b.deferScan(),false)
-  asr.worker={postMessage(){shutdown++},terminate(){}}
+  asr.worker={postMessage(m){
+    if(m.msgType==='shutdown')shutdown++
+    if(m.msgType==='trimShort'&&m.constrained)trimmed++
+  },terminate(){}}
   asr.activeNpu=asr.ready=true
   b.pressure(false)
   asr.trimIdle()
-  assert.equal(timer,undefined)
+  assert.equal(timer.ms,30000)
+  timer.fn()
+  assert.equal(trimmed,1)
+  assert.equal(shutdown,0)
+  assert.equal(asr.readyNow(),true)
   asr.activeCpuThreads=1
   asr.trimIdle()
   assert.equal(timer.ms,30000)
@@ -85,10 +92,11 @@ test('4000 文件只有一条等待，队列满时不枚举，半满后只复查
 
 test('严重内存压力下重载只启用长图，压力解除后等空闲再恢复双图', async () => {
   let now = 100000, id = 0
-  const timers = new Map(), starts = []
+  const timers = new Map(), starts = [], messages = []
   const { MediaBudget } = arkts('core/MediaBudget', ['MediaBudget'], { Date: { now: () => now } })
   class ThreadWorker {
     postMessage(m) {
+      messages.push(m.msgType)
       if (m.msgType !== 'init') return
       starts.push(m.deferShort)
       queueMicrotask(() => {
@@ -115,5 +123,33 @@ test('严重内存压力下重载只启用长图，压力解除后等空闲再�
   assert.equal(asr.readyNow(), false)
   assert.ok(await asr.ensure(ctx, 15, 'auto'))
   assert.deepEqual(starts, [true, false])
-  assert.equal(asr.idleTimer, -1)
+  const warm = asr.worker
+  assert.equal(timers.get(asr.idleTimer).ms, 90000)
+  timers.get(asr.idleTimer).fn()
+  assert.equal(messages.at(-1), 'trimShort')
+  assert.equal(asr.readyNow(), true)
+
+  const result = id => ({ data: { msgType: 'result', id, ok: true, resumeShort: true } })
+  const waitFor = id => asr.waiters.push({ id, resolve() {}, timer: -1 })
+  warm.onmessage(result(1)) // 超时后的结果，没有对应请求
+  assert.equal(messages.at(-1), 'trimShort')
+  waitFor(2)
+  warm.onmessage(result(2))
+  assert.equal(messages.at(-1), 'resumeShort')
+  waitFor(3)
+  MediaBudget.pressure(true) // 识别期间才收到的内存告警
+  asr.trimIdle()
+  timers.get(asr.idleTimer).fn()
+  assert.equal(asr.readyNow(), true)
+  warm.onmessage(result(3))
+  assert.equal(timers.get(asr.idleTimer).ms, 1500)
+  assert.equal(messages.filter(v => v === 'resumeShort').length, 1)
+  timers.get(asr.idleTimer).fn()
+  assert.equal(messages.at(-1), 'shutdown')
+  now += 91000
+  assert.ok(await asr.ensure(ctx, 15, 'auto'))
+  waitFor(4)
+  warm.onmessage(result(4)) // 已被替换的旧线程
+  assert.equal(asr.waiters.length, 1)
+  assert.equal(messages.at(-1), 'init')
 })

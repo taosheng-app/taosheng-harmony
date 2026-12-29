@@ -58,6 +58,12 @@ void RegisterTaoAccelerators(napi_env env, napi_value exports)
             Bind(env, exports, name, UnavailableAsync);
         }
         Bind(env, exports, "npuInit", Unavailable);
+        Bind(env, exports, "npuResumeShort", Unavailable);
+        Bind(env, exports, "npuTrimShort", [](napi_env env, napi_callback_info) {
+            napi_value result = nullptr;
+            napi_get_boolean(env, false, &result);
+            return result;
+        });
         Bind(env, exports, "npuDevice", Unavailable);
         Bind(env, exports, "npuStatus", Unavailable);
         Bind(env, exports, "npuTranscribe", Unavailable);
