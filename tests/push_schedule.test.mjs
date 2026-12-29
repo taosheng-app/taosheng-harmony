@@ -13,7 +13,7 @@ function runner() {
     MemoryStore:{transcripts:()=>state.rows,loadDay:()=>({events:[]}),itemsOfDay:()=>[],allDays:()=>state.days},
     MemoryDocs:{dailyPath:d=>'daily/'+d+'.md',transcriptPath:d=>'lines/'+d+'.md'},
     MediaGuard:{ranges:()=>state.ranges,isMedia:(ms,rs)=>rs.some(box=>ms>=box.from && ms<=box.to)},
-    Stars:{load:()=>[]}, Diary:{load:()=>null},
+    MarkBook:{index:()=>({byRow:new Map()})}, Stars:{load:()=>[]}, Diary:{load:()=>null},
     SegmentStore:{loadTombstones:()=>[],loadTranscripts:()=>state.rows},
     batteryInfo:{chargingStatus:1}, connection:{NetBearType:{BEARER_WIFI:1,BEARER_ETHERNET:2},
       getDefaultNetSync:()=>({netId:1}),getNetCapabilitiesSync:()=>({bearerTypes:[1]})}

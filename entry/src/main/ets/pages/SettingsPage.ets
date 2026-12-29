@@ -2856,7 +2856,7 @@ export struct SettingsView {
       message: `将删掉 ${pv.lines} 条原话、${durText(pv.audioMs)} 录音` +
         (pv.events > 0 ? `，连带 ${pv.events} 件事` : '') +
         (pv.items > 0 ? `和 ${pv.items} 条提取` : '') +
-        '。删除事件、原话和录音；已确认寻物记录、回顾和问问历史保留。删除后无法恢复。\n' +
+        '。同时删除这段时间内的标记和备注。已确认寻物记录、回顾和问问历史保留。删除后无法恢复。\n' +
         '已推到坚果云或邮箱的旧文档、旧备份不自动删，需要的话自己去删。',
       buttons: [
         { text: '取消', color: '#666666' },
@@ -4003,11 +4003,11 @@ export struct SettingsView {
       // 原版「打点“记一下”」：往前 / 往后包含多久，只影响之后新打的点。
       Column({ space: 10 }) {
         Row() {
-          Text('打点“记一下”').fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).layoutWeight(1)
+          Text($r('app.string.ui_moment_range')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.sub).layoutWeight(1)
         }.width('100%').padding({ left: 4, right: 4 })
 
         Column({ space: 12 }) {
-          Text('录音时在首页或桌面卡片点“记一下”，回放时点“📍记一下”。打点前后这段会整理得更细、附上关键原话，原声也按重点保留。')
+          Text($r('app.string.ui_moment_hint'))
             .fontSize(12).lineHeight(17).fontColor(AppColors.sub).width('100%')
           Column({ space: 8 }) {
             Text('往前包含').fontSize(13).fontColor(AppColors.sub).width('100%')

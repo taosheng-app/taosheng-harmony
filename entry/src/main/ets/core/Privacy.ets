@@ -23,7 +23,7 @@ import { DigestEvent, DigestItem } from './Digest';
 import { MemoryStore } from './MemoryStore';
 import { SegmentStore, TranscriptRow, PendingJob } from './SegmentStore';
 import { Stars, StarRec } from './Stars';
-import { Marks, MarkRec } from './Marks';
+import { MarkBook } from './MarkBook';
 import { StarWatch } from './StarWatch';
 
 function log(k: string, v: string | number): void {
@@ -161,10 +161,11 @@ export class Privacy {
       b = t;
     }
     const total: PrivacyResult = emptyResult();
+    let originalsSaved = true;
     const days: string[] = MemoryStore.allDays(ctx);
     for (let d = 0; d < days.length; d++) {
       const day: string = days[d];
-      const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
+      const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day, true);
       if (rows.length === 0) {
         continue;
       }
@@ -180,8 +181,12 @@ export class Privacy {
       if (!any) {
         continue;
       }
-      Privacy.addInto(total, Privacy.eraseRows(ctx, day, rows, del, -1, a, b));
+      const removed = Privacy.eraseRows(ctx, day, rows, del, -1, 0, 0);
+      if (!removed.lines) originalsSaved = false;
+      Privacy.addInto(total, removed);
     }
+    // 尚未转写也可能有标记。整段删除的界面约定包含结束时刻。
+    if (originalsSaved) total.marks += MarkBook.forget(ctx, a, b + 1);
     if (includePending) {
       total.parts += Privacy.dropPending(ctx, a, b);
       total.parts += PlaybackReview.range(ctx, a, b, true).length;
@@ -564,17 +569,9 @@ export class Privacy {
     if (starChanged) {
       Stars.saveAll(ctx, nextStars);
     }
-    // 5) 手动标记：跟这段时间相交的一起删（原版 marks.deleteRange）
-    if (markFrom > 0 && markUntil > 0 && markUntil >= markFrom) {
-      const list: MarkRec[] = Marks.load(ctx);
-      for (let i = 0; i < list.length; i++) {
-        const m: MarkRec = list[i];
-        if (Marks.overlaps(Marks.startOf(m), Marks.endOf(m), markFrom, markUntil)) {
-          if (Marks.remove(ctx, m.id)) {
-            out.marks++;
-          }
-        }
-      }
+    // 只处理实际落在删除区间的标记，不用整理范围误删相邻标记。
+    if (markFrom > 0 && markUntil >= markFrom) {
+      out.marks += MarkBook.forget(ctx, markFrom, Math.max(markFrom + 1, markUntil));
     }
     return out;
   }

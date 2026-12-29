@@ -16,6 +16,7 @@
  * - Timeline（保留时间轴）：按真实时刻填静音，适合复核某个区间到底安静了多久。
  *   整天用 Timeline 会得到近 1GB 的文件，所以页面只在区间较短时允许。
  */
+import { MarkBook } from './MarkBook';
 import { FileUse } from './FileUse';
 import { common } from '@kit.AbilityKit';
 import { Want } from '@kit.AbilityKit';
@@ -733,6 +734,8 @@ export class AudioExport {
       title: base, day: req.day, parts: parts, format: fmt,
       includeAudio: true, durationMs: durationMs, failed: failed,
       people: people, events: events, todos: todos, rows: list, positions: positions,
+      marks: parts.includes(ExportTextPart.Lines) ?
+        MarkBook.index(ctx, req.day, SegmentStore.loadTranscripts(ctx, req.day)) : undefined,
     });
     // 只要字幕、不要文字时，别留一个只有文件头的 txt。
     if (parts.length === 0) {

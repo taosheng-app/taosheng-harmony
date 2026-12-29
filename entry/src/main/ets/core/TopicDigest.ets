@@ -585,17 +585,17 @@ export class TopicDigest {
     return n;
   }
 
-  /** 把会中的 ★ 打点转成 mark（原版 TopicGenerationRules.marks：source=Topic、无标签）。 */
+  /** 把会中的 ★ 打点转成 mark，旧专题沿用原来的整理范围。 */
   static marksOf(t: TopicRec): MarkRec[] {
     const out: MarkRec[] = [];
     for (let i = 0; i < t.marks.length; i++) {
       const m: TopicMark = t.marks[i];
       out.push({
-        id: i + 1,
+        id: m.id || i + 1,
         at: m.at,
-        beforeMs: 120000,
-        afterMs: 60000,
-        label: '',
+        beforeMs: m.beforeMs || 120000,
+        afterMs: m.afterMs || 60000,
+        label: m.label || '',
         source: 'Topic',
         createdAt: m.at,
       });
@@ -625,8 +625,8 @@ export class TopicDigest {
     const lines: string[] = [];
     for (let i = 0; i < t.marks.length; i++) {
       const m: TopicMark = t.marks[i];
-      const from: number = m.at - 120000;
-      const until: number = m.at + 60000;
+      const from: number = m.at - (m.beforeMs || 120000);
+      const until: number = m.at + (m.afterMs || 60000);
       const hits: string[] = [];
       for (let k = 0; k < rows.length; k++) {
         const r: TranscriptRow = rows[k];

@@ -11,6 +11,7 @@ import { TranscriptRow } from './SegmentStore';
 import { MemoryStore, StoredItem, TodoItem, TodoState } from './MemoryStore';
 import { ReviewDoc, Diary } from './Diary';
 import { StarRec, Stars } from './Stars';
+import { LineMarks } from './LineMarks';
 import { DocIds } from './DocIds';
 import { DayThreadSource } from './DayThreadSource';
 import { EnvSound } from './EnvSound';
@@ -353,12 +354,13 @@ export class MemoryDocs {
     return `进展：${body}；标星后${completed ? '已有完成' : '尚无完成'}。`;
   }
 
-  static transcriptMd(day: string, rows: TranscriptRow[], now: number): string {
+  static transcriptMd(day: string, rows: TranscriptRow[], now: number, marks?: LineMarks): string {
     const blocks: string[] = [];
     for (let i = 0; i < rows.length; i++) {
       const r: TranscriptRow = rows[i];
       const who: string = r.spkName !== undefined && r.spkName !== '' ? r.spkName : '某人';
-      blocks.push(`### L${MemoryDocs.lineNo(r.id)} · ${day} ${clock(r.startMs)} · ${who}\n${r.text}`);
+      const suffix = marks ? LineMarks.suffix(marks.byRow.get(r.id) ?? []) : '';
+      blocks.push(`### L${MemoryDocs.lineNo(r.id)} · ${day} ${clock(r.startMs)} · ${who}${suffix}\n${r.text}`);
     }
     return MemoryDocs.card('原话', day, '按时间排列的原话', `${MemoryDocs.cnDate(day)} · 原话`, rows.length,
       blocks.join('\n\n'), now);

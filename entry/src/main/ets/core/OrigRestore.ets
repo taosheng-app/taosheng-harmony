@@ -660,6 +660,12 @@ export class OrigRestore {
     out.thingRecords = thingRecOut.length;
 
     // ── 4. 专题 topics + spans + marks ───────────────────────────────
+    const markRows: Record<string, Object>[] = store.list('marks');
+    const topicLinks = new Map<string, Record<string, Object>>();
+    const embedded = new Set<number>();
+    for (const mark of markRows) {
+      if (mark['topicMarkId'] && mark['source'] === 'Topic') topicLinks.set(txt(mark['topicMarkId']), mark);
+    }
     const topicRows: Record<string, Object>[] = store.list('topics');
     const spanRows: Record<string, Object>[] = store.list('topic_spans');
     const topicMarkRows: Record<string, Object>[] = store.list('topic_marks');
@@ -708,6 +714,14 @@ export class OrigRestore {
         for (let k = 0; k < mArr.length; k++) {
           const tm: Record<string, Object> = {};
           tm['at'] = intOf(mArr[k]['at']);
+          const linked = topicLinks.get(txt(mArr[k]['id']));
+          if (linked && intOf(linked['at']) === tm['at']) {
+            tm['id'] = intOf(linked['id']);
+            tm['label'] = txt(linked['label']);
+            tm['beforeMs'] = intOf(linked['beforeMillis'], 120000);
+            tm['afterMs'] = intOf(linked['afterMillis'], 60000);
+            embedded.add(intOf(linked['id']));
+          }
           marksOut.push(tm);
         }
       }
@@ -768,12 +782,12 @@ export class OrigRestore {
     out.topics = topicsOut.length;
 
     // ── 5. 手动打点 marks ─────────────────────────────────────────────
-    const markRows: Record<string, Object>[] = store.list('marks');
     const marksOut: Record<string, Object>[] = [];
     let maxMarkId: number = 0;
     for (let i = 0; i < markRows.length; i++) {
       const r: Record<string, Object> = markRows[i];
       maxMarkId = Math.max(maxMarkId, intOf(r['id']));
+      if (embedded.has(intOf(r['id']))) continue;
       const m: Record<string, Object> = {};
       m['id'] = intOf(r['id']);
       m['at'] = intOf(r['at']);
@@ -788,7 +802,7 @@ export class OrigRestore {
     marksFile['seq'] = maxMarkId;
     marksFile['list'] = marksOut;
     writeNative(outDir, 'marks.json', JSON.stringify(marksFile));
-    out.marks = marksOut.length;
+    out.marks = marksOut.length + embedded.size;
 
     // ── 7. 问问 ask_conversations / ask_messages → ask.json ───────────
     const convRows: Record<string, Object>[] = store.list('ask_conversations');

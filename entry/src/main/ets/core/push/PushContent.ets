@@ -2,6 +2,9 @@ import { common } from '@kit.AbilityKit';
 import { UiLanguage } from '../../i18n/UiLanguage';
 import { MediaGuard } from '../MediaGuard';
 import { MemoryStore } from '../MemoryStore';
+import { MarkBook } from '../MarkBook';
+import { LineMarks } from '../LineMarks';
+import { DocIds } from '../DocIds';
 import { MemoryDocs } from '../MemoryDocs';
 import { SegmentStore, TranscriptRow } from '../SegmentStore';
 import { Stars } from '../Stars';
@@ -154,18 +157,22 @@ async function screen(ctx: common.Context, day: string): Promise<PushPart[]> {
 
 /** 只读用户已经生成的结果。预览、重试、定时同步均不重新转写或调用模型。 */
 export async function collectContent(ctx: common.Context, day: string, topic: string, plan: ChannelPlan,
-  now: number): Promise<PushPart[]> {
+  now: number, folder: boolean = false): Promise<PushPart[]> {
   const sub = plan.sub;
   if (topic === 'records' && sub.records.length) return records(ctx, day, sub);
   if (topic === 'lines' && sub.lines !== 'off') {
     const out: PushPart[] = [];
     const rows = SegmentStore.loadTranscripts(ctx, day, true);
+    const marks = folder ? MarkBook.index(ctx, day, rows, true) : undefined;
+    if (marks && marks.byRow.size) DocIds.ensure(ctx);
     const media = sub.excludeMedia ? MediaGuard.ranges(rows) : [];
     for (const row of rows) {
       if (!acceptsLine(row, sub) || MediaGuard.isMedia(row.startMs, media)) continue;
       const label = row.spkName ? row.spkName + ' · ' : '';
       const data: RecordPayload = { at: row.startMs, end: row.startMs + row.durMs, speaker: row.spkName, text: row.text };
-      out.push({ id: row.id, kind: 'line', data: data, text: '- ' + pushClock(row.startMs) + ' ' + label + row.text });
+      const hits = marks?.byRow.get(row.id);
+      const suffix = hits ? ' · L' + MemoryDocs.lineNo(row.id) + LineMarks.suffix(hits) : '';
+      out.push({ id: row.id, kind: 'line', data: data, text: '- ' + pushClock(row.startMs) + ' ' + label + row.text + suffix });
     }
     return out;
   }

@@ -14,6 +14,7 @@ export class MemoryLinks {
   restoredEvents = new Map<number, number>();
   eventByLine = new Map<string, number>();
   lines = new Map<string, number>();
+  restoredLines = new Map<string, string>();
   segments = new Map<string, number>();
   topics = new Map<number, number>();
 }
@@ -63,19 +64,27 @@ function exportEvents(day: string, digest: DigestResult, rows: TranscriptRow[], 
   });
 }
 
-function exportLine(row: TranscriptRow, day: string, index: number, writer: VolumeWriter, links: MemoryLinks): void {
+interface SegmentRange {
+  start: number;
+  end: number;
+}
+
+function exportLine(row: TranscriptRow, day: string, index: number, writer: VolumeWriter, links: MemoryLinks,
+  ranges: Map<string, SegmentRange>): void {
   const id = writer.id('transcript_lines', row.id);
   const end = row.startMs + Math.max(0, row.durMs);
   const imported = writer.lookup('import_records', row.importId);
-  const group = row.sourceSegment ? 'source:' + row.sourceSegment :
-    'line:' + (row.playbackMillis ? row.id.split('#')[0] : row.id);
+  const base = row.id.split('#')[0];
+  const range = ranges.get(base);
+  const group = row.sourceSegment ? 'source:' + row.sourceSegment : 'line:' + base;
+  if (row.sourceSegment && row.id.startsWith('o_')) links.restoredLines.set(row.id.split('_')[1], row.id);
   let seg = writer.lookup('segments', group);
   if (!seg) {
     seg = writer.id('segments', group);
     const fromRecorder = row.cardKind && ['sonicloud', 'dayotag', 'd3200', 'recorder'].includes(row.cardKind) ?
       'CardDevice:' + row.cardKind : 'mic';
     const segment: Record<string, Object> = {
-      'id': seg, 'startAt': row.sourceStart ?? row.startMs, 'endAt': row.sourceEnd ?? end,
+      'id': seg, 'startAt': row.sourceStart ?? range?.start ?? row.startMs, 'endAt': row.sourceEnd ?? range?.end ?? end,
       'sourceId': imported ? 'import' : fromRecorder, 'path': 'harmony-' + seg + '.wav',
       'sizeBytes': 0, 'status': 'Done', 'completedAt': row.at || end, 'voiceprintProcessedAt': row.at || end
     };
@@ -172,9 +181,19 @@ export async function exportMemories(data: NativeSnapshot, writer: VolumeWriter)
         }
       }
     }
+    // 同一个 WAV 的多句必须共用段编号，否则回放中的后半段标记会落到首句。
+    const ranges = new Map<string, SegmentRange>();
+    for (const row of rows) {
+      if (row.sourceSegment || !row.id.includes('#')) continue;
+      const base = row.id.split('#')[0];
+      const end = row.startMs + Math.max(0, row.durMs);
+      const range = ranges.get(base);
+      if (range) range.end = Math.max(range.end, end);
+      else ranges.set(base, { start: row.startMs, end: end });
+    }
     for (let i = 0; i < rows.length; i++) {
       imports.track(rows[i]);
-      exportLine(rows[i], day, i, writer, links);
+      exportLine(rows[i], day, i, writer, links, ranges);
       if (i % 100 === 0) await slicer.step();
     }
     const diary = data.json<ReviewDoc>('diary/' + day + '.json');

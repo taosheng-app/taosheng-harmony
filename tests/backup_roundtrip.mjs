@@ -136,3 +136,49 @@ test('an Android volume spanning midnight keeps the original day through native 
   assert.equal(index.footer([rows[2]]).waiting,0)
   assert.equal(data.memory_events.length,3)
 })
+
+test('安卓格式重编录音、原话编号，专题备注随专题往返一次',async t=>{
+  const h=harness(),src=work(t)
+  fixture(h,src)
+  const topics=read(src,'topics.json')
+  Object.assign(topics.list[0].marks[0], {label:'专题备注',beforeMs:30000,afterMs:300000})
+  write(src,'topics.json',topics)
+  const marks=read(src,'marks.json')
+  marks.list.push({...marks.list[0], id:7,source:'Line#line-1#line-1'})
+  marks.list.push({...marks.list[0], id:8,source:'Playback#line-1'})
+  write(src,'marks.json',marks)
+  const {restored}=await roundtrip(t,h,src,'')
+  const [r]=lines(restored,'transcripts/'+day+'.jsonl')
+  const list=read(restored,'marks.json').list
+  assert.deepEqual(list.map(m=>m.source),['Recording','Line#'+r.sourceSegment+'#'+r.id.slice(2),'Playback#'+r.sourceSegment])
+  const [m]=read(restored,'topics.json').list[0].marks
+  assert.equal(m.label,'专题备注')
+  assert.equal(m.beforeMs,30000)
+  assert.equal(m.afterMs,300000)
+})
+
+test('普通录音跨多句时回放标记不落到第一句，导入句往返两次仍能按行定位',async t=>{
+  const h=harness(),src=work(t)
+  fixture(h,src)
+  const path='transcripts/'+day+'.jsonl'
+  const [a,b]=lines(src,path)
+  const base='voice_'+time+'_8'
+  const rows=[a,b,{...a,id:base+'#1',startMs:time+3000,playbackMillis:0},
+    {...a,id:base+'#2',startMs:time+18000,playbackMillis:0}]
+  write(src,path,rows.map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const marks=read(src,'marks.json')
+  marks.list.push({...marks.list[0],id:7,at:time+18100,source:'Playback#'+base})
+  marks.list.push({...marks.list[0],id:8,at:b.startMs,source:'Line#'+b.id+'#'+b.id})
+  write(src,'marks.json',marks)
+  let source=src
+  for(let i=0;i<2;i++) {
+    const {restored}=await roundtrip(t,h,source,'')
+    const [,imp,first,last]=lines(restored,path)
+    assert.equal(first.sourceSegment,last.sourceSegment)
+    assert.equal(last.sourceEnd,last.startMs+last.durMs)
+    const list=read(restored,'marks.json').list.map(m=>m.source)
+    assert.ok(list.includes('Playback#'+last.sourceSegment))
+    assert.ok(list.includes('Line#'+imp.sourceSegment+'#'+imp.id.split('_')[1]))
+    source=restored
+  }
+})

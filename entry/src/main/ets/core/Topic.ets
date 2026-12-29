@@ -16,8 +16,9 @@
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { AtomicFile } from './AtomicFile';
+import { Marks } from './Marks';
 import { SkillCard } from './Skills';
 import { TranscriptRow } from './SegmentStore';
 
@@ -26,15 +27,6 @@ const TAG: string = 'TAOSHENG';
 
 function log(k: string, v: string | number): void {
   hilog.info(DOMAIN, TAG, '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
 }
 
 function pad2(n: number): string {
@@ -140,9 +132,13 @@ export interface TopicSpan {
   endAt: number;
 }
 
-/** 会中打点（原版 topic_marks 只有时刻，label 恒空）。 */
+/** 会中打点。兼容只保存时刻的旧专题。 */
 export interface TopicMark {
   at: number;
+  id?: number;
+  label?: string;
+  beforeMs?: number;
+  afterMs?: number;
 }
 
 /**
@@ -244,27 +240,32 @@ export class Topic {
     return `${ctx.filesDir}/topics.json`;
   }
 
-  static load(ctx: common.Context): TopicRec[] {
+  static load(ctx: common.Context, strict: boolean = false): TopicRec[] {
     try {
       const p: string = Topic.path(ctx);
+      AtomicFile.recover(p);
       if (!fileIo.accessSync(p)) {
+        if (fileIo.accessSync(p + '.bak')) throw new Error('topics_unavailable');
         return [];
       }
-      const rd = JSON.parse(readText(p)) as TopicFile;
-      if (rd === null || rd === undefined || rd.list === null || rd.list === undefined) {
-        return [];
+      const rd = JSON.parse(AtomicFile.readText(p)) as TopicFile;
+      if (!rd || !Array.isArray(rd.list)) {
+        throw new Error('invalid_topics');
       }
       const out: TopicRec[] = [];
       for (let i = 0; i < rd.list.length; i++) {
-        const r: TopicRec | null = Topic.normalize(rd.list[i]);
-        if (r !== null) {
-          out.push(r);
+        const raw = rd.list[i];
+        const r: TopicRec | null = Topic.normalize(raw);
+        if (!r || (raw.marks && (!Array.isArray(raw.marks) || raw.marks.length !== r.marks.length))) {
+          throw new Error('invalid_topic');
         }
+        out.push(r);
       }
       out.sort((a: TopicRec, b: TopicRec): number => b.createdAt - a.createdAt);
       return out;
     } catch (e) {
       log('topic_load_error', `${e}`);
+      if (strict) throw new Error('unreadable_topics');
       return [];
     }
   }
@@ -287,7 +288,11 @@ export class Topic {
     const rawMarks: TopicMark[] = r.marks ? r.marks : [];
     for (let i = 0; i < rawMarks.length; i++) {
       if (rawMarks[i] !== null && rawMarks[i] !== undefined && rawMarks[i].at > 0) {
-        marks.push({ at: rawMarks[i].at });
+        const m = rawMarks[i];
+        // 毫秒时刻生成稳定编号，旧记录同毫秒重复时按出现顺序区分。
+        let id = m.id || m.at * 1000;
+        while (marks.some((existing: TopicMark) => existing.id === id)) id++;
+        marks.push({ at: m.at, id: id, label: m.label, beforeMs: m.beforeMs, afterMs: m.afterMs });
       }
     }
     marks.sort((a: TopicMark, b: TopicMark): number => a.at - b.at);
@@ -353,10 +358,11 @@ export class Topic {
   private static seqOf(ctx: common.Context): number {
     try {
       const p: string = Topic.path(ctx);
+      AtomicFile.recover(p);
       if (!fileIo.accessSync(p)) {
         return 0;
       }
-      const rd = JSON.parse(readText(p)) as TopicFile;
+      const rd = JSON.parse(AtomicFile.readText(p)) as TopicFile;
       if (rd === null || rd === undefined) {
         return 0;
       }
@@ -377,7 +383,7 @@ export class Topic {
     return seq + 1;
   }
 
-  private static save(ctx: common.Context, list: TopicRec[]): void {
+  private static save(ctx: common.Context, list: TopicRec[]): boolean {
     try {
       let seq: number = Topic.seqOf(ctx);
       for (let i = 0; i < list.length; i++) {
@@ -386,18 +392,29 @@ export class Topic {
         }
       }
       const data: TopicFile = { seq: seq, list: list };
-      const f: fileIo.File = fileIo.openSync(Topic.path(ctx),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, JSON.stringify(data));
-      fileIo.closeSync(f);
+      AtomicFile.writeText(Topic.path(ctx), JSON.stringify(data));
+      return true;
     } catch (e) {
       log('topic_save_error', `${e}`);
+      return false;
+    }
+  }
+
+  // 新建时必须区分没有专题和旧文件不可读，避免以新记录覆盖旧专题及其标记。
+  private static loadForCreate(ctx: common.Context): TopicRec[] | null {
+    try {
+      return Topic.load(ctx, true);
+    } catch (e) {
+      return null;
     }
   }
 
   /** 当前专题：原版是 `status IN (Running, Paused) ORDER BY createdAt, id LIMIT 1`。 */
   static current(ctx: common.Context): TopicRec | null {
-    const list: TopicRec[] = Topic.load(ctx);
+    return Topic.currentIn(Topic.load(ctx));
+  }
+
+  private static currentIn(list: TopicRec[]): TopicRec | null {
     let hit: TopicRec | null = null;
     for (let i = 0; i < list.length; i++) {
       const t: TopicRec = list[i];
@@ -423,17 +440,11 @@ export class Topic {
 
   static update(ctx: common.Context, rec: TopicRec): void {
     const list: TopicRec[] = Topic.load(ctx);
-    let hit: boolean = false;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].id === rec.id) {
-        list[i] = rec;
-        hit = true;
-        break;
-      }
-    }
-    if (!hit) {
-      list.push(rec);
-    }
+    const i = list.findIndex((t: TopicRec) => t.id === rec.id);
+    if (i < 0) return;
+    // 纪要可能在等待网络期间被用户补标或撤销。只有专门的标记操作可以写该字段。
+    rec.marks = list[i].marks;
+    list[i] = rec;
     Topic.save(ctx, list);
   }
 
@@ -443,12 +454,13 @@ export class Topic {
    */
   static start(ctx: common.Context, kind: string, name: string, plannedMinutes: number,
     now: number = Date.now()): TopicRec | null {
-    const cur: TopicRec | null = Topic.current(ctx);
+    const list = Topic.loadForCreate(ctx);
+    if (list === null) return null;
+    const cur: TopicRec | null = Topic.currentIn(list);
     if (cur !== null) {
       log('topic_start_busy', `${cur.id}`);
       return cur;
     }
-    const list: TopicRec[] = Topic.load(ctx);
     const rec: TopicRec = {
       id: Topic.nextId(ctx, list),
       kind: KINDS.indexOf(kind) >= 0 ? kind : KIND_NORMAL,
@@ -478,7 +490,7 @@ export class Topic {
       lateTryAt: 0,
     };
     list.push(rec);
-    Topic.save(ctx, list);
+    if (!Topic.save(ctx, list)) return null;
     log('topic_start', `${rec.id}:${rec.kind}:${rec.name.length}:${rec.plannedMinutes}`);
     return rec;
   }
@@ -492,7 +504,8 @@ export class Topic {
     if (!(startAt < endAt) || endAt > now) {
       return null;
     }
-    const list: TopicRec[] = Topic.load(ctx);
+    const list = Topic.loadForCreate(ctx);
+    if (list === null) return null;
     const rec: TopicRec = {
       id: Topic.nextId(ctx, list),
       kind: KINDS.indexOf(kind) >= 0 ? kind : KIND_NORMAL,
@@ -524,7 +537,7 @@ export class Topic {
       pickEnd: endAt,
     };
     list.push(rec);
-    Topic.save(ctx, list);
+    if (!Topic.save(ctx, list)) return null;
     log('topic_from_range', `${rec.id}:${startAt}:${endAt}:${starred ? 1 : 0}`);
     return rec;
   }
@@ -608,31 +621,35 @@ export class Topic {
 
   /** 会中「★ 记一下」：记一刻（原版 topic_marks 只有时间点）。 */
   static mark(ctx: common.Context, id: number, at: number = Date.now()): boolean {
-    const t: TopicRec | null = Topic.byId(ctx, id);
-    if (t === null) {
-      return false;
-    }
-    t.marks.push({ at: at });
-    t.marks.sort((a: TopicMark, b: TopicMark): number => a.at - b.at);
-    Topic.update(ctx, t);
-    log('topic_mark', `${id}:${at}:${t.marks.length}`);
-    return true;
+    return Topic.addMark(ctx, id, at) !== undefined;
   }
 
-  static unmark(ctx: common.Context, id: number, at: number): boolean {
-    const t: TopicRec | null = Topic.byId(ctx, id);
-    if (t === null) {
-      return false;
-    }
-    for (let i = 0; i < t.marks.length; i++) {
-      if (t.marks[i].at === at) {
-        t.marks.splice(i, 1);
-        Topic.update(ctx, t);
-        log('topic_unmark', `${id}:${at}`);
-        return true;
-      }
-    }
-    return false;
+  static addMark(ctx: common.Context, id: number, at: number): TopicMark | undefined {
+    const list = Topic.load(ctx);
+    const t = list.find((item: TopicRec) => item.id === id);
+    if (!t || !(at > 0)) return undefined;
+    let key = at * 1000;
+    while (t.marks.some((m: TopicMark) => m.id === key)) key++;
+    const st = Marks.loadSettings(ctx);
+    const mark: TopicMark = { id: key, at: at, beforeMs: st.beforeMs, afterMs: st.afterMs };
+    t.marks.push(mark);
+    t.marks.sort((a: TopicMark, b: TopicMark): number => a.at - b.at);
+    return Topic.save(ctx, list) ? mark : undefined;
+  }
+
+  static unmark(ctx: common.Context, id: number, at: number, key?: number): boolean {
+    return Topic.changeMark(ctx, id, at, key);
+  }
+
+  static changeMark(ctx: common.Context, id: number, at: number, key?: number, label?: string): boolean {
+    const list = Topic.load(ctx);
+    const t = list.find((item: TopicRec) => item.id === id);
+    if (!t) return false;
+    const i = t.marks.findIndex((m: TopicMark) => m.at === at && (key === undefined || key === m.id));
+    if (i < 0) return false;
+    if (label === undefined) t.marks.splice(i, 1);
+    else t.marks[i].label = Marks.normalizeLabel(label);
+    return Topic.save(ctx, list);
   }
 
   /** 还开着的那个时段（进行中才有）。 */
@@ -1002,10 +1019,11 @@ export class Topic {
     if (endAt - startAt > MAX_DURATION_MS) {
       return { ok: false, id: 0, error: '一次最长 4 小时' };
     }
-    if (Topic.repeatSelfOverlap(startAt, endAt, mask) || Topic.conflictsWith(ctx, startAt, endAt, mask, 0, now)) {
+    const list = Topic.loadForCreate(ctx);
+    if (list === null) return { ok: false, id: 0, error: '' };
+    if (Topic.repeatSelfOverlap(startAt, endAt, mask) || Topic.conflictIn(list, startAt, endAt, mask, 0, now)) {
       return { ok: false, id: 0, error: Topic.CONFLICT };
     }
-    const list: TopicRec[] = Topic.load(ctx);
     const rec: TopicRec = {
       id: Topic.nextId(ctx, list),
       kind: KINDS.indexOf(kind) >= 0 ? kind : KIND_NORMAL,
@@ -1035,7 +1053,7 @@ export class Topic {
       quietNotifiedAfter: 0,
     };
     list.push(rec);
-    Topic.save(ctx, list);
+    if (!Topic.save(ctx, list)) return { ok: false, id: 0, error: '' };
     log('topic_schedule', `${rec.id}:${rec.kind}:${mask}:${startAt}:${endAt}`);
     return { ok: true, id: rec.id, error: '' };
   }

@@ -7,7 +7,7 @@ import { catchUpDay, subscribedDay } from './AudioHold';
 import { audioParts, deliverAudio } from './ChannelAudio';
 import { ChannelDelivery } from './ChannelDelivery';
 import { isDocument, publication } from './ChannelDiff';
-import { PushChannel } from './ChannelRules';
+import { PushChannel, folderKind } from './ChannelRules';
 import { ChannelStore } from './ChannelStore';
 import { collectContent, topicLabel } from './PushContent';
 import { PushMessage, part, render } from './PushMessage';
@@ -128,7 +128,7 @@ class Execution {
           (): void => this.current(), (): void => this.ledger.write(state));
         if (!count && !state.error) return receipt(row, task, 0, '');
       } else {
-        const parts = await collectContent(this.ctx, task.day, task.topic, row.plan, now);
+        const parts = await collectContent(this.ctx, task.day, task.topic, row.plan, now, folderKind(row.kind));
         // 晚到的内容下次仍有机会投递；空读不能清除已有文档或推进定时窗口。
         if (!parts.length) return receipt(row, task, 0, '');
         const pub = publication(row, task, parts, state, now, manual);
@@ -202,7 +202,7 @@ export class ChannelRunner {
           count: files.length, bytes: bytes, content: '' });
         continue;
       }
-      const parts = await collectContent(ctx, day, task.topic, row.plan, now);
+      const parts = await collectContent(ctx, day, task.topic, row.plan, now, folderKind(row.kind));
       if (!parts.length) continue;
       const doc = publication(row, task, parts, emptySnapshot(''), now, true);
       list.push({ topic: task.topic, title: doc.message.title, count: doc.count, bytes: 0,

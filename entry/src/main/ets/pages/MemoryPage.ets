@@ -28,7 +28,9 @@ import { SegmentStore, TranscriptRow } from '../core/SegmentStore';
 import { LineActions } from '../core/LineActions';
 import { Origin } from '../core/Origin';
 import { Stars, StarRec, StarProgress } from '../core/Stars';
-import { Marks, MarkRec, MARK_SRC_PLAYBACK } from '../core/Marks';
+import { MarkRec } from '../core/Marks';
+import { MarkBook } from '../core/MarkBook';
+import { MarkActions, MarkSheet, PlaybackMark } from '../common/MarkSheet';
 import { Highlights } from '../core/Highlights';
 import { StarWatch } from '../core/StarWatch';
 import { Export, ExportFormat } from '../core/Export';
@@ -405,6 +407,7 @@ export struct MemoryView {
   @State rows: TranscriptRow[] = [];
   /** 当天的手动标记（打点），对齐原版 marks 表：时刻 + 前后窗口 + 备注。 */
   @State marks: MarkRec[] = [];
+  @State rowMarks: Map<string, MarkRec[]> = new Map();
   /** 标记卡默认折叠：不打点的日子不占一屏。 */
   @State markOpen: boolean = false;
   @State docText: string = '';
@@ -520,6 +523,7 @@ export struct MemoryView {
   @State digestMsg: string = '';
   @State busy: boolean = false;
   @State playingId: string = '';
+  private momentRow?: TranscriptRow;
   /** #315 原话长按菜单当前行。 */
   @State lineMenuId: string = '';
   @State lineMenuDay: string = '';
@@ -1134,64 +1138,37 @@ export struct MemoryView {
     log('export_day', `${this.day}:${fmt}:${r}`);
   }
 
-  /** 这一句上有没有标记（打点窗口覆盖到它就显示“已标”）。 */
+  private refreshMarks(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const index = MarkBook.index(ctx, this.day, this.rows);
+    this.marks = index.dayMarks;
+    this.rowMarks = index.byRow;
+  }
+
   private markOfRow(r: TranscriptRow): MarkRec | undefined {
-    const hits: MarkRec[] = Marks.covering(this.marks, r.startMs, r.durMs);
-    return hits.length > 0 ? hits[hits.length - 1] : undefined;
+    const list = this.rowMarks.get(r.id);
+    return list && list.length > 0 ? list[list.length - 1] : undefined;
   }
 
-  /**
-   * 在这一句上打点（对齐原版 Playback 来源：时刻取这一句的开始，不取“现在几点”）。
-   * 已经标过的再点就是撤销，避免同一句上叠出一串重复标记。
-   */
   private toggleMarkRow(r: TranscriptRow): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    const hit: MarkRec | undefined = this.markOfRow(r);
-    if (hit !== undefined) {
-      Marks.remove(ctx, hit.id);
-      this.marks = Marks.ofDay(Marks.load(ctx), this.day);
-      promptAction.showToast({ message: '已撤销这句的标记' });
+    const ctx = getContext(this) as common.UIAbilityContext;
+    if (r.day !== this.day) {
+      const index = MarkBook.index(ctx, r.day, SegmentStore.loadTranscripts(ctx, r.day));
+      const list = index.byRow.get(r.id);
+      MarkActions.toggle(ctx, r, list?.[0], () => this.refreshMarks());
       return;
     }
-    const rec: MarkRec | undefined = Marks.add(ctx, r.startMs, '', MARK_SRC_PLAYBACK);
-    this.marks = Marks.ofDay(Marks.load(ctx), this.day);
-    if (rec === undefined) {
-      promptAction.showToast({ message: '没记上：标记文件写不进去' });
-      return;
-    }
-    promptAction.showToast({ message: `已标记 ${clock(r.startMs)} 这一句，整理时这段会写得更细` });
+    MarkActions.toggle(ctx, r, this.markOfRow(r), () => this.refreshMarks());
   }
 
-  /** 撤销标记卡里的一条。 */
-  private dropMark(m: MarkRec): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (Marks.remove(ctx, m.id)) {
-      this.marks = Marks.ofDay(Marks.load(ctx), this.day);
-      promptAction.showToast({ message: '已撤销这条标记' });
+  private locateMark(r: TranscriptRow): void {
+    this.search = '';
+    if (this.day !== r.day) {
+      this.day = r.day;
+      this.loadDay();
     }
-  }
-
-  /** 标记覆盖的原文：给标记卡显示“这段里说了什么”，最多两句。 */
-  private markQuotes(m: MarkRec): string {
-    const list: TranscriptRow[] = [];
-    for (let i = 0; i < this.rows.length; i++) {
-      const r: TranscriptRow = this.rows[i];
-      const e: number = r.startMs + (r.durMs > 0 ? r.durMs : 1000);
-      if (Marks.overlaps(Marks.startOf(m), Marks.endOf(m), r.startMs, e)) {
-        list.push(r);
-      }
-    }
-    if (list.length === 0) {
-      return '这段里没有认出原话';
-    }
-    let s: string = '';
-    for (let i = 0; i < list.length && i < 2; i++) {
-      const t: string = list[i].text ? list[i].text.trim() : '';
-      if (t !== '') {
-        s += `${s === '' ? '' : ' / '}${t.length > 26 ? t.substring(0, 26) + '…' : t}`;
-      }
-    }
-    return s === '' ? '这段里没有认出原话' : s;
+    this.focusRowId = r.id;
+    this.locateFocus();
   }
 
   /** 这一天的原声还在不在：按天判一次，避免 1400 行逐行查盘。 */
@@ -1258,6 +1235,7 @@ export struct MemoryView {
       promptAction.showToast({ message: '这天的原声已按保留时长清掉，文字还在' });
       return;
     }
+    this.momentRow = row;
     this.playingId = row.id;
     const startSec: number = fromHere ? LineActions.startSecOf(row) : 0;
     const ok: boolean = await Player.play({
@@ -2185,7 +2163,7 @@ export struct MemoryView {
     this.rows = MemoryStore.transcripts(ctx, this.day);
     // 原文换了（切天/新转写/合并拆分），情境行的媒体段与地点都得重算。
     this.sitCache.clear();
-    this.marks = Marks.ofDay(Marks.load(ctx), this.day);
+    this.refreshMarks();
     const t2: number = Date.now();
     // 重点单独存 stars.json（不跟着 digest 被重写覆盖），只把当天的键摊平给模板用。
     const tStar0: number = Date.now();
@@ -5639,38 +5617,28 @@ export struct MemoryView {
   }
 
   @Builder
-    markCard() {
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Text('标记').fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
-        Text(this.marks.length > 0 ? `${this.marks.length} 处 · 整理时这几段写得更细` : '在下面任意一句点「标」')
-          .fontSize(10).fontColor(AppColors.faint).layoutWeight(1)
-        if (this.marks.length > 0) {
-          Button(this.markOpen ? '收起' : '展开').height(24).fontSize(10).padding({ left: 10, right: 10 })
-            .backgroundColor(AppColors.cardSoft).fontColor(AppColors.sub).borderRadius(12)
-            .onClick(() => {
-              this.markOpen = !this.markOpen;
-            })
-        }
-      }.width('100%')
-      if (this.markOpen) {
-        ForEach(this.marks, (m: MarkRec) => {
-          Row({ space: 6 }) {
-            Text(Marks.describe(m)).fontSize(11).fontColor(AppColors.violet).width(96)
-            Text(this.markQuotes(m)).fontSize(10).fontColor(AppColors.sub).layoutWeight(1).maxLines(1)
-            Button('撤销').height(24).fontSize(10).padding({ left: 8, right: 8 })
-              .backgroundColor(AppColors.dangerSoft).fontColor(AppColors.danger).borderRadius(12)
-              .onClick(() => {
-                this.dropMark(m);
-              })
-          }.width('100%').alignItems(VerticalAlign.Center)
-        }, (m: MarkRec) => `mk_${m.id}_${m.at}`)
-      }
-    }
-    .padding(10).width('100%').borderRadius(12)
+  markCard() {
+    Row({ space: 6 }) {
+      Text($r('app.string.ui_moment_name')).fontSize(13).fontWeight(FontWeight.Medium).fontColor(AppColors.text)
+      Text(String(this.marks.length)).fontSize(12).fontColor(AppColors.primary)
+      Blank()
+      Text('›').fontSize(18).fontColor(AppColors.sub)
+    }.padding({ left: 12, right: 12 }).height(38).width('100%').borderRadius(12)
     .backgroundColor(AppColors.card)
-    .border({ width: 1, color: AppColors.line })
-    .alignItems(HorizontalAlign.Start)
+    .onClick(() => { this.markOpen = true; })
+    .bindSheet($$this.markOpen, this.momentSheet(), {
+      height: SheetSize.LARGE, dragBar: true, showClose: false, backgroundColor: AppColors.card
+    })
+  }
+
+  @Builder
+  momentSheet() {
+    MarkSheet({
+      day: this.day, onClose: () => { this.markOpen = false; },
+      onChanged: () => this.refreshMarks(),
+      onLocate: (r: TranscriptRow) => this.locateMark(r),
+      onPlay: (r: TranscriptRow) => { this.playRow(r, true); }
+    })
   }
 
   @Builder
@@ -5682,6 +5650,15 @@ export struct MemoryView {
         }).height(40).width('100%').fontSize(13)
         .backgroundColor(AppColors.cardSoft).border({ width: 1, color: AppColors.line }).borderRadius(20)
       this.markCard()
+      if (this.playingId !== '') {
+        Row({ space: 10 }) {
+          PlaybackMark({ current: () => this.momentRow, onChanged: () => this.refreshMarks() })
+          Blank()
+          Button($r('app.string.ui_stop')).height(32).fontSize(12)
+            .fontColor(AppColors.sub).backgroundColor(AppColors.cardSoft)
+            .onClick(() => { this.stopPlay(); })
+        }.width('100%')
+      }
       Row({ space: 6 }) {
         Text('导出当天').fontSize(10).fontColor(AppColors.faint)
         Button('MD').height(26).fontSize(10).padding({ left: 10, right: 10 })
@@ -5758,7 +5735,7 @@ export struct MemoryView {
                   StatusPill({ label: '多人', tone: 'danger' })
                 }
                 Blank()
-                Button(this.markOfRow(r) !== undefined ? '已标' : '标')
+                Button(this.markOfRow(r) !== undefined ? '📍' : $r('app.string.ui_moment_name'))
                   .height(26).width(42).fontSize(10).padding(0)
                   .backgroundColor(this.markOfRow(r) !== undefined ? AppColors.violetSoft : AppColors.cardSoft)
                   .fontColor(this.markOfRow(r) !== undefined ? AppColors.violet : AppColors.sub)
@@ -5845,7 +5822,7 @@ export struct MemoryView {
                 })
             )
           }
-        }, (r: TranscriptRow, i: number) => `${r.id}|${i}|${r.startMs}|${r.text ? r.text.length : 0}|${r.speaker}|${r.spkName}|${r.textManual === true ? 1 : 0}`)
+        }, (r: TranscriptRow, i: number) => `${r.id}|${this.markOfRow(r)?.id}|${this.playingId === r.id}|${this.focusRowId === r.id}|${i}|${r.startMs}|${r.text ? r.text.length : 0}|${r.speaker}|${r.spkName}|${r.textManual === true ? 1 : 0}`)
         ListItem() {
           // #226 列表满屏滚到 Dock 胶囊后面，末尾留白（bottomPad + 24）。
           Row().height(24 + this.bottomPad)

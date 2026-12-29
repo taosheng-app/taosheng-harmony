@@ -30,6 +30,7 @@ import { LocationStore } from '../core/LocationStore';
 import { Stars, StarRec } from '../core/Stars';
 import { StarWatch } from '../core/StarWatch';
 import { Privacy, PrivacyResult } from '../core/Privacy';
+import { PlaybackMark } from './MarkSheet';
 import { Player } from '../core/Player';
 import { Reminders } from '../core/Reminders';
 import { Runtime } from '../core/Runtime';
@@ -2147,6 +2148,7 @@ private spanDur(sp: EvSpan): number {
           : '正在播放原声')
           .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.faint)
           .layoutWeight(1).maxLines(1)
+        PlaybackMark({ current: () => this.playRows[this.playLineIdx] })
         Text(Player.label(this.playSpeed))
           .fontSize(12).fontWeight(FontWeight.Medium).fontColor(AppColors.primary)
           .backgroundColor(AppColors.primarySoft)

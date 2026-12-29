@@ -8,6 +8,10 @@ import { UiLanguage } from '../i18n/UiLanguage';
 import { promptAction } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { AppColors } from './AppUi';
+import { MarkActions } from './MarkSheet';
+import { MarkBook } from '../core/MarkBook';
+import { MarkRec } from '../core/Marks';
+import { SegmentStore, TranscriptRow } from '../core/SegmentStore';
 import { Hotwords } from '../core/Hotwords';
 import { LineActions, EditLineOutcome, HotwordOutcome } from '../core/LineActions';
 
@@ -41,8 +45,18 @@ export struct LineActionOverlay {
   @State groupSize: number = 1;
   @State onlyThis: boolean = false;
 
+  @State marked: boolean = false;
+  private hit?: MarkRec;
+  private row?: TranscriptRow;
+
   aboutToAppear(): void {
     this.panel = 'menu';
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const rows = SegmentStore.loadTranscripts(ctx, this.day);
+    this.row = rows.find((r: TranscriptRow) => r.id === this.rowId);
+    const list = MarkBook.index(ctx, this.day, rows).byRow.get(this.rowId);
+    this.hit = list && list.length > 0 ? list[list.length - 1] : undefined;
+    this.marked = this.hit !== undefined;
   }
 
   private finish(): void {
@@ -81,7 +95,12 @@ export struct LineActionOverlay {
   }
 
   private onMenu(key: string): void {
-    if (key === 'copy') {
+    if (key === 'mark' && this.row) {
+      MarkActions.toggle(getContext(this) as common.UIAbilityContext, this.row, this.hit, () => {
+        this.onChanged(this.rowId);
+        this.onDismiss();
+      });
+    } else if (key === 'copy') {
       this.doCopy();
     } else if (key === 'edit') {
       this.openEdit();
@@ -269,6 +288,9 @@ export struct LineActionOverlay {
   @Builder
   menuView() {
     Column() {
+      if (this.row) {
+        this.menuItem(this.marked ? $r('app.string.ui_moment_remove') : $r('app.string.ui_moment_name'), 'mark')
+      }
       if (this.variant === 'raw') {
         this.menuItem($r('app.string.ui_line_copy'), 'copy')
         this.menuItem($r('app.string.ui_line_edit'), 'edit')

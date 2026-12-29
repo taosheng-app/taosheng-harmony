@@ -8,6 +8,9 @@
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AppColors, EmptyState, StatusPill } from '../common/AppUi';
+import { MarkBook } from '../core/MarkBook';
+import { MarkRec } from '../core/Marks';
+import { MarkActions } from '../common/MarkSheet';
 import { Topic, TopicRec, TopicSection, TopicSpan, TopicMark, TopicScheduleResult,
   kindTitle, kindDesc, statusTitle, KINDS,
   KIND_MEETING, KIND_TRAINING, KIND_CALL, KIND_SCRIPT, KIND_NORMAL,
@@ -134,7 +137,7 @@ export struct TopicTab {
   @State schDur: number = 60;
   /** 重复的星期（1 周一 … 7 周日），空 = 只这一次。 */
   @State schDays: number[] = [];
-  @State schMsg: string = '';
+  @State schMsg: ResourceStr = '';
 
   // 详情
   @State detailId: number = 0;
@@ -144,7 +147,6 @@ export struct TopicTab {
   @State dDelArm: boolean = false;
   @State dBusy: boolean = false;
   @State dMsg: string = '';
-  @State dMarkArm: number = 0;
 
   /* 「补一场过去的专题」：选一段时间，把这段时间里已经整理成的事收成一场。 */
   @State rOpen: boolean = false;
@@ -274,7 +276,7 @@ export struct TopicTab {
     const mask: number = Topic.maskOf(this.schDays);
     const r: TopicScheduleResult = Topic.schedule(ctx, this.schKind, this.schName, start, end, mask);
     if (!r.ok) {
-      this.schMsg = r.error;
+      this.schMsg = r.error || $r('app.string.ui_sr_failed');
       return;
     }
     this.schOpen = false;
@@ -566,7 +568,6 @@ export struct TopicTab {
     this.dLines = rows.length > 200 ? rows.slice(rows.length - 200) : rows;
     this.dShowLines = false;
     this.dDelArm = false;
-    this.dMarkArm = 0;
     // 每次进详情从干净状态开始：上一条详情的「已重新生成」「失败原因」不带过来。
     // 需要提示的调用方在 openDetail 之后再写 dMsg（结束、重新生成两处都是这么做的）。
     this.dMsg = '';
@@ -576,7 +577,10 @@ export struct TopicTab {
     const ctx: common.UIAbilityContext = this.ctx();
     if (this.live.id > 0) {
       const id: number = this.live.id;
-      Topic.mark(ctx, id);
+      if (!Topic.mark(ctx, id)) {
+        this.msg = '标记失败，请重试';
+        return;
+      }
       const fresh: TopicRec | null = Topic.byId(ctx, id);
       const n: number = fresh !== null ? fresh.marks.length : 0;
       this.msg = `已记下 ${n} 处重点`;
@@ -728,7 +732,7 @@ export struct TopicTab {
       }.width('100%')
       Text(this.liveLine()).fontSize(11).fontColor('#E6F6F2').width('100%')
       Row({ space: 8 }) {
-        Button('★ 记一下').height(32).fontSize(11).layoutWeight(1)
+        Button($r('app.string.ui_moment_name')).height(32).fontSize(11).layoutWeight(1)
           .backgroundColor('#1E7D74').fontColor('#FFFFFF').borderRadius(9)
           .onClick(() => {
             this.markNow();
@@ -759,7 +763,7 @@ export struct TopicTab {
           })
       }.width('100%')
       Row({ space: 6 }) {
-        Text(this.live.marks.length > 0 ? `已记下 ${this.live.marks.length} 处重点` : '还没记重点，想到什么点「★ 记一下」')
+        Text(this.live.marks.length > 0 ? `已记下 ${this.live.marks.length} 处重点` : '还没有标记，听到重点时点「标记」')
           .fontSize(9).fontColor('#BFE6DE').layoutWeight(1)
         Text('时间轴与重点 ›').fontSize(9).fontColor('#D8F3EC')
           .onClick(() => {
@@ -1217,20 +1221,19 @@ export struct TopicTab {
               Row({ space: 6 }) {
                 Text(`★ ${clockText(m.at)}`).fontSize(11).fontColor(AppColors.amber)
                 Blank()
-                Text(this.dMarkArm === m.at ? '确定撤销？' : '撤销').fontSize(9)
-                  .fontColor(this.dMarkArm === m.at ? AppColors.danger : AppColors.faint)
+                Text($r('app.string.ui_moment_remove')).fontSize(11).fontColor(AppColors.sub)
                   .onClick(() => {
-                    const ctx: common.UIAbilityContext = this.ctx();
-                    if (this.dMarkArm === m.at) {
-                      Topic.unmark(ctx, this.dTopic.id, m.at);
-                      this.dMarkArm = 0;
-                      this.openDetail(this.dTopic.id);
-                    } else {
-                      this.dMarkArm = m.at;
+                    const ctx = this.ctx();
+                    const id = this.dTopic.id;
+                    const mark = MarkBook.all(ctx).find((a: MarkRec) => a.topicId === id && a.id === m.id);
+                    if (!mark) {
+                      MarkActions.failed();
+                      return;
                     }
+                    MarkActions.confirm(ctx, mark, () => this.openDetail(id));
                   })
               }.width('100%')
-            }, (m: TopicMark) => `mk_${m.at}`)
+            }, (m: TopicMark) => `mk_${m.id}_${m.at}`)
           }
           .width('100%').padding(10).backgroundColor(AppColors.cardSoft).borderRadius(11)
           .alignItems(HorizontalAlign.Start)

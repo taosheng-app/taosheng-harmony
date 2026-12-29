@@ -63,8 +63,23 @@ function exportTopicCard(t: TopicRec, id: number, writer: VolumeWriter): number 
   return card;
 }
 
+// 安卓还原会重新分配段和原话编号，标记来源必须使用同一套映射。
+function portableSource(source: string, writer: VolumeWriter, links: MemoryLinks): string {
+  const parts = source.split('#');
+  if (parts.length < 2 || (parts[0] !== 'Line' && parts[0] !== 'Playback')) return source;
+  const line = parts.slice(2).join('#');
+  const rowId = links.restoredLines.get(line) ?? line;
+  const segment = links.segments.get(rowId) || links.segments.get(parts[1]) ||
+    writer.lookup('segments', 'source:' + parts[1]);
+  if (!segment) return parts[0] === 'Line' ? 'Line#0#0' : 'Playback#0';
+  if (parts[0] === 'Playback') return 'Playback#' + segment;
+  return 'Line#' + segment + '#' + writer.lookup('transcript_lines', rowId);
+}
+
 export function exportCollections(data: NativeSnapshot, writer: VolumeWriter, links: MemoryLinks): void {
   exportThings(data, writer);
+  const all = data.list<MarkRec>('marks.json', 'list');
+  const legacy = all.filter((m: MarkRec) => m.source === 'Topic');
   const topicMarks = new Map<number, number>();
   for (const t of data.list<TopicRec>('topics.json', 'list')) {
     const id = writer.id('topics', String(t.id));
@@ -98,18 +113,27 @@ export function exportCollections(data: NativeSnapshot, writer: VolumeWriter, li
       const mark = t.marks[i];
       const ref = writer.id('topic_marks', id + ':' + i);
       writer.add('topic_marks', { 'id': ref, 'topicId': id, 'at': mark.at });
-      topicMarks.set(mark.at, ref);
+      const duplicate = legacy.findIndex((m: MarkRec) => m.at === mark.at);
+      if (duplicate >= 0) {
+        topicMarks.set(legacy.splice(duplicate, 1)[0].id, ref);
+      } else {
+        const v: Record<string, Object> = {
+          'id': writer.id('marks', 'topic:' + ref), 'source': 'Topic', 'at': mark.at, 'createdAt': mark.at,
+          'beforeMillis': mark.beforeMs || 120000, 'afterMillis': mark.afterMs || 60000, 'topicMarkId': ref
+        };
+        putIf(v, 'label', mark.label);
+        writer.add('marks', v);
+      }
     }
   }
-  for (const mark of data.list<MarkRec>('marks.json', 'list')) {
+  for (const mark of all) {
     const v: Record<string, Object> = {
       'id': writer.id('marks', String(mark.id)), 'at': mark.at, 'beforeMillis': mark.beforeMs,
-      'afterMillis': mark.afterMs, 'source': mark.source, 'createdAt': mark.createdAt
+      'afterMillis': mark.afterMs, 'source': portableSource(mark.source, writer, links), 'createdAt': mark.createdAt
     };
     putIf(v, 'label', mark.label);
-    if (mark.source === 'Topic' && topicMarks.has(mark.at)) {
-      putIf(v, 'topicMarkId', topicMarks.get(mark.at));
-      topicMarks.delete(mark.at);
+    if (mark.source === 'Topic' && topicMarks.has(mark.id)) {
+      putIf(v, 'topicMarkId', topicMarks.get(mark.id));
     }
     writer.add('marks', v);
   }

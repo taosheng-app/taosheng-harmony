@@ -13,8 +13,7 @@
  *
  * 鸿蒙版的差异（有意）：
  *   - 没有 Room，落 files/marks.json（{seq,list}），重新整理不会动它；
- *   - 不做 Topic 来源（没有话题功能），只保留 Recording / Playback 两种；
- *   - 打点和撤销都走同一个文件锁内读写，避免录音页与原文页同时写丢记录。
+ *   - 专题标记保存在对应专题内；原话和回放来源可额外携带段和句子的编号。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -50,6 +49,8 @@ export interface MarkSettings {
 }
 
 export interface MarkRec {
+  topicId?: number;
+  legacyId?: number;
   id: number;
   /** 标记时刻（Unix 毫秒） */
   at: number;
@@ -147,24 +148,25 @@ export class Marks {
     return `${y}-${m < 10 ? '0' : ''}${m}-${d < 10 ? '0' : ''}${d}`;
   }
 
-  private static readFile(ctx: common.Context): MarkFile {
+  private static readFile(ctx: common.Context): MarkFile | undefined {
     const empty: MarkFile = { seq: 0, list: [] };
     try {
       const p: string = Marks.path(ctx);
       AtomicFile.recover(p);
       if (!fileIo.accessSync(p)) {
+        if (fileIo.accessSync(p + '.bak')) return undefined;
         return empty;
       }
       const rd = JSON.parse(AtomicFile.readText(p)) as MarkFile;
-      if (rd === null || rd === undefined) {
-        return empty;
+      if (!rd || !Array.isArray(rd.list)) {
+        return undefined;
       }
       const out: MarkFile = { seq: rd.seq ? rd.seq : 0, list: [] };
       const list: MarkRec[] = rd.list ? rd.list : [];
       for (let i = 0; i < list.length; i++) {
         const r: MarkRec = list[i];
-        if (r === null || r === undefined || !(r.at > 0)) {
-          continue;
+        if (!r || !(r.at > 0) || !Number.isSafeInteger(r.id)) {
+          return undefined;
         }
         out.list.push({
           id: r.id ? r.id : 0,
@@ -182,21 +184,25 @@ export class Marks {
       return out;
     } catch (e) {
       log('marks_load_error', `${e}`);
-      return empty;
+      return undefined;
     }
   }
 
-  private static writeFile(ctx: common.Context, data: MarkFile): void {
+  private static writeFile(ctx: common.Context, data: MarkFile): boolean {
     try {
       // #313 打点记录改原子写，闪退不丢整份 marks.json。
       AtomicFile.writeText(Marks.path(ctx), JSON.stringify(data));
+      return true;
     } catch (e) {
       log('marks_save_error', `${e}`);
+      return false;
     }
   }
 
-  static load(ctx: common.Context): MarkRec[] {
-    return Marks.readFile(ctx).list;
+  static load(ctx: common.Context, strict: boolean = false): MarkRec[] {
+    const data = Marks.readFile(ctx);
+    if (!data && strict) throw new Error('unreadable_marks');
+    return data?.list ?? [];
   }
 
   private static settingsPath(ctx: common.Context): string {
@@ -258,8 +264,10 @@ export class Marks {
         afterMs = st.afterMs;
       }
     }
-    const src: string = source === MARK_SRC_PLAYBACK ? MARK_SRC_PLAYBACK : MARK_SRC_RECORDING;
-    const data: MarkFile = Marks.readFile(ctx);
+    const src = source === MARK_SRC_PLAYBACK || source.startsWith('Playback#') || source.startsWith('Line#') ?
+      source : MARK_SRC_RECORDING;
+    const data = Marks.readFile(ctx);
+    if (!data || !Number.isSafeInteger(data.seq + 1)) return undefined;
     data.seq = data.seq + 1;
     const rec: MarkRec = {
       id: data.seq,
@@ -271,14 +279,24 @@ export class Marks {
       createdAt: now,
     };
     data.list.push(rec);
-    Marks.writeFile(ctx, data);
-    log('mark_add', `${rec.id}:${rec.source}:${rec.at}:${rec.label.length}`);
+    if (!Marks.writeFile(ctx, data)) return undefined;
+    log('mark_add', rec.id);
     return rec;
+  }
+
+  static setLabel(ctx: common.Context, id: number, label: string): boolean {
+    const data = Marks.readFile(ctx);
+    if (!data) return false;
+    const rec = data.list.find((m: MarkRec) => m.id === id);
+    if (!rec) return false;
+    rec.label = Marks.normalizeLabel(label);
+    return Marks.writeFile(ctx, data);
   }
 
   /** 撤销一条（对齐原版 undo：删掉就是删掉，不改别的东西）。 */
   static remove(ctx: common.Context, id: number): boolean {
-    const data: MarkFile = Marks.readFile(ctx);
+    const data = Marks.readFile(ctx);
+    if (!data) return false;
     let hit: number = -1;
     for (let i = 0; i < data.list.length; i++) {
       if (data.list[i].id === id) {
@@ -290,7 +308,7 @@ export class Marks {
       return false;
     }
     data.list.splice(hit, 1);
-    Marks.writeFile(ctx, data);
+    if (!Marks.writeFile(ctx, data)) return false;
     log('mark_remove', id);
     return true;
   }
@@ -320,7 +338,7 @@ export class Marks {
     return out;
   }
 
-  /** 一行被哪些标记覆盖（原文页用来在句子旁标出来）。 */
+  /** 整理范围覆盖的标记。定位到原话用 LineMarks。 */
   static covering(list: MarkRec[], startMs: number, durMs: number): MarkRec[] {
     const end: number = startMs + (durMs > 0 ? durMs : 1000);
     return Marks.forSpan(list, startMs, end);

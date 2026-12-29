@@ -122,7 +122,10 @@ import { Widget, WidgetInput, TodoSnap, CAP_ACTIVE, CAP_PAUSED, CAP_STOPPED, DEF
 import { WidgetStat, SpeechPart } from '../core/WidgetStat';
 import { QuietResume } from '../core/QuietResume';
 import { AudioPrep, SegStats } from '../core/AudioPrep';
-import { Marks, MarkRec, MARK_SRC_RECORDING } from '../core/Marks';
+import { Marks, MarkRec } from '../core/Marks';
+import { MarkBook } from '../core/MarkBook';
+import { LineMarks } from '../core/LineMarks';
+import { MarkActions, MarkKey, MarkSheet, PlaybackMark } from '../common/MarkSheet';
 import { DEFAULT_TIER, TIER_SENSE_VOICE, TIER_SMALL_ZH, tierMeta } from '../core/ModelTier';
 import { AppColors, AppMetrics, EmptyState, StatusPill } from '../common/AppUi';
 import { ThemeManager } from '../common/AppTheme';
@@ -513,6 +516,7 @@ export struct RecordView {
   @State rawDelCount: number = 0;
   /** 当前播放的原话行（高亮）。 */
   @State rawPlayingId: string = '';
+  private playingRow?: TranscriptRow;
   private rawExpandCounts: Map<string, number> = new Map<string, number>();
   private rawAudioCache: Map<string, string> = new Map<string, string>();
   private rawAudioDay: string = '';
@@ -629,7 +633,11 @@ export struct RecordView {
   @State topicName: string = '';
   @State topicSt: string = '';
   @State topicRecMs: number = 0;
-  @State topicMarks: number = 0;
+  @State markLit: boolean = false;
+  @State markDay: string = '';
+  @State markedRows: Set<string> = new Set();
+  private lastMoment?: MarkRec;
+  private markTimer: number = -1;
   @State topicPlanned: number = 0;
   /** 这一场的绝对结束时刻（0 = 我来结束）。首页条上的「还剩」按它算。 */
   @State topicEndAt: number = 0;
@@ -2315,6 +2323,7 @@ export struct RecordView {
       this.todayEvents = timed.concat(untimed);
       this.timelineRev++;
       this.todayRows = rows;
+      if (this.rawMode) this.refreshMarks();
       this.rawLinkIndex = undefined;
       const asig: string = transcriptSig(rows);
       if (this.rawAudioDay !== day || this.rawAudioSig !== asig) {
@@ -3633,6 +3642,7 @@ export struct RecordView {
       }
       const row: TranscriptRow = rows[0];
       const next: number = i + 1;
+      this.playingRow = row;
       this.rawPlayingId = row.id;
       const ok: boolean = await Player.play({
         path: path,
@@ -3765,6 +3775,7 @@ export struct RecordView {
       part = this.homeRowsCache[first].part;
     }
     this.rawMode = raw;
+    if (raw) this.refreshMarks();
     this.rawExpandedKey = '';
     this.rawSelExit();
     if (raw) {
@@ -3954,7 +3965,6 @@ export struct RecordView {
       this.topicSt = t.status;
       this.topicRecMs = Topic.recordedMs(t);
       this.topicStartAt = Topic.spanFrom(t);
-      this.topicMarks = t.marks.length;
       this.topicPlanned = t.plannedMinutes;
       this.topicEndAt = t.plannedEndAt > 0 ? t.plannedEndAt : Topic.deadline(t);
       // 到点前 5 分钟提示（原版 Ending），条上直接给「延长 30 分钟 / 结束」
@@ -4036,17 +4046,55 @@ export struct RecordView {
   }
 
   private topicMark(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    if (this.topicId <= 0) {
-      // 原版 QuickActionActivityAndroid 的 QuickCommand.MarkTopic 分支：没有专题时
-      // 落到 Marks.recording() 打一个「此刻」的录音标记，不能把这次点击静默丢掉。
-      log('widget_mark_recording', Date.now());
-      this.markNow();
+    const ctx = getContext(this) as common.UIAbilityContext;
+    this.savedMoment(MarkBook.record(ctx, this.topicId, Date.now()));
+  }
+
+  private savedMoment(m: MarkRec | undefined): void {
+    if (!m) {
+      MarkActions.failed();
       return;
     }
-    Topic.mark(ctx, this.topicId);
-    this.refreshTopic();
-    this.topicMsg = `已记下 ${this.topicMarks} 处重点`;
+    this.lastMoment = m;
+    this.undoKind = 'moment';
+    this.showUndo(UiLanguage.text($r('app.string.ui_moment_saved')) + ' ' + LineMarks.clock(m.at));
+    MarkActions.vibrate();
+    if (this.markTimer >= 0) clearTimeout(this.markTimer);
+    this.markLit = true;
+    this.markTimer = setTimeout(() => {
+      this.markLit = false;
+      this.markTimer = -1;
+    }, 960);
+    if (this.rawMode) this.refreshMarks();
+  }
+
+  private refreshMarks(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    const index = MarkBook.index(ctx, this.homeDay(), this.todayRows);
+    this.markedRows = new Set(index.byRow.keys());
+  }
+
+  private openMarks(day: string): void {
+    this.markDay = day;
+    this.homeSheetKind = 'marks';
+    this.homeSheetOpen = true;
+  }
+
+  private stopRawPlayback(): void {
+    const ctx = getContext(this) as common.UIAbilityContext;
+    if (this.playingRow && Player.path && Player.path === SegmentStore.findSegment(ctx, this.playingRow)) {
+      Player.stop();
+    }
+    this.rawPlayingId = '';
+    this.playingRow = undefined;
+  }
+
+  @Builder
+  markButton() {
+    MarkKey({
+      lit: this.markLit, onMark: () => this.topicMark(),
+      onHold: () => this.openMarks(Marks.dayOf(Date.now()))
+    })
   }
 
   private topicPauseResume(): void {
@@ -4126,6 +4174,11 @@ export struct RecordView {
   }
 
   aboutToDisappear(): void {
+    if (this.markTimer >= 0) clearTimeout(this.markTimer);
+    if (this.undoTimer >= 0) clearTimeout(this.undoTimer);
+    this.markLit = false;
+    this.undoMsg = '';
+    this.lastMoment = undefined;
     if (this.rawHoldTimer >= 0) {
       clearTimeout(this.rawHoldTimer);
       this.rawHoldTimer = -1;
@@ -7615,23 +7668,6 @@ export struct RecordView {
     });
   }
 
-  /**
-   * 录音中打个点（对齐原版 source=Recording）。
-   * 点什么就记当前时刻，前后各留 2 分钟 / 1 分钟；整理时这段原话写得更细。
-   */
-  private markNow(): void {
-    const ctx = getContext() as common.UIAbilityContext;
-    const at: number = Date.now();
-    const rec: MarkRec | undefined = Marks.add(ctx, at, '', MARK_SRC_RECORDING);
-    if (rec === undefined) {
-      promptAction.showToast({ message: '没记上：标记文件写不进去' });
-      return;
-    }
-    const n: number = Marks.ofDay(Marks.load(ctx), Marks.dayOf(at)).length;
-    promptAction.showToast({ message: `已打点 ${fmtClock(at)}，今天第 ${n} 个` });
-    log('mark_now', `${at}:${n}`);
-  }
-
   /** 当前时段（只供状态落盘/心跳记录，不参与首页状态文案）。 */
   private currentMode(): string {
     const h: number = new Date().getHours();
@@ -7803,14 +7839,7 @@ export struct RecordView {
           .margin({ left: 4, right: 4 })
           .hitTestBehavior(HitTestMode.Transparent)
           if (this.recording && !this.sleeping) {
-            Button('打点')
-              .height(36).fontSize(12).fontWeight(FontWeight.Medium)
-              .padding({ left: 12, right: 12 })
-              .backgroundColor('#26FFFFFF').fontColor('#FFFFFF').borderRadius(18)
-              .border({ width: 0.8, color: '#66FFFFFF' })
-              .onClick(() => {
-                this.markNow();
-              })
+            this.markButton()
           }
           if (this.pauseUntilUi > 0) {
             Button('▶')
@@ -7840,30 +7869,7 @@ export struct RecordView {
           }
         } else {
           Blank()
-          // 专题进行中：★ 记一下（带重点数角标）、暂停/继续、结束（二段确认 4 秒回退）
-          Stack({ alignContent: Alignment.TopEnd }) {
-            Row() {
-              Text('★').fontSize(15).fontColor('#FFFFFF')
-            }
-            .width(36).height(36).justifyContent(FlexAlign.Center)
-            .backgroundColor('#33FFFFFF').borderRadius(18)
-            .border({ width: 0.8, color: '#66FFFFFF' })
-            if (this.topicMarks > 0) {
-              Text(this.topicMarks > 99 ? '99+' : `${this.topicMarks}`)
-                .fontSize(9).fontColor('#FFFFFF').fontWeight(FontWeight.Bold)
-                .constraintSize({ minWidth: 15 }).height(15)
-                .padding({ left: 3, right: 3 })
-                .textAlign(TextAlign.Center)
-                .backgroundColor('#D9482A').borderRadius(8)
-                .offset({ x: 3, y: -3 })
-            }
-          }
-          .clickEffect(AppMotion.press())
-          .onClick(() => {
-            if (!this.topicBusy) {
-              this.topicMark();
-            }
-          })
+          this.markButton()
           Row() {
             Text(this.topicSt === ST_PAUSED ? '▶' : '❚❚')
               .fontSize(this.topicSt === ST_PAUSED ? 13 : 11)
@@ -9093,6 +9099,8 @@ export struct RecordView {
           this.switchTimeline(true);
         })
       if (this.rawMode && !this.rawSelActive) {
+        Text($r('app.string.ui_moment_name')).fontSize(13).fontColor(AppColors.primary)
+          .padding({ left: 6, top: 7, bottom: 7 }).onClick(() => this.openMarks(this.homeDay()))
         Text($r('app.string.ui_imp_title')).fontSize(13).fontColor(AppColors.primary)
           .padding({ left: 8, right: 4, top: 7, bottom: 7 })
           .onClick(() => { router.pushUrl({ url: 'pages/ImportPage' }); })
@@ -9221,6 +9229,9 @@ export struct RecordView {
 
             ForEach(g.rows, (r: TranscriptRow) => {
               Text() {
+                if (this.markedRows.has(r.id)) {
+                  Span('📍').fontSize(12)
+                }
                 Span(r.text)
                 if (r.textManual === true) {
                   Span('  已修正').fontSize(11).fontColor(AppColors.faint)
@@ -9240,7 +9251,7 @@ export struct RecordView {
               .onTouch((e: TouchEvent) => {
                 this.onRawRowTouch(e, r);
               })
-            }, (r: TranscriptRow) => `${sp.key}_${gi}_${r.id}_${r.textManual === true ? 1 : 0}_${r.id === this.rawPlayingId ? 1 : 0}_${r.text.length}`)
+            }, (r: TranscriptRow) => `${sp.key}_${gi}_${r.id}_${this.markedRows.has(r.id)}_${r.textManual === true ? 1 : 0}_${r.id === this.rawPlayingId ? 1 : 0}_${r.text.length}`)
           }.layoutWeight(1).alignItems(HorizontalAlign.Start)
         }.width('100%').alignItems(VerticalAlign.Top)
       }, (g: RawLineGroup) => `${g.key}_${g.rows.length}_${g.labeled ? 1 : 0}_${g.playable ? 1 : 0}_${this.rawSelVersion}`)
@@ -9306,11 +9317,12 @@ export struct RecordView {
   }
 
   private async rawPlayRow(r: TranscriptRow): Promise<void> {
-    const path: string = this.rawAudioPath(r);
+    const path = SegmentStore.findSegment(getContext(this) as common.UIAbilityContext, r);
     if (path === '') {
       promptAction.showToast({ message: '原声已过保留期，只剩文字' });
       return;
     }
+    this.playingRow = r;
     this.rawPlayingId = r.id;
     const ok: boolean = await Player.play({
       path: path,
@@ -9343,33 +9355,7 @@ export struct RecordView {
   }
 
   private async playRawLineFromHere(): Promise<void> {
-    const r: TranscriptRow | undefined = this.lineMenuRow;
-    if (r === undefined) {
-      return;
-    }
-    const path: string = this.rawAudioPath(r);
-    if (path === '') {
-      promptAction.showToast({ message: '原声已过保留期，只剩文字' });
-      return;
-    }
-    this.rawPlayingId = r.id;
-    const ok: boolean = await Player.play({
-      path: path,
-      startSec: LineActions.startSecOf(r),
-      onEnded: () => {
-        if (this.rawPlayingId === r.id) {
-          this.rawPlayingId = '';
-        }
-      },
-      onNotice: (text: string) => {
-        this.rawPlayingId = '';
-        promptAction.showToast({ message: text });
-      }
-    });
-    if (!ok) {
-      this.rawPlayingId = '';
-      promptAction.showToast({ message: '播放失败，这段原声可能已清理' });
-    }
+    if (this.lineMenuRow) await this.rawPlayRow(this.lineMenuRow);
   }
 
   private async onRawLineMenuChanged(rowId: string): Promise<void> {
@@ -9377,6 +9363,7 @@ export struct RecordView {
       const ctx = getContext(this) as common.UIAbilityContext;
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, this.homeDay());
       this.todayRows = rows;
+      if (this.rawMode) this.refreshMarks();
       this.rawLinkIndex = undefined;
     } catch (e) {
       promptAction.showToast({ message: '刷新原话失败，请下拉重试' });
@@ -9498,7 +9485,8 @@ export struct RecordView {
       this.undoKind = '';
       this.undoEvent = null;
       this.undoTimer = -1;
-    }, 3000);
+      this.lastMoment = undefined;
+    }, this.undoKind === 'moment' ? 5000 : 3000);
   }
 
   private doUndo(): void {
@@ -9509,7 +9497,12 @@ export struct RecordView {
     const ctx = getContext() as common.UIAbilityContext;
     const day: string = this.homeDay();
     const ev: DigestEvent | null = this.undoEvent;
-    if (this.undoKind === 'star' && ev !== null) {
+    if (this.undoKind === 'moment' && this.lastMoment) {
+      if (!MarkBook.remove(ctx, this.lastMoment)) MarkActions.failed();
+      this.lastMoment = undefined;
+      this.markLit = false;
+      if (this.rawMode) this.refreshMarks();
+    } else if (this.undoKind === 'star' && ev !== null) {
       Stars.toggle(ctx, day, ev.from, ev.to, ev.title);
       const keys: string[] = [];
       for (let i = 0; i < this.starKeys.length; i++) {
@@ -9550,7 +9543,7 @@ export struct RecordView {
       Row({ space: 10 }) {
         Text(this.undoMsg).fontSize(13).fontColor('#FFFFFF').layoutWeight(1)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text('撤销').fontSize(13).fontWeight(FontWeight.Medium).fontColor('#FFD1A6')
+        Text($r('app.string.ui_undo')).fontSize(13).fontWeight(FontWeight.Medium).fontColor('#FFD1A6')
           .padding({ left: 8, right: 8, top: 4, bottom: 4 })
           .onClick(() => {
             this.doUndo();
@@ -10426,7 +10419,20 @@ export struct RecordView {
 
   @Builder
   homeSheet() {
-    if (this.homeSheetKind === 'copy') {
+    if (this.homeSheetKind === 'marks') {
+      MarkSheet({
+        day: this.markDay, onClose: () => { this.homeSheetOpen = false; },
+        onChanged: () => {
+          if (this.rawMode) this.refreshMarks();
+          if (this.undoKind === 'moment') {
+            this.undoMsg = '';
+            this.lastMoment = undefined;
+          }
+        },
+        onPlay: (r: TranscriptRow) => { this.rawPlayRow(r); },
+        onLocate: (r: TranscriptRow) => { ShellNav.requestMemory({ day: r.day, goRowId: r.id }); }
+      })
+    } else if (this.homeSheetKind === 'copy') {
       this.copySheetView()
     } else if (this.homeSheetKind === 'delete') {
       this.deleteSheetView()
@@ -10441,6 +10447,15 @@ export struct RecordView {
     Stack({ alignContent: Alignment.Bottom }) {
     Column({ space: 12 }) {
       this.homeHeader()
+      if (this.rawPlayingId !== '') {
+        Row({ space: 12 }) {
+          PlaybackMark({ current: () => this.playingRow, onChanged: () => this.refreshMarks() })
+          Blank()
+          Button($r('app.string.ui_stop')).height(32).fontSize(12)
+            .fontColor(AppColors.sub).backgroundColor(AppColors.cardSoft)
+            .onClick(() => this.stopRawPlayback())
+        }.width('100%')
+      }
       ImportBanner()
       if (this.dueBanner !== '') {
         Row({ space: 8 }) {
@@ -10574,7 +10589,7 @@ List({ space: 0, scroller: this.homeScroller }) {
     .width('100%')
     .height('100%')
     .bindSheet($$this.homeSheetOpen, this.homeSheet(), {
-      height: this.homeSheetKind === 'redo' || this.homeSheetKind === 'merge' ? SheetSize.LARGE : SheetSize.MEDIUM,
+      height: this.homeSheetKind === 'marks' || this.homeSheetKind === 'redo' || this.homeSheetKind === 'merge' ? SheetSize.LARGE : SheetSize.MEDIUM,
       dragBar: true,
       showClose: false,
       backgroundColor: AppColors.bg,

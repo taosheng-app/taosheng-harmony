@@ -20,9 +20,9 @@ export function arkts(file, exports, imports = {}) {
     .replace(/^export \{[^}]+\} from [^;]+;\s*/gm, '')
     .replace(/^@Concurrent\s*$/gm, '')
     .replace(/^export /gm, '')
-    // Node 26 不再提供 transform，仅支持显式字符串值的枚举。
+    // Node 26 不再提供 transform，仅支持显式字符串或整数值的枚举。
     .replace(/^enum (\w+) \{([^}]+)\}/gm, (whole, name, body) => {
-      if (!/^(?:\s*\w+\s*=\s*'[^']*'\s*,?)+\s*$/.test(body)) throw Error('Unsupported enum ' + name)
+      if (!/^(?:\s*\w+\s*=\s*(?:'[^']*'|\d+)\s*,?)+\s*$/.test(body)) throw Error('Unsupported enum ' + name)
       return 'const ' + name + ' = {' + body.replace(/(\w+)\s*=/g, '$1:') + '}'
     })
   const script = stripTypeScriptTypes(source)

@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "ui_moment_name", "value": "Mark"},
+    {"name": "ui_moment_now", "value": "Mark here"},
+    {"name": "ui_moment_saved", "value": "Marked"},
+    {"name": "ui_moment_today", "value": "Today’s marks"},
+    {"name": "ui_moment_empty", "value": "No marks today. Tap the star to mark an important moment."},
+    {"name": "ui_moment_none", "value": "No marks on this day."},
+    {"name": "ui_moment_missing", "value": "No matching transcript yet"},
+    {"name": "ui_moment_listen", "value": "Replay"},
+    {"name": "ui_moment_note", "value": "Note"},
+    {"name": "ui_moment_remove", "value": "Unmark"},
+    {"name": "ui_moment_confirm", "value": "Remove this mark?"},
+    {"name": "ui_moment_detail", "value": "The mark and note will be removed. The recording and transcript will be kept."},
+    {"name": "ui_moment_keep", "value": "Keep"},
+    {"name": "ui_moment_error", "value": "Could not update the mark. Try again."},
+    {"name": "ui_moment_range", "value": "Context around marks"},
+    {"name": "ui_moment_hint", "value": "Tap the star to mark a moment or hold it to see today’s marks. This range adds context to summaries without changing the marked line."}
+  ]
+}

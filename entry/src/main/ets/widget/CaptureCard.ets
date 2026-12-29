@@ -300,8 +300,9 @@ struct CaptureCard {
           // ★ 记一下：只有「聆听中」才出现（原版 showMark）
           if (this.markVisible) {
             Column() {
-              this.roundBtn('★', false, 34)
+              this.roundBtn('☆', false, 34)
             }
+            .accessibilityText($r('app.string.ui_moment_name'))
             .margin({ left: 6 })
             .onClick(() => {
               // 同样走 router：message 在 App 后台冻结时没人取，★ 点了也白点

@@ -7,6 +7,8 @@ import { common, Want } from '@kit.AbilityKit';
 import { fileIo, fileUri } from '@kit.CoreFileKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { MarkBook } from './MarkBook';
+import { LineMarks } from './LineMarks';
 import { SegmentStore, TranscriptRow } from './SegmentStore';
 
 const TAG: string = 'Export';
@@ -68,6 +70,7 @@ export interface ExportTodoLine {
 }
 
 export interface ExportRenderReq {
+  marks?: LineMarks;
   title: string;
   day: string;
   /** ExportTextPart 的值数组；空 = 只出音频。 */
@@ -136,7 +139,7 @@ export class Export {
     return `"${v.split('"').join('""')}"`;
   }
 
-  static buildMarkdown(day: string, rows: TranscriptRow[]): string {
+  static buildMarkdown(day: string, rows: TranscriptRow[], marks?: LineMarks): string {
     const out: string[] = [];
     out.push(`# ${day} 涛声原文`);
     out.push('');
@@ -145,7 +148,8 @@ export class Export {
     for (let i = 0; i < rows.length; i++) {
       const r: TranscriptRow = rows[i];
       const text: string = r.text !== '' ? r.text : '（空）';
-      out.push(`- **${Export.stamp(r.startMs)}** ${Export.who(r)}：${text}`);
+      const prefix = marks ? LineMarks.prefix(marks.byRow.get(r.id) ?? []) : '';
+      out.push(`- **${Export.stamp(r.startMs)}** ${Export.who(r)}：${prefix}${text}`);
     }
     out.push('');
     return out.join('\n');
@@ -308,7 +312,8 @@ export class Export {
         const body: string = r.text !== '' ? r.text : '（空）';
         const at: number = req.positions[r.id] === undefined ? -1 : req.positions[r.id];
         const where: string = req.includeAudio ? `[${at >= 0 ? Export.position(at) : '—'}] ` : '';
-        line(`${where}${Export.stamp(r.startMs)} ${text(Export.who(r))}：${text(body)}`);
+        const prefix = req.marks ? LineMarks.prefix(req.marks.byRow.get(r.id) ?? []) : '';
+        line(`${where}${Export.stamp(r.startMs)} ${text(Export.who(r))}：${prefix}${text(body)}`);
       }
       if (req.rows.length === 0) {
         line('无原话');
@@ -383,14 +388,14 @@ export class Export {
     }
   }
 
-  static content(day: string, rows: TranscriptRow[], fmt: ExportFormat): string {
+  static content(day: string, rows: TranscriptRow[], fmt: ExportFormat, ctx?: common.Context): string {
     if (fmt === ExportFormat.Json) {
       return Export.buildJson(day, rows);
     }
     if (fmt === ExportFormat.Csv) {
       return Export.buildCsv(day, rows);
     }
-    return Export.buildMarkdown(day, rows);
+    return Export.buildMarkdown(day, rows, ctx ? MarkBook.index(ctx, day, rows) : undefined);
   }
 
   /** 导出当天；文件落在 files/export/<day>.<ext>，同名覆盖。 */
@@ -398,7 +403,7 @@ export class Export {
     const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
     const name: string = `${day}.${Export.ext(fmt)}`;
     const path: string = `${Export.dir(ctx)}/${name}`;
-    const body: string = Export.content(day, rows, fmt);
+    const body: string = Export.content(day, rows, fmt, ctx);
     try {
       const f: fileIo.File = fileIo.openSync(path,
         fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
@@ -440,7 +445,7 @@ export class Export {
         log('export_share_error', `${e}`);
       }
     }
-    const body: string = Export.content(day, SegmentStore.loadTranscripts(ctx, day), fmt);
+    const body: string = Export.content(day, SegmentStore.loadTranscripts(ctx, day), fmt, ctx);
     try {
       const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, body);
       await pasteboard.getSystemPasteboard().setData(data);

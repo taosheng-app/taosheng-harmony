@@ -36,7 +36,8 @@ export class RecordCleanup {
       throw new Error('invalid_review');
     }
     const guard = new AudioProtection(ctx, true);
-    const versions: string[] = [version(ctx.filesDir + '/stars.json'), version(ctx.filesDir + '/marks.json')];
+    const versions: string[] = [version(ctx.filesDir + '/stars.json'), version(ctx.filesDir + '/marks.json'),
+      version(ctx.filesDir + '/topics.json')];
     const days = MemoryStore.allDays(ctx);
     for (const day of days) {
       if (calendarDay(day) <= 0) {

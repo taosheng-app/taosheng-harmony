@@ -1,0 +1,20 @@
+{
+  "string": [
+    {"name": "ui_moment_name", "value": "標記"},
+    {"name": "ui_moment_now", "value": "標記此刻"},
+    {"name": "ui_moment_saved", "value": "已標記"},
+    {"name": "ui_moment_today", "value": "今日標記"},
+    {"name": "ui_moment_empty", "value": "今天還沒有標記。聽到重點時，輕點星星就能記下。"},
+    {"name": "ui_moment_none", "value": "這天還沒有標記。"},
+    {"name": "ui_moment_missing", "value": "暫無對應原話"},
+    {"name": "ui_moment_listen", "value": "回聽"},
+    {"name": "ui_moment_note", "value": "備註"},
+    {"name": "ui_moment_remove", "value": "取消標記"},
+    {"name": "ui_moment_confirm", "value": "取消這條標記？"},
+    {"name": "ui_moment_detail", "value": "將移除標記和備註，保留錄音和原話。"},
+    {"name": "ui_moment_keep", "value": "保留"},
+    {"name": "ui_moment_error", "value": "標記操作失敗，請重試"},
+    {"name": "ui_moment_range", "value": "標記整理範圍"},
+    {"name": "ui_moment_hint", "value": "錄音時輕點星星標記，長按查看今日標記。整理時會細寫標記前後這段，不改變標記對應的原話。"}
+  ]
+}

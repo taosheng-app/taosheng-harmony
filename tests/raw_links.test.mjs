@@ -74,7 +74,7 @@ test('deleting a restored event affects only its linked rows even across midnigh
     AtomicFile:{readText:k=>bytes.get(k),writeText:(k,s)=>bytes.set(k,s)},
     fileIo:{accessSync:k=>bytes.has(k)},hilog:{info(){}},
     MemoryStore:{transcriptDays:()=>[yesterday,day]},
-    Stars:{load:()=>[]},Marks:{load:()=>[]},RedoJournal:{discard(){}},
+    Stars:{load:()=>[]},MarkBook:{forget:()=>0},RedoJournal:{discard(){}},
     SegmentStore:{loadTranscripts:(_,d)=>source.get(d),dayOf:t=>t<midnight?yesterday:day,
       findSegment:()=>'',markPrivacyDeleted(){},spliceRows(_,d,ids){
         source.set(d,source.get(d).filter(r=>!ids.includes(r.id)))

@@ -1,3 +1,4 @@
+import { MarkBook } from './MarkBook';
 import { Modules, Part } from './modules/Modules';
 /**
  * 每日整理 + 坚果云推送：录音页手动推送和记忆页“重推当天”共用这一条链路。
@@ -934,11 +935,15 @@ export class PushDaily {
     let transcriptCode: number = 0;
     let nutErr: string = '';
     if (targets.nutstore) {
+      const folderText = sendTranscript ?
+        MemoryDocs.transcriptMd(day, lineRows, now, MarkBook.index(ctx, day, rows, true)) : '';
+      const folderDaily = byDayLayout && sendTranscript ?
+        dailyOut.substring(0, dailyOut.length - doc.transcriptMd.length) + folderText : dailyOut;
       // WebDAV 的 PUT 不会替你建目录，父目录不在就是 409；先确保目录在
       if (sendDaily) {
         const dailyDir: string = doc.dailyPath.substring(0, doc.dailyPath.lastIndexOf('/') + 1);
         await Nutstore.ensureDir(dailyDir, Nutstore.memoryRoot);
-        const r1: PutResult = await Nutstore.putMemory(doc.dailyPath, dailyOut);
+        const r1: PutResult = await Nutstore.putMemory(doc.dailyPath, folderDaily);
         dailyCode = r1.code;
         if (byDayLayout && sendTranscript) {
           transcriptCode = r1.code;
@@ -950,7 +955,7 @@ export class PushDaily {
       if (sendTranscript && !byDayLayout) {
         const trDir: string = doc.transcriptPath.substring(0, doc.transcriptPath.lastIndexOf('/') + 1);
         await Nutstore.ensureDir(trDir, Nutstore.memoryRoot);
-        const r2: PutResult = await Nutstore.putMemory(doc.transcriptPath, doc.transcriptMd);
+        const r2: PutResult = await Nutstore.putMemory(doc.transcriptPath, folderText);
         transcriptCode = r2.code;
         if (!r2.ok) {
           nutErr += ` transcript ${r2.code}:${r2.err}`;

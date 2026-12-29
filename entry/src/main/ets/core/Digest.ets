@@ -1091,7 +1091,8 @@ export class Digest {
     let user: string = `${dayLine(day)}\n`;
     // 用户手动打的点：只把与本批时间相交的标记交给模型，行号用本批编号（对齐原版 MarkPrompt）。
     // 专题整理时传进来的是这一场的 ★ 打点（source=Topic），不落全局 marks 表。
-    const marks: MarkRec[] = marksOverride !== undefined ? marksOverride : Marks.load(ctx);
+    const marks: MarkRec[] = marksOverride !== undefined ? marksOverride :
+      Marks.load(ctx).filter((m: MarkRec) => m.source !== 'Topic');
     const regions: MarkRegion[] = Marks.regionsFor(marks, rows, start, end);
     const markBlock: string = Marks.promptBlock(regions);
     if (markBlock !== '') {
