@@ -116,7 +116,7 @@ export class Diagnostics {
     lines.push('');
 
     lines.push('== 运行状态 ==');
-    lines.push(`档位：${Runtime.tier === TIER_SENSE_VOICE ? '高精度（SenseVoice）' : '轻量中文（paraformer-small）'} · 线程 ${Runtime.numThreads} · arena ${Runtime.arenaOff ? 'off' : 'on'}`);
+    lines.push(`档位：${Runtime.tier === TIER_SENSE_VOICE ? '高精度（SenseVoice）' : '轻量中文（paraformer-small）'} · 线程 ${Runtime.autoAsrThreads ? '自动' : String(Runtime.numThreads)} · arena ${Runtime.arenaOff ? 'off' : 'on'}`);
     lines.push(`自动开录：${AppFlags.autoStart ? '开' : '关'} · 自动整理：${AppFlags.autoDigest ? '开' : '关'} · 定时整理：${AppFlags.autoDigestTimer ? AppFlags.autoDigestMode : '关'}`);
     lines.push(`自动睡眠：${AppFlags.autoSleep ? '开' : '关'} · 自动备份：${AppFlags.autoBackup ? '开' : '关'} · 位置足迹：${AppFlags.locationOn ? '开' : '关'}`);
     lines.push(`夜间采集拓扑：${AppFlags.nightParallel ? '并行（日常转写与夜间检测同流）' : '互斥（夜间接管、收口恢复日常）'}`);

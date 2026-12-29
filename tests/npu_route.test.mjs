@@ -3,15 +3,21 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
+function issue({ seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
+  attempts = 1, bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage: m => sent.push(m) }
-  const bytes = Buffer.alloc(44 + 3200)
+  const bytes = Buffer.alloc(44 + seconds * 32000)
+  if (loud) bytes.fill(32, 44)
+  let npuCalls = 0
+  const views = [], cpuLengths = []
+  let now = 100000
   bytes.write('RIFF'); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8)
   bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22)
   bytes.writeUInt32LE(16000, 24); bytes.writeUInt32LE(32000, 28); bytes.writeUInt16LE(2, 32)
   bytes.writeUInt16LE(16, 34); bytes.write('data', 36); bytes.writeUInt32LE(bytes.length - 44, 40)
   arkts('workers/LocalAsrWorker', [], {
+    Date: { now: () => now }, cpuLimit: (n, auto, rec) => auto && !rec ? 2 : 1,
     worker: { workerPort: port }, hilog: { info() {} }, TIER_SENSE_VOICE: 15,
     util: { TextDecoder: { create: () => ({ decodeToString: () => 'tokens' }) } },
     npuStatus: () => supported ? 'loaded=0' : 'ERR\tbackend_unavailable',
@@ -21,12 +27,16 @@ function issue({ bundled = false, brokenBase = false, compact = false, shortRead
       if (throws) throw Error('bad descriptor')
       return reject || 'OK\t20'
     },
-    npuTranscribe() { calls.push(['npu']); return fail ? 'ERR\trun' : 'OK\tzh\t样音' },
+    npuTranscribe(view) {
+      calls.push(['npu'])
+      views.push(view)
+      return fail || ++npuCalls === failAt ? 'ERR\trun' : 'OK\tzh\t样音'
+    },
     tierModelConfig: () => ({ senseVoice: {} }), tierModelPath: () => '',
     OfflineRecognizerConfig: class {},
     OfflineRecognizer: class {
       constructor() { calls.push(['cpu']) }
-      createStream() { return { acceptWaveform() {} } }
+      createStream() { return { acceptWaveform({ samples }) { cpuLengths.push(samples.length) } } }
       decode() {}
       getResult() { return { text: '样音', lang: 'zh' } }
     },
@@ -60,8 +70,11 @@ function issue({ bundled = false, brokenBase = false, compact = false, shortRead
     }
   } }
   port.onmessage({ data: { msgType: 'init', context, tier, language: lang, arenaOff: false, npuFlags: flags } })
-  port.onmessage({ data: { msgType: 'transcribe', id: 1, path: 'wav' } })
-  return { calls, result: sent.at(-1) }
+  for (let i = 0; i < attempts; ++i) {
+    if (i === 3) now += 61000
+    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing } })
+  }
+  return { calls, views, cpuLengths, result: sent.at(-1) }
 }
 
 const flags = 'nocompat,par,strictnpu'
@@ -144,4 +157,73 @@ test('bundle failure does not try older graphs or leak raw descriptors', () => {
   for (const options of [{ tier: 14 }, { lang: 'en' }, { supported: false }]) {
     assert.deepEqual(issue({ bundled: true, ...options }).calls, [['cpu']])
   }
+})
+
+test('短句视图共用原音频，第二块失败时只补算同边界的剩余块，标记混合后端', () => {
+  const { views, cpuLengths, result } = issue({ seconds: 46, failAt: 2 })
+  assert.equal(views[0].buffer, views[1].buffer)
+  assert.equal(views[1].byteOffset, views[0].byteLength)
+  assert.equal(result.provider, 'npu+cpu')
+  assert.equal(result.segments.length, 3)
+  assert.equal(result.text, '样音样音样音')
+  assert.equal(result.segments.at(-1).end, 46)
+  assert.equal(cpuLengths.length, 2)
+  assert.equal(cpuLengths[0], views[1].length)
+  assert.equal(views[0].length + cpuLengths[0] + cpuLengths[1], 46 * 16000)
+  const strict = issue({ seconds: 46, failAt: 2, flags })
+  assert.equal(strict.result.ok, false)
+  assert.equal(strict.result.text, '')
+  assert.equal(strict.cpuLengths.length, 0)
+})
+
+test('两条路径的切点不同则整段回退，避免拼接跳字', () => {
+  const { result, cpuLengths } = issue({ seconds: 45, failAt: 2, loud: true })
+  const cpu = issue({ seconds: 45, supported: false, loud: true })
+  assert.equal(result.provider, 'cpu')
+  assert.deepEqual(cpuLengths, cpu.cpuLengths)
+  assert.equal(JSON.stringify(result.segments), JSON.stringify(cpu.result.segments))
+})
+
+test('连续推理故障短暂避开 NPU，冷却后自动探测，单次故障不关闭后端', () => {
+  const { views, cpuLengths, calls } = issue({ attempts: 4, fail: true })
+  assert.equal(views.length, 3)
+  assert.equal(cpuLengths.length, 4)
+  assert.equal(calls.filter(c => c[0] === 'cpu').length, 1)
+  assert.equal(issue({ attempts: 2, failAt: 1 }).result.provider, 'npu')
+})
+
+test('自动线程只在足够长、没有采集的 CPU 请求启用，热模型不重复创建', () => {
+  const opts = { autoThreads: true, supported: false }
+  assert.equal(issue(opts).result.cpuThreads, 1)
+  assert.equal(issue({ ...opts, seconds: 90, capturing: true }).result.cpuThreads, 1)
+  const long = issue({ ...opts, seconds: 90, attempts: 2 })
+  assert.equal(long.result.cpuThreads, 2)
+  assert.equal(long.calls.filter(c => c[0] === 'cpu').length, 1)
+})
+
+test('电量、热状态、可用内存和手动线程上限约束 CPU 调度，读不到就保守使用一路', () => {
+  const state = { chargingStatus: 1, batterySOC: 70, BatteryChargeState: { ENABLE: 1, FULL: 3 } }
+  let kb = 3 * 1024 * 1024, mode = 600, level = 0
+  const { cpuLimit } = arkts('core/AsrBudget', ['cpuLimit'], {
+    batteryInfo: state,
+    power: { getPowerMode: () => mode, DevicePowerMode: { MODE_NORMAL: 600 } },
+    thermal: { getLevel: () => level, ThermalLevel: { WARM: 2 } },
+    hidebug: { getSystemMemInfo() { if (!kb) throw Error(); return { availableMem: BigInt(kb) } } }
+  })
+  assert.equal(cpuLimit(1, true, false), 2)
+  assert.equal(cpuLimit(1, false, false), 1)
+  assert.equal(cpuLimit(4, false, false), 4)
+  assert.equal(cpuLimit(4, false, true), 1)
+  state.chargingStatus = 2
+  assert.equal(cpuLimit(4, false, false), 2)
+  assert.equal(cpuLimit(1, true, false), 1)
+  state.batterySOC = 20
+  assert.equal(cpuLimit(4, false, false), 1)
+  state.chargingStatus = 1
+  for (level of [2, -1, undefined]) assert.equal(cpuLimit(4, false, false), 1)
+  level = 0
+  mode = 650
+  assert.equal(cpuLimit(2, false, false), 1)
+  mode = 600
+  for (kb of [1024, 0]) assert.equal(cpuLimit(2, false, false), 1)
 })

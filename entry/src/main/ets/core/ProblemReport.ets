@@ -845,7 +845,7 @@ export class ProblemReport {
     lines.push('鸿蒙版补充（版本/归档/保活/权限/位置）');
     lines.push(`包名=${BuildInfo.bundle()} 版本=${BuildInfo.version()}（${BuildInfo.versionCode()}） 构建=${BuildInfo.latestBuild()}`);
     lines.push(`型号=${deviceInfo.productModel} 系统=${deviceInfo.osFullName}`);
-    lines.push(`档位=${Runtime.tier} 线程=${Runtime.numThreads} arena=${Runtime.arenaOff ? '关' : '开'}`);
+    lines.push(`档位=${Runtime.tier} 线程=${Runtime.autoAsrThreads ? '自动' : String(Runtime.numThreads)} arena=${Runtime.arenaOff ? '关' : '开'}`);
     lines.push(`自动开录=${boolText(AppFlags.autoStart)} 自动整理=${boolText(AppFlags.autoDigest)} ` +
       `收起自动整理=${boolText(AppFlags.autoDigestTimer)} 自动备份=${boolText(AppFlags.autoBackup)} ` +
       `夜间并行=${boolText(AppFlags.nightParallel)} 位置足迹=${boolText(AppFlags.locationOn)} ` +

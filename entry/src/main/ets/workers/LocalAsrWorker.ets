@@ -1,3 +1,4 @@
+import { cpuLimit } from '../core/AsrBudget';
 import { groupReady } from '../core/NpuFiles';
 import { Modules, Part } from '../core/modules/Modules';
 /**
@@ -38,6 +39,8 @@ interface JobMsg {
   msgType: string;
   id: number;
   path: string;
+  capturing?: boolean;
+  autoThreads?: boolean;
 }
 
 interface WavData {
@@ -64,7 +67,7 @@ const CHUNK_TARGET: number = 20 * SAMPLE_RATE;
 const CHUNK_LIMIT: number = 28 * SAMPLE_RATE;
 /** NPU 固定 400 个 LFR 帧（4 前缀 + 400 帧，60ms/帧）≈ 24s；留余量取 23.5s。 */
 const NPU_CHUNK_LIMIT: number = 23500 * SAMPLE_RATE / 1000;
-const CHUNK_MIN_PAUSE: number = 320; // 0.2s @16k
+const CHUNK_MIN_PAUSE: number = 320; // 20ms @16k，保持已有切分边界
 const CHUNK_BLOCK: number = 320; // 20ms 能量窗
 
 function pauseCuts(samples: Float32Array, from: number, until: number): PauseCuts {
@@ -172,14 +175,7 @@ let npuFailure: string = 'ineligible';
 const TOKENS_RAWFILE: string = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tokens.txt';
 const KIRIN_RAWFILE: string = 'kirin/sensevoice.q8';
 
-interface RunOut {
-  ok: boolean;
-  text: string;
-  segs: ChunkResult[];
-  lang: string;
-  err: string;
-  chunks: number;
-}
+let cpuThreads: number = 0;
 
 /** 对齐原版 LocalAsrLanguage.fromCode：仅接受原版支持的 6 个值，未知回落 auto。 */
 function cleanLang(v: string): string {
@@ -245,7 +241,7 @@ function onInit(msg: InitMsg): void {
   }
 }
 
-function ensureCpu(): OfflineRecognizer | undefined {
+function ensureCpu(threads: number): OfflineRecognizer | undefined {
   if (recognizer !== undefined) {
     return recognizer;
   }
@@ -253,7 +249,8 @@ function ensureCpu(): OfflineRecognizer | undefined {
     return undefined;
   }
   try {
-    recognizer = buildRecognizer(workerContext, initTier, initThreads, initArenaOff, initLang);
+    recognizer = buildRecognizer(workerContext, initTier, threads, initArenaOff, initLang);
+    cpuThreads = threads;
     return recognizer;
   } catch (e) {
     const err = e as Error;
@@ -270,8 +267,13 @@ function readWavSamples(path: string): WavData {
   const st: fileIo.Stat = fileIo.statSync(path);
   const buf: ArrayBuffer = new ArrayBuffer(st.size);
   const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const n: number = fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
+  let n: number = 0;
+  try {
+    n = fileIo.readSync(f.fd, buf);
+  } finally {
+    fileIo.closeSync(f);
+  }
+  if (n !== st.size) throw new Error('WAV 文件读取不完整');
   if (n < 44) {
     throw new Error('WAV 文件过短');
   }
@@ -435,15 +437,6 @@ function ensureNpu(ctx: Context): boolean {
   return false;
 }
 
-function sliceSamples(samples: Float32Array, ch: PauseChunk): Float32Array {
-  const len: number = Math.max(0, ch.end - ch.start);
-  const slice: Float32Array = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
-    slice[i] = samples[ch.start + i];
-  }
-  return slice;
-}
-
 function chunkStartSec(ch: PauseChunk): number {
   return Math.round(ch.start * 1000 / SAMPLE_RATE) / 1000;
 }
@@ -452,123 +445,128 @@ function chunkEndSec(ch: PauseChunk): number {
   return Math.round(ch.end * 1000 / SAMPLE_RATE) / 1000;
 }
 
-function runNpu(wav: WavData, jobId: number): RunOut {
-  const chunks: PauseChunk[] = splitPauseChunks(wav.samples, NPU_CHUNK_LIMIT);
-  const segs: ChunkResult[] = [];
-  const parts: string[] = [];
-  let lang: string = '';
-  for (let ci = 0; ci < chunks.length; ci++) {
-    const ch: PauseChunk = chunks[ci];
-    const slice: Float32Array = sliceSamples(wav.samples, ch);
-    if (slice.length <= 0) {
-      continue;
-    }
-    const ct0: number = Date.now();
-    let res: string = '';
-    try {
-      res = npuTranscribe(slice);
-    } catch (e) {
-      const err = e as Error;
-      log('local_asr_npu_chunk_ex', `${ci + 1}:${err.message}`);
-      return { ok: false, text: '', segs: [], lang: lang, err: 'npu_ex:' + err.message, chunks: chunks.length };
-    }
-    const p1: number = res.indexOf('\t');
-    const p2: number = p1 >= 0 ? res.indexOf('\t', p1 + 1) : -1;
-    if (res.indexOf('OK\t') !== 0 || p1 < 0 || p2 < 0) {
-      const short: string = res.length > 180 ? res.substring(0, 180) : res;
-      log('local_asr_npu_chunk_err', `${ci + 1}/${chunks.length}:${short}`);
-      return { ok: false, text: '', segs: [], lang: lang, err: short, chunks: chunks.length };
-    }
-    const clang: string = res.substring(p1 + 1, p2);
-    const txt: string = res.substring(p2 + 1).trim();
-    if (clang !== '') {
-      lang = clang;
-    }
-    if (txt !== '') {
-      parts.push(txt);
-      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt, lang: clang });
-    }
-    log('local_asr_npu_chunk', `${jobId}:${ci + 1}/${chunks.length}:${(ch.start / SAMPLE_RATE).toFixed(1)}-${(ch.end / SAMPLE_RATE).toFixed(1)}s:${Date.now() - ct0}ms:${txt.length}chars:ov=${ch.overlap}`);
-  }
-  return { ok: true, text: parts.join(''), segs: segs, lang: lang, err: '', chunks: chunks.length };
+interface DecodedChunk {
+  text: string;
+  lang: string;
+  err: string;
 }
 
-function runCpu(rec: OfflineRecognizer, wav: WavData, jobId: number): RunOut {
-  const chunks: PauseChunk[] = splitPauseChunks(wav.samples, CHUNK_LIMIT);
-  const segs: ChunkResult[] = [];
-  const parts: string[] = [];
-  let lang: string = '';
-  for (let ci = 0; ci < chunks.length; ci++) {
-    const ch: PauseChunk = chunks[ci];
-    const slice: Float32Array = sliceSamples(wav.samples, ch);
-    if (slice.length <= 0) {
-      continue;
+function decodeNpu(samples: Float32Array): DecodedChunk {
+  // 同步调用，原生侧校验并仅借用视图覆盖的采样区间。
+  try {
+    const res = npuTranscribe(samples);
+    const sep = res.indexOf('\t', 3);
+    if (res.startsWith('OK\t') && sep >= 3) {
+      return { lang: res.substring(3, sep), text: res.substring(sep + 1).trim(), err: '' };
     }
-    const ct0: number = Date.now();
-    const stream: OfflineStream = rec.createStream();
-    stream.acceptWaveform({ samples: slice, sampleRate: SAMPLE_RATE });
-    rec.decode(stream);
-    const result: OfflineRecognizerResult = rec.getResult(stream);
-    const txt: string = (result.text !== undefined ? result.text : '').trim();
-    if (result.lang !== undefined && result.lang !== '') {
-      lang = result.lang;
-    }
-    if (txt !== '') {
-      parts.push(txt);
-      segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: txt, lang: result.lang || '' });
-    }
-    log('local_asr_chunk', `${jobId}:${ci + 1}/${chunks.length}:${(ch.start / SAMPLE_RATE).toFixed(1)}-${(ch.end / SAMPLE_RATE).toFixed(1)}s:${Date.now() - ct0}ms:${txt.length}chars:ov=${ch.overlap}`);
+    return { lang: '', text: '', err: res.substring(0, 180) || 'invalid_response' };
+  } catch (_) {
+    return { lang: '', text: '', err: 'npu_exception' };
   }
-  return { ok: true, text: parts.join(''), segs: segs, lang: lang, err: '', chunks: chunks.length };
 }
+
+function decodeCpu(rec: OfflineRecognizer, wav: WavData, ch: PauseChunk): DecodedChunk {
+  // 第三方绑定要求完整缓冲区。单块直接复用，分块用原生切片，避免逐采样的 ArkTS 循环。
+  const samples = ch.start === 0 && ch.end === wav.samples.length ?
+    wav.samples : wav.samples.slice(ch.start, ch.end);
+  const stream: OfflineStream = rec.createStream();
+  stream.acceptWaveform({ samples: samples, sampleRate: SAMPLE_RATE });
+  rec.decode(stream);
+  const result: OfflineRecognizerResult = rec.getResult(stream);
+  return { text: (result.text ?? '').trim(), lang: result.lang ?? '', err: '' };
+}
+
+// NPU 和 CPU 的单块上限不同。已解码前缀和下一块起点必须逐样本对齐。
+function canResume(done: number, original: PauseChunk[], next: PauseChunk[]): boolean {
+  if (done <= 0 || done >= next.length || done >= original.length ||
+    original[done].start !== next[done].start || original[done].overlap !== next[done].overlap) return false;
+  for (let i = 0; i < done; i++) {
+    if (original[i].start !== next[i].start || original[i].end !== next[i].end ||
+      original[i].overlap !== next[i].overlap) return false;
+  }
+  return true;
+}
+
+const RETRY_NPU_MS: number = 60000;
+let npuFailures: number = 0;
+let retryNpuAt: number = 0;
 
 function onTranscribe(msg: JobMsg): void {
-  const t0: number = Date.now();
+  const t0 = Date.now();
   try {
-    const wav: WavData = readWavSamples(msg.path);
-    let out: RunOut | undefined = undefined;
-    let provider: string = 'cpu';
-    if (workerContext !== undefined && npuEligible() && ensureNpu(workerContext)) {
-      const nr: RunOut = runNpu(wav, msg.id);
-      if (nr.ok) {
-        out = nr;
-        provider = 'npu';
-        log('local_asr_provider', `npu:${npuStatus()}`);
+    const wav = readWavSamples(msg.path);
+    const strict = initNpuFlags.split(',').includes('strictnpu');
+    let npu = workerContext !== undefined && npuEligible() && (strict || t0 >= retryNpuAt) && ensureNpu(workerContext);
+    if (!npu && strict) {
+      throw new Error('npu:' + npuFailure);
+    }
+    let chunks = splitPauseChunks(wav.samples, npu ? NPU_CHUNK_LIMIT : CHUNK_LIMIT);
+    const segs: ChunkResult[] = [];
+    let lang = '';
+    let completed = 0;
+    let kept = 0;
+    let rec: OfflineRecognizer | undefined = undefined;
+    while (completed < chunks.length) {
+      const ch = chunks[completed];
+      const ct0 = Date.now();
+      let result: DecodedChunk;
+      if (npu) {
+        result = decodeNpu(wav.samples.subarray(ch.start, ch.end));
+        if (result.err !== '') {
+          if (strict) throw new Error('npu:inference_failed');
+          npuFailures++;
+          if (npuFailures >= 2) retryNpuAt = Date.now() + RETRY_NPU_MS;
+          const cpuChunks = splitPauseChunks(wav.samples, CHUNK_LIMIT);
+          if (canResume(completed, chunks, cpuChunks)) {
+            kept = completed;
+          } else {
+            completed = 0;
+            segs.length = 0;
+            lang = '';
+          }
+          log('local_asr_npu_fallback', `${msg.id}:kept=${kept}:failures=${npuFailures}:${result.err}`);
+          chunks = cpuChunks;
+          npu = false;
+          continue;
+        }
       } else {
-        npuFailure = 'inference_failed';
-        log('local_asr_npu_fallback', `${msg.id}:${nr.err}`);
+        if (rec === undefined) {
+          // NPU 故障时不与已驻留的加速模型争抢资源。短任务不为加线程重建热模型。
+          const automatic = msg.autoThreads === true;
+          const threads = npuLoaded || (automatic && chunks.length - completed < 4) ?
+            1 : cpuLimit(initThreads, automatic, msg.capturing === true);
+          rec = ensureCpu(threads);
+          if (rec === undefined) throw new Error('本地模型未就绪');
+        }
+        result = decodeCpu(rec, wav, ch);
       }
+      if (result.lang !== '') lang = result.lang;
+      if (result.text !== '') {
+        segs.push({ start: chunkStartSec(ch), end: chunkEndSec(ch), text: result.text, lang: result.lang });
+      }
+      completed++;
+      log(npu ? 'local_asr_npu_chunk' : 'local_asr_chunk',
+        `${msg.id}:${completed}/${chunks.length}:${Date.now() - ct0}ms:ov=${ch.overlap}`);
     }
-    if (out === undefined) {
-      if (initNpuFlags.split(',').includes('strictnpu')) {
-        workerPort.postMessage({
-          msgType: 'result', id: msg.id, ok: false, text: '', ms: Date.now() - t0, err: 'npu:' + npuFailure,
-          durMs: wav.durMs, lang: '', segments: [],
-        });
-        return;
-      }
-      const rec: OfflineRecognizer | undefined = ensureCpu();
-      if (rec === undefined) {
-        workerPort.postMessage({
-          msgType: 'result', id: msg.id, ok: false, text: '', ms: Date.now() - t0, err: '本地模型未就绪',
-          durMs: 0, lang: '', segments: [],
-        });
-        return;
-      }
-      out = runCpu(rec, wav, msg.id);
+    if (npu) {
+      npuFailures = 0;
+      retryNpuAt = 0;
+      log('local_asr_provider', `npu:${npuStatus()}`);
     }
-    const res: RunOut = out;
-    log('local_asr_done', `${msg.id}:${(wav.durMs / 1000).toFixed(1)}s:${Date.now() - t0}ms:lang=${res.lang}:chunks=${res.chunks}:src=${provider}`);
+    const provider = npu ? 'npu' : (kept > 0 ? 'npu+cpu' : 'cpu');
+    const text = segs.map((seg: ChunkResult): string => seg.text).join('');
+    const elapsed = Date.now() - t0;
+    log('local_asr_done', `${msg.id}:${wav.durMs}ms:${elapsed}ms:chunks=${completed}:src=${provider}:threads=${npu ? 0 : cpuThreads}`);
     workerPort.postMessage({
-      msgType: 'result', id: msg.id, ok: true, text: res.text, segments: res.segs, ms: Date.now() - t0,
-      err: '', durMs: wav.durMs, lang: res.lang, provider: provider,
+      msgType: 'result', id: msg.id, ok: true, text: text, segments: segs, ms: elapsed,
+      err: '', durMs: wav.durMs, lang: lang, provider: provider, cpuThreads: cpuThreads,
     });
   } catch (e) {
     const err = e as Error;
     log('local_asr_error', err.message);
     workerPort.postMessage({
       msgType: 'result', id: msg.id, ok: false, text: '', segments: [], ms: Date.now() - t0,
-      err: err.message, durMs: 0, lang: '',
+      err: err.message, durMs: 0, lang: '', cpuThreads: cpuThreads,
     });
   }
 }

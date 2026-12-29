@@ -18,6 +18,7 @@ import { ContentLanguage } from '../i18n/ContentLanguage';
 import { recognitionCode } from '../i18n/SpeechLanguage';
 import { SpeechText } from '../i18n/SpeechText';
 import { Runtime } from './Runtime';
+import { cpuLimit } from './AsrBudget';
 import { TIER_SENSE_VOICE } from './ModelTier';
 
 const DOMAIN: number = 0x0001;
@@ -48,6 +49,7 @@ interface LocalResultMsg {
   provider?: string;
   ms: number;
   err: string;
+  cpuThreads?: number;
   durMs: number;
   lang: string;
 }
@@ -80,6 +82,7 @@ export class LocalAsr {
     }
     return LocalAsr.lastProvider !== '' ? LocalAsr.lastProvider : (LocalAsr.activeNpu ? 'NPU' : '');
   }
+  private static activeCpuThreads: number = 0;
   static nextId: number = 1;
   static waiters: LocalWaiter[] = [];
   static idleTimer: number = -1;
@@ -94,7 +97,7 @@ export class LocalAsr {
   private static optsKey(tier: number | undefined, language: string | undefined): string {
     const useTier: number = tier !== undefined && tier > 0 ? tier : Runtime.tier;
     const useLang: string = LocalAsr.resolveLang(language);
-    return `${useTier}:${Runtime.numThreads}:${Runtime.arenaOff ? 1 : 0}:${useLang}:${LocalAsr.modelRevision}`;
+    return `${useTier}:${Runtime.numThreads}:${Runtime.autoAsrThreads}:${Runtime.arenaOff ? 1 : 0}:${useLang}:${LocalAsr.modelRevision}`;
   }
 
   private static resolveTier(tier: number | undefined): number {
@@ -117,8 +120,8 @@ export class LocalAsr {
     if (!LocalAsr.ready || LocalAsr.worker === undefined) {
       return;
     }
-    if (LocalAsr.activeNpu) {
-      return;  // NPU 常驻，不设空闲释放
+    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0) {
+      return;  // 仅纯 NPU 常驻，回退时加载的 CPU 模型随空闲超时一并释放
     }
     LocalAsr.idleTimer = setTimeout(() => {
       LocalAsr.idleTimer = -1;
@@ -213,6 +216,7 @@ export class LocalAsr {
             LocalAsr.armIdle();
           } else if (type === 'result') {
             const r: LocalResultMsg = e.data as LocalResultMsg;
+            LocalAsr.activeCpuThreads = r.cpuThreads ?? 0;
             for (let i = 0; i < LocalAsr.waiters.length; i++) {
               if (LocalAsr.waiters[i].id === r.id) {
                 if (r.ok && r.provider !== undefined) {
@@ -312,6 +316,13 @@ export class LocalAsr {
     const useTier: number = tier;
     const requested: string = useTier === TIER_SENSE_VOICE ? lang : 'zh';
     out.modelTag = useTier === TIER_SENSE_VOICE ? '本地·SenseVoice' : '本地·paraformer-small';
+    const capturing = AppStorage.get<boolean>('recordRunning') === true ||
+      AppStorage.get<boolean>('sleepMonitorOn') === true;
+    // ORT 的线程池随识别器创建。只在两次请求之间降档，不同时保留两个 CPU 模型。
+    if (LocalAsr.activeCpuThreads > 1 && LocalAsr.waiters.length === 0 && !LocalAsr.activeNpu &&
+      cpuLimit(Runtime.numThreads, Runtime.autoAsrThreads, capturing) < LocalAsr.activeCpuThreads) {
+      LocalAsr.reset();
+    }
     const ok: boolean = await LocalAsr.ensure(ctx, tier, lang);
     const w: worker.ThreadWorker | undefined = LocalAsr.worker;
     if (!ok || w === undefined) {
@@ -338,7 +349,8 @@ export class LocalAsr {
         resolve(r);
       }, timeoutMs);
       LocalAsr.waiters.push({ id: id, resolve: resolve, timer: timer });
-      w.postMessage({ msgType: 'transcribe', id: id, path: path });
+      w.postMessage({ msgType: 'transcribe', id: id, path: path, capturing: capturing,
+        autoThreads: Runtime.autoAsrThreads });
     });
     out.elapsedMs = Date.now() - t0;
     if (!res.ok) {
@@ -403,6 +415,7 @@ export class LocalAsr {
     LocalAsr.activeKey = '';
     LocalAsr.activeNpu = false;
     LocalAsr.lastProvider = '';
+    LocalAsr.activeCpuThreads = 0;
     LocalAsr.loading = null;
     LocalAsr.loadingKey = '';
     if (old !== undefined) {

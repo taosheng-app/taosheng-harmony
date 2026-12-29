@@ -305,7 +305,7 @@ export class Settings {
       const p: preferences.Preferences = open(ctx);
       const tier: number = p.getSync(KEY_TIER, DEFAULT_TIER) as number;
       Runtime.tier = tier === TIER_SENSE_VOICE ? TIER_SENSE_VOICE : TIER_SMALL_ZH;
-      Runtime.numThreads = p.getSync(KEY_THREADS, 1) as number;
+      Settings.applyThreads(p.getSync(KEY_THREADS, 0) as number);
       Runtime.arenaOff = p.getSync(KEY_ARENA_OFF, true) as boolean;
       AppFlags.autoStart = p.getSync(KEY_AUTOSTART, true) as boolean;
       AppFlags.autoDigest = p.getSync(KEY_AUTODIGEST, false) as boolean;
@@ -702,8 +702,14 @@ export class Settings {
     Settings.put(ctx, KEY_PAUSE_MIN, AppFlags.pauseMin);
   }
 
+  private static applyThreads(threads: number): void {
+    Runtime.autoAsrThreads = threads === 0;
+    Runtime.numThreads = threads === 2 || threads === 4 ? threads : 1;
+  }
+
   static saveThreads(ctx: common.Context, threads: number): void {
-    Settings.put(ctx, KEY_THREADS, threads);
+    Settings.applyThreads(threads);
+    Settings.put(ctx, KEY_THREADS, Runtime.autoAsrThreads ? 0 : Runtime.numThreads);
   }
 
   static saveArenaOff(ctx: common.Context, off: boolean): void {

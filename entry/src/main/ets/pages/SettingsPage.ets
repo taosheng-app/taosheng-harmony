@@ -994,7 +994,7 @@ export struct SettingsView {
     this.hotwords = Hotwords.display();
     this.hotwordFix = AppFlags.hotwordFix;
     this.tier = Runtime.tier;
-    this.threads = Runtime.numThreads;
+    this.threads = Runtime.autoAsrThreads ? 0 : Runtime.numThreads;
     this.arenaOff = Runtime.arenaOff;
     this.autoStart = AppFlags.autoStart;
     this.autoDigest = AppFlags.autoDigest;
@@ -3343,10 +3343,9 @@ export struct SettingsView {
 
   private cycleThreads(): void {
     const ctx = getContext() as common.UIAbilityContext;
-    this.threads = this.threads === 1 ? 2 : (this.threads === 2 ? 4 : 1);
+    this.threads = this.threads === 0 ? 1 : (this.threads === 1 ? 2 : (this.threads === 2 ? 4 : 0));
     Settings.saveThreads(ctx, this.threads);
-    Runtime.numThreads = this.threads;
-    this.msg = `线程数已改为 ${this.threads}，下次录音生效`;
+    this.msg = UiLanguage.text($r('app.string.ui_threads_saved'));
   }
 
   private rebuildItems(): void {
@@ -3877,10 +3876,12 @@ export struct SettingsView {
         Divider().color(AppColors.line)
         Row({ space: 8 }) {
           Column({ space: 2 }) {
-            Text('线程数').fontSize(13).fontColor(AppColors.text)
-            Text(`当前 ${this.threads}`).fontSize(10).fontColor(AppColors.faint)
+            Text($r('app.string.ui_threads_label')).fontSize(13).fontColor(AppColors.text)
+            Text(this.threads === 0 ? $r('app.string.ui_mode_auto') :
+              UiLanguage.text($r('app.string.ui_threads_limit'), [String(this.threads)]))
+              .fontSize(10).fontColor(AppColors.faint)
           }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          Button('切换').height(30).fontSize(11)
+          Button($r('app.string.ui_threads_change')).height(30).fontSize(11)
             .backgroundColor(AppColors.primarySoft).fontColor(AppColors.primary).borderRadius(15)
             .onClick(() => {
               this.cycleThreads();

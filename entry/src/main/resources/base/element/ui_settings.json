@@ -1,5 +1,9 @@
 {
   "string": [
+    {"name": "ui_threads_label", "value": "CPU 线程"},
+    {"name": "ui_threads_limit", "value": "最多 {0} 个线程"},
+    {"name": "ui_threads_change", "value": "切换"},
+    {"name": "ui_threads_saved", "value": "线程设置已更新，下次录音或转写时生效"},
     {"name": "ui_settings_night_hint", "value": "记录睡眠、鼾声、咳嗽和梦话"},
     {"name": "ui_push_when", "value": "什么时候推"},
     {"name": "ui_minutes_before", "value": "提前 {0} 分钟"},

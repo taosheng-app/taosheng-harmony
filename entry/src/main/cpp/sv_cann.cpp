@@ -1595,28 +1595,35 @@ struct NpuEngine {
             err = "logits_null";
             return false;
         }
-        std::vector<int> toks;
-        if (last.outDt[li] == OH_NN_FLOAT32) {
-            if (outLogits != nullptr) {
-                const size_t need = static_cast<size_t>(valid) * svfe::kVocab;
-                outLogits->resize(need);
-                memcpy(outLogits->data(), ldata, need * sizeof(float));
-            }
-            toks = svfe::CtcGreedy(static_cast<const float *>(ldata), valid, svfe::kVocab, 0);
-        } else if (last.outDt[li] == OH_NN_FLOAT16) {
-            // 只转换前 valid 行（贪心解码只读这些行），避免对 404×25055 全量做 f16→f32。
-            const uint16_t *hp = static_cast<const uint16_t *>(ldata);
-            const size_t need = static_cast<size_t>(valid) * svfe::kVocab;
-            std::vector<float> lf(need);
-            for (size_t k = 0; k < need; k++) {
-                lf[k] = HalfToFloat(hp[k]);
-            }
-            if (outLogits != nullptr) {
-                *outLogits = lf;
-            }
-            toks = svfe::CtcGreedy(lf.data(), valid, svfe::kVocab, 0);
-        } else {
+        const long long tDecode = NowMs();
+        const bool half = last.outDt[li] == OH_NN_FLOAT16;
+        if (!half && last.outDt[li] != OH_NN_FLOAT32) {
             err = std::string("logits_dtype:") + DtName(last.outDt[li]);
+            return false;
+        }
+        const size_t need = static_cast<size_t>(valid) * svfe::kVocab;
+        if (need > bytes / (half ? sizeof(uint16_t) : sizeof(float))) {
+            err = "logits_size";
+            return false;
+        }
+        std::vector<int> toks;
+        std::vector<float> scratch;
+        if (outLogits) outLogits->resize(need);
+        else if (half) scratch.resize(svfe::kVocab);
+        auto row = [&](int t) -> const float * {
+            const size_t offset = static_cast<size_t>(t) * svfe::kVocab;
+            if (!half) {
+                const float *src = static_cast<const float *>(ldata) + offset;
+                if (outLogits) std::copy_n(src, svfe::kVocab, outLogits->data() + offset);
+                return src;
+            }
+            float *dst = outLogits ? outLogits->data() + offset : scratch.data();
+            const uint16_t *src = static_cast<const uint16_t *>(ldata) + offset;
+            for (int k = 0; k < svfe::kVocab; ++k) dst[k] = HalfToFloat(src[k]);
+            return dst;
+        };
+        if (!svfe::CtcGreedy(valid, svfe::kVocab, row, toks)) {
+            err = "logits_invalid";
             return false;
         }
         if (outToks != nullptr) {
@@ -1627,8 +1634,8 @@ struct NpuEngine {
         *outLang = svfe::SenseVoiceLang(tokens, toks);
         const long long total = NowMs() - t0;
         char msbuf[320];
-        snprintf(msbuf, sizeof(msbuf), "sv_npu_transcribe samples=%d frames=%d lfr=%d valid=%d ms=%lld fe=%lld ctc=%lld chunks=%d,%d,%d,%d,%d,%d,%d textLen=%zu lang=%s",
-                 numSamples, nFrames, nLfr, valid, total, tFe - t0, tCtc - tFe, chunkMs[0], chunkMs[1], chunkMs[2], chunkMs[3],
+        snprintf(msbuf, sizeof(msbuf), "sv_npu_transcribe samples=%d frames=%d lfr=%d valid=%d ms=%lld fe=%lld chain=%lld ctc=%lld chunks=%d,%d,%d,%d,%d,%d,%d textLen=%zu lang=%s",
+                 numSamples, nFrames, nLfr, valid, total, tFe - t0, tDecode - tFe, tCtc - tDecode, chunkMs[0], chunkMs[1], chunkMs[2], chunkMs[3],
                  chunkMs[4], chunkMs[5], chunkMs[6], outText->size(), outLang->c_str());
         LogI(msbuf);
         return true;
@@ -2466,30 +2473,35 @@ napi_value NpuTranscribeNapi(napi_env env, napi_callback_info info)
     if (napi_is_typedarray(env, args[0], &isTa) != napi_ok || !isTa) {
         return MakeString(env, "ERR\tnot_typedarray");
     }
+    // 部分 ArkTS 运行时的 typedarray_info 长度是字节数。以视图自身的元素数为准，
+    // 不能按整个 ArrayBuffer 推算，否则分段的第一块会读到后续音频。
+    napi_value sizeValue = nullptr;
+    uint32_t count = 0;
+    if (napi_get_named_property(env, args[0], "length", &sizeValue) != napi_ok || !sizeValue ||
+        napi_get_value_uint32(env, sizeValue, &count) != napi_ok) {
+        return MakeString(env, "ERR\tsamples_length");
+    }
     napi_typedarray_type type;
-    size_t length = 0;
+    size_t reported = 0;
     void *data = nullptr;
     napi_value ab = nullptr;
     size_t byteOffset = 0;
-    if (napi_get_typedarray_info(env, args[0], &type, &length, &data, &ab, &byteOffset) != napi_ok) {
+    if (napi_get_typedarray_info(env, args[0], &type, &reported, &data, &ab, &byteOffset) != napi_ok) {
         return MakeString(env, "ERR\ttypedarray_info");
     }
     if (type != napi_float32_array || data == nullptr) {
         return MakeString(env, "ERR\tsamples_not_float32");
     }
-    // HarmonyOS napi_get_typedarray_info 返回的 length/byteOffset 语义按字节处理更稳妥：
-    // 以底层 ArrayBuffer 的 byteLength 反推 Float32 元素个数，避免越界读入相邻内存。
     void *abData = nullptr;
     size_t abBytes = 0;
-    if (ab == nullptr || napi_get_arraybuffer_info(env, ab, &abData, &abBytes) != napi_ok || abBytes <= byteOffset) {
+    if (ab == nullptr || napi_get_arraybuffer_info(env, ab, &abData, &abBytes) != napi_ok || !abData ||
+        !svfe::ValidView(abBytes, byteOffset, count, reported)) {
         return MakeString(env, "ERR\tsamples_ab");
     }
-    size_t count = (abBytes - byteOffset) / sizeof(float);
-    if (count == 0) {
-        return MakeString(env, "ERR\tempty_samples");
-    }
-    std::vector<float> samples(static_cast<const float *>(data), static_cast<const float *>(data) + count);
-    return MakeString(env, NpuTranscribe(env, samples.data(), static_cast<int>(samples.size())));
+    // 同步调用只借用当前视图，偏移量仅应用一次。
+    auto *start = static_cast<uint8_t *>(abData) + byteOffset;
+    if (data != start && data != abData) return MakeString(env, "ERR\tsamples_pointer");
+    return MakeString(env, NpuTranscribe(env, reinterpret_cast<const float *>(start), static_cast<int>(count)));
 }
 
 napi_value NpuDeviceNapi(napi_env env, napi_callback_info)

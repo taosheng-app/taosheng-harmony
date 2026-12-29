@@ -1,5 +1,9 @@
 {
   "string": [
+    {"name": "ui_threads_label", "value": "CPU 執行緒"},
+    {"name": "ui_threads_limit", "value": "最多 {0} 個執行緒"},
+    {"name": "ui_threads_change", "value": "切換"},
+    {"name": "ui_threads_saved", "value": "執行緒設定已更新，下次錄音或轉寫時生效"},
     {"name": "ui_settings_night_hint", "value": "記錄睡眠、鼾聲、咳嗽和夢話"},
     {"name": "ui_push_when", "value": "什麼時候推"},
     {"name": "ui_minutes_before", "value": "提前 {0} 分鐘"},

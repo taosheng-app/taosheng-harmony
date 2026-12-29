@@ -16,6 +16,9 @@
 #include <string>
 #include <vector>
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include "sv_npu_data.h"
 
 namespace svfe {
@@ -32,6 +35,13 @@ constexpr int kFeatDim = 560;
 constexpr int kMaxLfrFrames = 400;
 constexpr int kVocab = 25055;
 constexpr float kPi = 3.14159265358979323846f;
+
+inline bool ValidView(size_t bytes, size_t offset, size_t length, size_t reported)
+{
+    return length > 0 && length <= INT32_MAX && offset % sizeof(float) == 0 &&
+           offset <= bytes && length <= (bytes - offset) / sizeof(float) &&
+           (reported == length || reported == length * sizeof(float));
+}
 
 struct MelBank {
     int first;
@@ -89,51 +99,52 @@ inline const FrontendTables &Tables()
 }
 
 /** 512 点基 2 复数 FFT（输入实序列 512，输出完整 re/im；double 运算降低舍入误差）。 */
-inline void Fft512(const double *in, double *re, double *im)
-{
-    double aRe[kFftSize];
-    double aIm[kFftSize];
-    for (int i = 0; i < kFftSize; i++) {
-        aRe[i] = in[i];
-        aIm[i] = 0.0;
-    }
-    // bit reversal
-    for (int i = 1, j = 0; i < kFftSize; i++) {
-        int bit = kFftSize >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
+struct FftPlan {
+    uint16_t reverse[kFftSize]{};
+    double real[kFftSize]{};
+    double imag[kFftSize]{};
+
+    FftPlan()
+    {
+        for (int i = 0; i < kFftSize; ++i) {
+            for (int bit = 1; bit < kFftSize; bit <<= 1) {
+                reverse[i] = (reverse[i] << 1) | ((i & bit) != 0);
+            }
         }
-        j ^= bit;
-        if (i < j) {
-            std::swap(aRe[i], aRe[j]);
-            std::swap(aIm[i], aIm[j]);
-        }
-    }
-    for (int len = 2; len <= kFftSize; len <<= 1) {
-        double ang = -2.0 * 3.14159265358979323846 / static_cast<double>(len);
-        double wRe = std::cos(ang);
-        double wIm = std::sin(ang);
-        for (int i = 0; i < kFftSize; i += len) {
-            double curRe = 1.0;
-            double curIm = 0.0;
-            for (int j = 0; j < len / 2; j++) {
-                int u = i + j;
-                int v = u + len / 2;
-                double tRe = aRe[v] * curRe - aIm[v] * curIm;
-                double tIm = aRe[v] * curIm + aIm[v] * curRe;
-                aRe[v] = aRe[u] - tRe;
-                aIm[v] = aIm[u] - tIm;
-                aRe[u] += tRe;
-                aIm[u] += tIm;
-                double nextRe = curRe * wRe - curIm * wIm;
-                curIm = curRe * wIm + curIm * wRe;
-                curRe = nextRe;
+        // 层内所有蝶形组共用相同的系数。保持原 double 递推顺序，不引入近似三角函数。
+        for (int half = 1; half < kFftSize; half *= 2) {
+            const double angle = -3.14159265358979323846 / half;
+            const double wr = std::cos(angle), wi = std::sin(angle);
+            double a = 1.0, b = 0.0;
+            for (int i = half; i < 2 * half; ++i) {
+                real[i] = a;
+                imag[i] = b;
+                const double next = a * wr - b * wi;
+                b = a * wi + b * wr;
+                a = next;
             }
         }
     }
-    for (int i = 0; i < kFftSize; i++) {
-        re[i] = aRe[i];
-        im[i] = aIm[i];
+};
+
+inline void Fft512(const double *in, double *re, double *im)
+{
+    static const FftPlan plan;
+    for (int i = 0; i < kFftSize; ++i) re[i] = in[plan.reverse[i]];
+    std::fill_n(im, kFftSize, 0.0);
+    for (int half = 1; half < kFftSize; half *= 2) {
+        for (int base = 0; base < kFftSize; base += 2 * half) {
+            for (int j = 0; j < half; ++j) {
+                const int u = base + j, v = u + half;
+                const double a = plan.real[half + j], b = plan.imag[half + j];
+                const double x = re[v] * a - im[v] * b;
+                const double y = re[v] * b + im[v] * a;
+                re[v] = re[u] - x;
+                im[v] = im[u] - y;
+                re[u] += x;
+                im[u] += y;
+            }
+        }
     }
 }
 
@@ -308,33 +319,47 @@ inline std::string TrimAscii(const std::string &s)
     return s.substr(b, e - b);
 }
 
-/**
- * CTC 贪心解码：logits 布局 [maxFrames][vocab] float32，仅处理前 validFrames 帧。
- * 返回完整 token id 序列（含前 4 个特殊 token）。
- */
-inline std::vector<int> CtcGreedy(const float *logits, int validFrames, int vocab, int blank = 0)
+// 先并行求最大值再取首个相同位置，保留原有同分、正负零规则。
+// 非有限值表示这次输出不可用，交给上层重试，不能当作静音。
+inline int BestToken(const float *row, int size)
 {
-    std::vector<int> toks;
-    int prev = -1;
-    for (int t = 0; t < validFrames; t++) {
-        const float *row = logits + static_cast<size_t>(t) * vocab;
-        int best = 0;
-        float bestVal = row[0];
-        for (int v = 1; v < vocab; v++) {
-            float x = row[v];
-            if (x > bestVal) {
-                bestVal = x;
-                best = v;
-            }
-        }
-        if (best != prev) {
-            if (best != blank) {
-                toks.push_back(best);
-            }
-            prev = best;
-        }
+    if (size <= 0) return -1;
+    int i = 0;
+    float peak = row[0];
+#if defined(__aarch64__)
+    float32x4_t maxima = vdupq_n_f32(peak);
+    uint32x4_t magnitudes = vdupq_n_u32(0);
+    for (; i <= size - 4; i += 4) {
+        const float32x4_t scores = vld1q_f32(row + i);
+        maxima = vmaxq_f32(maxima, scores);
+        magnitudes = vmaxq_u32(magnitudes, vreinterpretq_u32_f32(vabsq_f32(scores)));
     }
-    return toks;
+    if (vmaxvq_u32(magnitudes) >= 0x7f800000u) return -1;
+    peak = vmaxvq_f32(maxima);
+#endif
+    for (; i < size; ++i) {
+        if (!std::isfinite(row[i])) return -1;
+        peak = std::max(peak, row[i]);
+    }
+    return static_cast<int>(std::find(row, row + size, peak) - row);
+}
+
+// 按行读取有效帧。半精度输出只需暂存一行，测试时仍可保留完整 logits。
+template<class ReadRow>
+inline bool CtcGreedy(int validFrames, int vocab, ReadRow readRow, std::vector<int> &tokens)
+{
+    tokens.clear();
+    int prev = -1;
+    for (int t = 0; t < validFrames; ++t) {
+        const int best = BestToken(readRow(t), vocab);
+        if (best < 0 || best >= vocab) {
+            tokens.clear();
+            return false;
+        }
+        if (best != prev && best != 0) tokens.push_back(best);
+        prev = best;
+    }
+    return true;
 }
 
 inline std::string TokenText(const std::vector<std::string> &tokens, int id)

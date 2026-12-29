@@ -12,6 +12,8 @@ export class Runtime {
   static tier: number = 15;
   /** 推理线程数。 */
   static numThreads: number = 1;
+  /** 仅未手动配置线程数的长文件可在充电时使用额外一条 CPU 推理线程。 */
+  static autoAsrThreads: boolean = false;
   /** 是否关闭 ORT CPU arena / mem pattern（默认 true，见 decision.md）。 */
   static arenaOff: boolean = true;
   /** 调试钩子：--ps tier N 强制切档并落盘（0=不强制）。 */

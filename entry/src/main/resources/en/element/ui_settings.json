@@ -1,5 +1,9 @@
 {
   "string": [
+    {"name": "ui_threads_label", "value": "CPU threads"},
+    {"name": "ui_threads_limit", "value": "Up to {0}"},
+    {"name": "ui_threads_change", "value": "Change"},
+    {"name": "ui_threads_saved", "value": "Thread settings apply to the next recording or transcription."},
     {"name": "ui_settings_night_hint", "value": "Sleep, snoring, coughing and sleep talk"},
     {"name": "ui_push_when", "value": "Delivery schedule"},
     {"name": "ui_minutes_before", "value": "{0} min before"},
