@@ -31,6 +31,7 @@ import { savedLive } from '../core/devices/LiveLedger';
 import { RecorderHub } from '../core/devices/RecorderHub';
 import { recoverCard } from '../core/devices/CardQueue';
 import { recorderLabel } from '../core/devices/Discovery';
+import { JOB_PAGE } from '../core/PendingDatabase';
 import { SegmentStore, PendingJob, SegFile, TranscriptRow } from '../core/SegmentStore';
 import { LineActions } from '../core/LineActions';
 import { SegmentSpoolWriter } from '../core/SegmentSpool';
@@ -818,6 +819,7 @@ export struct RecordView {
   private hbSeq: number = 0;
   private lastHbAt: number = 0;
   private pending: PendingJob[] = [];
+  private windowRevision: number = -1;
   /** 当前是否在转写（pumpUploads 生命周期），供首页主卡显示真实「正在转写录音…」。 */
   @State uploading: boolean = false;
   private pumpTimer: number = -1;
@@ -932,8 +934,7 @@ export struct RecordView {
     } catch (eSpoolInit) {
       log('spool_recover_init_error', `${eSpoolInit}`);
     }
-    this.pending = SegmentStore.loadPending(ctx);
-    this.pendingCount = this.pending.length;
+    this.reloadWindow(ctx);
     if (this.pending.length > 0) {
       setTimeout(() => {
         this.pumpUploads();
@@ -1562,7 +1563,7 @@ export struct RecordView {
   }
 
   private onEnvRestore(): void {
-    if (this.active && this.pending.length > 0) {
+    if (this.active) {
       this.pumpUploads();
     }
   }
@@ -4372,10 +4373,14 @@ export struct RecordView {
         spkScore: 0, overlap: false, peakDb: f.peakDb, cardKind: m.card?.kind,
         night: this.sleeping && AppFlags.nightParallel,
       };
-      this.pending.push(job);
-      this.pendingCount = this.pending.length;
-      const pendingSaved: boolean = SegmentStore.savePending(ctx, this.pending);
+      const currentWindow = this.windowRevision === SegmentStore.revision;
+      const pendingSaved: boolean = SegmentStore.appendJob(ctx, job);
       if (pendingSaved) {
+        if (currentWindow) {
+          if (this.pendingCount === this.pending.length && this.pendingCount < JOB_PAGE) this.pending.push(job);
+          this.pendingCount++;
+          this.windowRevision = SegmentStore.revision;
+        }
         if (m.card) {
           try { savedLive(ctx, m.card, m.samples.length); } catch (_) { log('live_coverage_pending', 1); }
         }
@@ -4572,8 +4577,9 @@ export struct RecordView {
     const ctx = getContext() as common.UIAbilityContext;
     if (action.startsWith('speaker:')) {
       const id = action.substring(8);
-      if (!PlaybackReview.queue(ctx, id.substring(0, 10), id, this.pending)) return false;
-      this.pendingCount = this.pending.length;
+      const all = SegmentStore.loadPending(ctx);
+      if (!SegmentStore.pendingReadable(ctx) || !PlaybackReview.queue(ctx, id.substring(0, 10), id, all)) return false;
+      this.reloadWindow(ctx);
       this.pumpUploads();
       return true;
     }
@@ -4595,20 +4601,18 @@ export struct RecordView {
     const retryId: string = /^retry-import-\d{13,15}$/.test(action) ? action.slice(13) : '';
     if (action === 'retry' || retryId) {
       try {
-        this.pending = AsrQueue.retryFailed(ctx, this.pending, retryId);
+        const all = SegmentStore.loadPending(ctx);
+        if (!SegmentStore.pendingReadable(ctx)) return false;
+        AsrQueue.retryFailed(ctx, all, retryId);
+        this.reloadWindow(ctx);
       } catch (e) {
         return false;
       }
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
     } else if (action === 'reload' || action === 'import') {
-      const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
-      if (!SegmentStore.pendingReadable(ctx)) {
-        return false;
-      }
-      this.pending = jobs;
+      if (!this.reloadWindow(ctx)) return false;
     }
-    this.pendingCount = this.pending.length;
     if (action === 'import' || retryId) {
       // 手动和自动导入都必须尊重上传网络限制。不能误触发「强制现在转写」。
       this.pumpUploads();
@@ -4625,6 +4629,12 @@ export struct RecordView {
     if (this.uploading) {
       return;
     }
+    if (this.windowRevision !== SegmentStore.revision || (!this.pending.length && this.pendingCount > 0)) {
+      if (!this.reloadWindow(getContext() as common.UIAbilityContext)) {
+        Runtime.asrRunning = false;
+        return;
+      }
+    }
     if (this.pending.length === 0) {
       this.recovery.window.drained();
       Runtime.asrRunning = false;
@@ -4636,7 +4646,7 @@ export struct RecordView {
     Runtime.asrRunning = true;
     Runtime.asrLastErr = '';
     Runtime.asrRunDone = 0;
-    Runtime.asrRunTotal = this.pending.length;
+    Runtime.asrRunTotal = this.pendingCount;
     try {
       await this.transcribeNext(getContext() as common.UIAbilityContext, ignoreIntervalWait);
     } catch (e) {
@@ -4646,6 +4656,7 @@ export struct RecordView {
       this.asrLastErr = this.asrStatus;
       Runtime.asrLastErr = this.asrLastErr;
       Runtime.asrRunning = false;
+      this.windowRevision = -1;
       log('asr_queue_interrupted', 1);
     } finally {
       this.uploading = false;
@@ -4654,11 +4665,31 @@ export struct RecordView {
     }
   }
 
-  private saveAsrQueue(ctx: common.UIAbilityContext): void {
-    this.pendingCount = this.pending.length;
-    if (!SegmentStore.savePending(ctx, this.pending)) {
-      throw new Error('pending_save_failed');
+  private reloadWindow(ctx: common.UIAbilityContext): boolean {
+    this.windowRevision = -1;
+    const count = SegmentStore.pendingCount(ctx);
+    if (count < 0) return false;
+    const page = SegmentStore.page(ctx, 0);
+    if (!SegmentStore.pendingReadable(ctx) || (count > 0 && !page.length)) return false;
+    this.pending = page;
+    this.pendingCount = count;
+    this.windowRevision = SegmentStore.revision;
+    return true;
+  }
+
+  private finishJob(ctx: common.UIAbilityContext, job: PendingJob, remove: boolean): void {
+    const currentWindow = this.windowRevision === SegmentStore.revision;
+    SegmentStore.commitJob(ctx, job, remove);
+    if (!currentWindow) {
+      this.reloadWindow(ctx);
+      return;
     }
+    this.windowRevision = SegmentStore.revision;
+    if (remove) {
+      AsrQueue.remove(this.pending, job);
+      this.pendingCount = Math.max(0, this.pendingCount - 1);
+    }
+    if (this.pending.length === 0 && this.pendingCount > 0) this.reloadWindow(ctx);
   }
 
   private async transcribeNext(ctx: common.UIAbilityContext, ignoreIntervalWait: boolean): Promise<void> {
@@ -4669,7 +4700,7 @@ export struct RecordView {
     // #239 环境声音：转写前逐段判定（不影响正常说话；只有开关打开且模型就绪才分析）。
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
-      if (!AsrQueue.selectReady(this.pending, AsrRouter.current(),
+      if (!AsrQueue.selectWindow(ctx, this.pending, this.pendingCount, AsrRouter.current(),
         (provider: string): boolean => provider === 'official' || AsrRouter.ready(ctx, provider), false, eligible)) {
         if (this.pending.some((item: PendingJob) => !eligible(AsrRouter.resolve(item.source), item))) {
           this.asrStatus = UiLanguage.text($r('app.string.ui_ar_deferred'));
@@ -4678,16 +4709,23 @@ export struct RecordView {
         return;
       }
       const checking: PendingJob = this.pending[0];
+      if (!fileIo.accessSync(checking.path)) {
+        this.finishJob(ctx, checking, true);
+        continue;
+      }
       if (checking.importId || checking.cardKind) {
         break;
       }
       const pre = await EnvSound.beforeTranscribe(ctx, checking);
+      if (!SegmentStore.database?.has(ctx, checking)) {
+        if (!this.reloadWindow(ctx)) throw new Error('pending_read_failed');
+        continue;
+      }
       if (pre.skip) {
-        AsrQueue.remove(this.pending, checking);
+        this.finishJob(ctx, checking, true);
         this.asrLastErr = '';
         this.asrStatus = `已跳过转写：${pre.reason !== '' ? pre.reason : '疑似影视'}`;
         log('env_skip_transcribe', `${checking.id}:${pre.verdict}:${pre.reason}:${pre.tags.join('+')}`);
-        this.saveAsrQueue(ctx);
         this.syncHeroProgress();
         continue;
       }
@@ -4712,13 +4750,13 @@ export struct RecordView {
     const useLocal = gate === ASR_GATE_WIFI && automaticJob(job) && localPolicy(source);
     if (gate !== ASR_GATE_OK && !useLocal) {
       // 普通录音尚未到批次时间，用户选中的文件可以先转。仅挑当前网络允许的导入，避免两头来回调度。
-      if (gate === ASR_GATE_WAIT && AsrQueue.selectReady(this.pending, AsrRouter.current(),
+      if (gate === ASR_GATE_WAIT && AsrQueue.selectWindow(ctx, this.pending, this.pendingCount, AsrRouter.current(),
         (provider: string): boolean => AsrRouter.ready(ctx, provider) &&
           AsrSchedule.gate(Date.now(), true, provider, true) === ASR_GATE_OK, true, eligible)) {
         return this.transcribeNext(ctx, ignoreIntervalWait);
       }
       // 仅云端需要等 Wi-Fi，不能让其它已选本机的导入跟着等。
-      if (gate === ASR_GATE_WIFI && AsrQueue.selectReady(this.pending, AsrRouter.current(),
+      if (gate === ASR_GATE_WIFI && AsrQueue.selectWindow(ctx, this.pending, this.pendingCount, AsrRouter.current(),
         (provider: string): boolean => AsrRouter.isLocal(provider))) {
         return this.transcribeNext(ctx, ignoreIntervalWait);
       }
@@ -4732,12 +4770,12 @@ export struct RecordView {
     log('asr_upload_start', job.id);
     const idle = !manual && !ignoreIntervalWait && !power.isActive() && !this.isCharging();
     const outcome = await this.recovery.run(ctx, job, source, gate === ASR_GATE_WIFI, idle,
-      (): boolean => AsrQueue.indexOf(this.pending, job) >= 0 && this.pumpTimer !== -1);
+      (): boolean => this.pumpTimer !== -1 && SegmentStore.database?.has(ctx, job) === true);
     if (!outcome.result) {
       this.asrStatus = outcome.waiting ?? UiLanguage.text($r('app.string.ui_ar_deferred'));
       Runtime.asrRunning = false;
       // 已指定为本机的导入不能被等待云端或等待锁屏批次的自动任务挡住。
-      if (AsrQueue.selectReady(this.pending, AsrRouter.current(),
+      if (AsrQueue.selectWindow(ctx, this.pending, this.pendingCount, AsrRouter.current(),
         (provider: string): boolean => AsrRouter.isLocal(provider), true)) {
         return this.transcribeNext(ctx, ignoreIntervalWait);
       }
@@ -4746,16 +4784,22 @@ export struct RecordView {
     const res: AsrResult = outcome.result;
     log('asr_done_src', `${job.id}:${res.source}:${res.ok ? 1 : 0}:${res.elapsedMs}ms:${res.segments.length}seg`);
     const index: number = AsrQueue.indexOf(this.pending, job);
-    if (index < 0) {
+    if (!SegmentStore.database?.has(ctx, job)) {
       // 用户已移除这条任务，忽略迟到的结果。
+      this.reloadWindow(ctx);
       Runtime.asrRunning = false;
       return;
     }
     if (res.ok) {
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
-      await this.writeSegmentResult(ctx, job, res, true);
-      AsrQueue.remove(this.pending, job);
+      await this.writeSegmentResult(ctx, job, res, true, true);
+      if (!SegmentStore.database?.has(ctx, job)) {
+        this.reloadWindow(ctx);
+        Runtime.asrRunning = false;
+        return;
+      }
+      this.finishJob(ctx, job, true);
       const audioSec: number = res.durationMs / 1000;
       const speed: number = audioSec > 0 && res.elapsedMs > 0 ? audioSec / (res.elapsedMs / 1000) : 0;
       this.asrStatus = `已转写 ${res.segments.length} 句 / ${res.elapsedMs}ms` +
@@ -4775,7 +4819,7 @@ export struct RecordView {
       }
       log('asr_upload_ok', `${job.id}:${res.segments.length}:${res.elapsedMs}:${speed.toFixed(2)}`);
     } else {
-      const failed: PendingJob = this.pending[index];
+      const failed: PendingJob = index >= 0 ? this.pending[index] : job;
       failed.attempts += 1;
       Runtime.asrLastErr = res.err.length > 60 ? res.err.substring(0, 60) : res.err;
       log('asr_upload_fail', `${job.id}:${failed.attempts}:chars=${res.err.length}`);
@@ -4785,17 +4829,18 @@ export struct RecordView {
         if (!SegmentStore.appendFailed(ctx, failed, res.err)) {
           this.asrStatus = '无法写入失败记录，录音仍在转写队列';
           Runtime.asrRunning = false;
-          this.saveAsrQueue(ctx);
+          this.finishJob(ctx, failed, false);
           return;
         }
-        AsrQueue.remove(this.pending, failed);
+        this.finishJob(ctx, failed, true);
         this.asrStatus = '该段转写失败已跳过（可手动重试）';
+      } else {
+        this.finishJob(ctx, failed, false);
       }
     }
-    this.saveAsrQueue(ctx);
     if (job.importId) {
       ImportManager.touch();
-      if (!this.pending.some((item: PendingJob): boolean => item.importId === job.importId)) {
+      if (SegmentStore.database?.count(ctx, job.importId) === 0) {
         ImportNotes.tick(ctx);
       }
     }
@@ -4827,7 +4872,7 @@ export struct RecordView {
    * 主线程现在只做「拿结论写一行」。persist=false 只算不落盘（供 diarfile 自测）。
    */
   private async writeSegmentResult(ctx: common.UIAbilityContext, job: PendingJob, res: AsrResult,
-    persist: boolean): Promise<void> {
+    persist: boolean, queued: boolean = false): Promise<void> {
     const n: number = res.segments.length;
     if (n === 0) {
       // #250 本地识别纯静音/环境声会成功返回空文字：直接结束，不启动说话人分析也不落空行。
@@ -4904,13 +4949,15 @@ export struct RecordView {
     if (!job.cardKind || job.path.includes('live-')) {
       applyPlayback(job, joined, res.durationMs);
     }
-    if (persist && job.importId) {
-      SegmentStore.appendImported(ctx, job, joined);
+    if (persist && queued) {
+      if (!SegmentStore.database?.has(ctx, job)) return;
+      const current = this.windowRevision === SegmentStore.revision;
+      SegmentStore.appendResult(ctx, job, joined);
+      if (current) this.windowRevision = SegmentStore.revision;
+      if (!job.importId && !job.cardKind) this.pushCloudLines(job.startMs, res.segments, whos);
     } else if (persist) {
-      for (let i = 0; i < joined.length; i++) {
-        SegmentStore.appendTranscript(ctx, joined[i]);
-      }
-      if (!job.cardKind) this.pushCloudLines(job.startMs, res.segments, whos);
+      // 离线管线自测只写入自测日，不占用用户的队列。
+      for (const row of joined) SegmentStore.appendTranscript(ctx, row);
     }
     log('asr_diar_ok', `${job.id}:${n}:${sr.speakers}:${sr.hasTurns ? 1 : 0}:${sr.ms}ms`);
   }
@@ -5814,8 +5861,7 @@ export struct RecordView {
         try {
           const recNow: number = SegmentStore.recoverSpool(ctx);
           if (recNow > 0) {
-            this.pending = SegmentStore.loadPending(ctx);
-            this.pendingCount = this.pending.length;
+            this.reloadWindow(ctx);
             log('spool_recovered_start', recNow);
             setTimeout(() => {
               this.pumpUploads();
@@ -6275,11 +6321,8 @@ export struct RecordView {
 
   /** 定时整理前待转写段的起始时间：交给 DigestReadiness 判断邻近是否还有没转完的录音（对齐 unfinishedSegments）。 */
   private digestPendingStarts(): number[] {
-    const out: number[] = [];
-    for (let i = 0; i < this.pending.length; i++) {
-      out.push(this.pending[i].startMs);
-    }
-    return out;
+    const ctx = getContext() as common.UIAbilityContext;
+    return SegmentStore.database?.starts(ctx) ?? [];
   }
 
   /** 区分「密钥/额度等需要人处理」与「网络/超时/格式等可自动重试」（对齐原版 Retryable vs NeedsUser）。 */
@@ -6300,11 +6343,11 @@ export struct RecordView {
    *  - 一直把当前能转的队列转完；遇到断网/失败/门控则停下，已有转写文本照常整理。
    */
   private async drainTranscribeForDigest(): Promise<void> {
-    if (this.pending.length === 0) {
+    if (this.pendingCount === 0) {
       return;
     }
     let done: number = 0;
-    for (let round = 0; round < 30 && this.pending.length > 0; round++) {
+    for (let round = 0; round < 30 && this.pendingCount > 0; round++) {
       if (this.uploading) {
         let waited: number = 0;
         while (this.uploading && waited < 60000) {
@@ -6318,9 +6361,9 @@ export struct RecordView {
         }
         continue;
       }
-      const before: number = this.pending.length;
+      const before: number = this.pendingCount;
       await this.pumpUploads(true);
-      const after: number = this.pending.length;
+      const after: number = this.pendingCount;
       if (after < before) {
         done += before - after;
       }
@@ -6329,7 +6372,7 @@ export struct RecordView {
         break;
       }
     }
-    log('auto_digest_transcribe', `${done}:${this.pending.length}`);
+    log('auto_digest_transcribe', `${done}:${this.pendingCount}`);
   }
 
   /**

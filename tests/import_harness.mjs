@@ -49,7 +49,7 @@ export function harness() {
     appendLine: (p, line) => write(p, (files.get(p) || '') + line + '\n')
   }
   const env = {
-    ...rules, fileIo: io, AtomicFile, hilog: { info() {} }, files, hooks, write, dirs,
+    ...rules, JOB_PAGE:128, fileIo: io, AtomicFile, hilog: { info() {} }, files, hooks, write, dirs,
     AppFlags: { asrSource: 'local', asrWifiOnly: true, asrRealtime: true },
     Runtime: { asrHook: action => { hooks.push(action); return true } },
     AppStorage: { setOrCreate: (key, v) => states.set(key, v), get: key => states.get(key) },

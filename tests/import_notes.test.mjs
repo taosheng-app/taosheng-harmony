@@ -36,7 +36,7 @@ function scenario() {
     util:{TextEncoder:{create:()=>({encodeInto: s=>new TextEncoder().encode(s)})}},
     KIND_NORMAL: 'Normal', KIND_TRAINING:'Training', KIND_CALL:'Call', KIND_MEETING:'Meeting', Stars })
   for (const [module, names] of Object.entries({
-    TopicDigest:['TopicDigest','fieldsOf'], AudioProtection:['AudioProtection'],
+    'recordings/RecordingFile':['recordingFile'], TopicDigest:['TopicDigest','fieldsOf'], AudioProtection:['AudioProtection'],
     'imports/NotesFingerprint':['notesFingerprint'],
     'imports/ImportRecords':['ImportRecords','groupId','settled'],
     'imports/ImportNotes':['ImportNotes'],

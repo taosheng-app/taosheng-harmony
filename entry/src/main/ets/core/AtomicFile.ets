@@ -143,14 +143,14 @@ export class AtomicFile {
   static appendLine(path: string, line: string): void {
     let needLf: boolean = false;
     try {
-      if (exists(path)) {
+      if (fileIo.accessSync(path)) {
         const st = fileIo.statSync(path);
         if (st.size > 0) {
           const rp: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
           try {
             const one: ArrayBuffer = new ArrayBuffer(1);
-            fileIo.lseek(rp.fd, st.size - 1, fileIo.WhenceType.SEEK_SET);
-            fileIo.readSync(rp.fd, one);
+            if (fileIo.lseek(rp.fd, st.size - 1, fileIo.WhenceType.SEEK_SET) !== st.size - 1 ||
+              fileIo.readSync(rp.fd, one) !== 1) throw new Error('short_read');
             needLf = new Uint8Array(one)[0] !== 0x0A;
           } finally {
             fileIo.closeSync(rp);
@@ -158,7 +158,7 @@ export class AtomicFile {
         }
       }
     } catch (e) {
-      needLf = false;
+      throw new Error('atomic_tail_unreadable');
     }
     const text: string = `${needLf ? '\n' : ''}${line}\n`;
     const data: ArrayBuffer = AtomicFile.encodeUtf8(text);
@@ -219,6 +219,7 @@ export class AtomicFile {
   }
 
   static decodeUtf8(buf: ArrayBuffer): string {
+    // 多字节字符短写时，不能吞掉下一行的换行符或 JSON 开头。
     const u8: Uint8Array = new Uint8Array(buf);
     let out: string = '';
     let i: number = 0;
@@ -228,13 +229,17 @@ export class AtomicFile {
       if (b < 0x80) {
         cp = b;
         i += 1;
-      } else if (b >= 0xC0 && b < 0xE0 && i + 1 < u8.length) {
+      } else if (b >= 0xC2 && b < 0xE0 && i + 1 < u8.length && (u8[i + 1] & 0xC0) === 0x80) {
         cp = ((b & 0x1F) << 6) | (u8[i + 1] & 0x3F);
         i += 2;
-      } else if (b >= 0xE0 && b < 0xF0 && i + 2 < u8.length) {
+      } else if (b >= 0xE0 && b < 0xF0 && i + 2 < u8.length &&
+        (u8[i + 1] & 0xC0) === 0x80 && (u8[i + 2] & 0xC0) === 0x80 &&
+        (b !== 0xE0 || u8[i + 1] >= 0xA0) && (b !== 0xED || u8[i + 1] < 0xA0)) {
         cp = ((b & 0x0F) << 12) | ((u8[i + 1] & 0x3F) << 6) | (u8[i + 2] & 0x3F);
         i += 3;
-      } else if (b >= 0xF0 && i + 3 < u8.length) {
+      } else if (b >= 0xF0 && b <= 0xF4 && i + 3 < u8.length &&
+        (u8[i + 1] & 0xC0) === 0x80 && (u8[i + 2] & 0xC0) === 0x80 && (u8[i + 3] & 0xC0) === 0x80 &&
+        (b !== 0xF0 || u8[i + 1] >= 0x90) && (b !== 0xF4 || u8[i + 1] < 0x90)) {
         cp = ((b & 0x07) << 18) | ((u8[i + 1] & 0x3F) << 12) | ((u8[i + 2] & 0x3F) << 6) | (u8[i + 3] & 0x3F);
         i += 4;
       } else {

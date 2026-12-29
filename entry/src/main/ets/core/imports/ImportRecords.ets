@@ -57,27 +57,24 @@ export class ImportRecords {
     const index = new Map<string, ImportProgress>();
     const out: ImportProgress[] = [];
     const pending = new Set<string>();
-    const path = `${ctx.filesDir}/asr_pending.json`;
-    const raw = AtomicFile.readText(path);
-    if (!raw.trim() && (fileIo.accessSync(path) || fileIo.accessSync(path + '.bak'))) {
-      throw new Error('import_unreadable');
-    }
-    const queue = JSON.parse(raw || '[]') as PendingJob[];
-    if (!Array.isArray(queue)) {
-      throw new Error('import_unreadable');
+    const origins = SegmentStore.database ? SegmentStore.database.imports(ctx) : new Map<string, string>();
+    if (!SegmentStore.database) {
+      const jobs = SegmentStore.loadPending(ctx);
+      if (!SegmentStore.pendingReadable(ctx)) throw new Error('import_unreadable');
+      for (const job of jobs) origins.set(job.id, job.importId ?? '');
     }
     for (const entry of all) {
       const item: ImportProgress = { entry: entry, pending: 0, failed: 0, done: 0 };
       out.push(item);
       index.set(entry.id, item);
     }
-    for (const job of queue) {
-      const item = index.get(job.importId ?? '');
-      if (item && !pending.has(job.id)) {
+    origins.forEach((origin: string, id: string) => {
+      const item = index.get(origin);
+      if (item) {
         item.pending++;
-        pending.add(job.id);
+        pending.add(id);
       }
-    }
+    });
     for (const job of AsrQueue.readFailed(ctx)) {
       const item = index.get(job.importId ?? '');
       if (item && !pending.has(job.id)) {

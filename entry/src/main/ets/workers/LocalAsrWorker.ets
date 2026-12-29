@@ -1,3 +1,4 @@
+import { WavWindow } from '../core/WavWindow';
 import { cpuLimit } from '../core/AsrBudget';
 import { groupReady } from '../core/NpuFiles';
 import { Modules, Part } from '../core/modules/Modules';
@@ -43,12 +44,6 @@ interface JobMsg {
   autoThreads?: boolean;
 }
 
-interface WavData {
-  samples: Float32Array;
-  sampleRate: number;
-  durMs: number;
-}
-
 interface PauseChunk {
   start: number;
   end: number;
@@ -70,7 +65,8 @@ const NPU_CHUNK_LIMIT: number = 23500 * SAMPLE_RATE / 1000;
 const CHUNK_MIN_PAUSE: number = 320; // 20ms @16k，保持已有切分边界
 const CHUNK_BLOCK: number = 320; // 20ms 能量窗
 
-function pauseCuts(samples: Float32Array, from: number, until: number): PauseCuts {
+function pauseCuts(wav: WavWindow, from: number, until: number): PauseCuts {
+  const samples = wav.read(from, until);
   const found: number[] = [];
   let silenceStart: number = -1;
   let quiet: number = until - CHUNK_BLOCK;
@@ -81,7 +77,7 @@ function pauseCuts(samples: Float32Array, from: number, until: number): PauseCut
     const n: number = Math.max(1, end - at);
     let energy: number = 0;
     for (let i = at; i < end; i++) {
-      const x: number = samples[i];
+      const x: number = samples[i - from];
       energy += x * x;
     }
     const rms: number = Math.sqrt(energy / n);
@@ -104,7 +100,7 @@ function pauseCuts(samples: Float32Array, from: number, until: number): PauseCut
   if (silenceStart >= 0 && until - silenceStart >= CHUNK_MIN_PAUSE) {
     found.push(Math.floor((silenceStart + until) / 2));
   }
-  return { found: found, quiet: Math.max(0, Math.min(samples.length - 1, quiet)) };
+  return { found: found, quiet: Math.max(0, Math.min(wav.length - 1, quiet)) };
 }
 
 interface PauseCuts {
@@ -112,14 +108,14 @@ interface PauseCuts {
   quiet: number;
 }
 
-function splitPauseChunks(samples: Float32Array, limitSamples: number = CHUNK_LIMIT): PauseChunk[] {
-  const total: number = samples.length;
+function splitPauseChunks(wav: WavWindow, limitSamples: number = CHUNK_LIMIT): PauseChunk[] {
+  const total: number = wav.length;
   const chunkLimit: number = Math.min(limitSamples, CHUNK_LIMIT);
   const chunks: PauseChunk[] = [];
   let start: number = 0;
   let overlap: number = 0;
   while (total - start > CHUNK_TARGET) {
-    const back: number[] = pauseCuts(samples,
+    const back: number[] = pauseCuts(wav,
       Math.max(start + SAMPLE_RATE, start + CHUNK_TARGET - 5 * SAMPLE_RATE),
       start + CHUNK_TARGET).found;
     let cut: number = -1;
@@ -129,11 +125,11 @@ function splitPauseChunks(samples: Float32Array, limitSamples: number = CHUNK_LI
     } else if (total - start <= chunkLimit) {
       break;
     } else {
-      const forward: number[] = pauseCuts(samples, start + CHUNK_TARGET, start + chunkLimit).found;
+      const forward: number[] = pauseCuts(wav, start + CHUNK_TARGET, start + chunkLimit).found;
       if (forward.length > 0) {
         cut = forward[0];
       } else {
-        cut = pauseCuts(samples, start + chunkLimit - 5 * SAMPLE_RATE, start + chunkLimit).quiet;
+        cut = pauseCuts(wav, start + chunkLimit - 5 * SAMPLE_RATE, start + chunkLimit).quiet;
         hard = true;
       }
     }
@@ -226,7 +222,7 @@ function onInit(msg: InitMsg): void {
     initNpuFlags = msg.npuFlags !== undefined ? msg.npuFlags : '';
     // CPU sherpa 改为懒加载：NPU（SenseVoice + auto）可用时无需加载 228MB CPU 模型，省约 4-6s 启动与内存；
     // NPU 不可用/失败/显式语种时在首次转写前自动加载。
-    workerPort.postMessage({ msgType: 'ready', ok: true, err: '' });
+    workerPort.postMessage({ msgType: 'ready', ok: true, err: '', preloading: npuEligible() });
     // #256：NPU 走 NPU 的配置在 worker 启动时就把 7 段 OM 加载好（约 8-11s，在本线程内进行，不阻塞主线程/录音），
     // 否则首句要等这么久才出字；加载期间到达的转写任务会排队到加载完成后执行（与之前懒加载行为一致）。
     if (npuEligible()) {
@@ -257,95 +253,6 @@ function ensureCpu(threads: number): OfflineRecognizer | undefined {
     log('local_asr_init_error', err.message);
     return undefined;
   }
-}
-
-/**
- * 解析 PCM16 WAV：按 RIFF 块找 fmt/data，不写死 44 字节头；
- * 多声道混成单声道，任意采样率线性重采样到 16k（原版由本地音频解码器完成这一步）。
- */
-function readWavSamples(path: string): WavData {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  let n: number = 0;
-  try {
-    n = fileIo.readSync(f.fd, buf);
-  } finally {
-    fileIo.closeSync(f);
-  }
-  if (n !== st.size) throw new Error('WAV 文件读取不完整');
-  if (n < 44) {
-    throw new Error('WAV 文件过短');
-  }
-  const dv: DataView = new DataView(buf, 0, n);
-  const riff: string = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-  const wave: string = String.fromCharCode(dv.getUint8(8), dv.getUint8(9), dv.getUint8(10), dv.getUint8(11));
-  if (riff !== 'RIFF' || wave !== 'WAVE') {
-    throw new Error('不是标准 WAV 文件');
-  }
-  let off: number = 12;
-  let fmt: number = 1;
-  let channels: number = 1;
-  let sampleRate: number = SAMPLE_RATE;
-  let bits: number = 16;
-  let dataOff: number = -1;
-  let dataLen: number = 0;
-  while (off + 8 <= n) {
-    const id: string = String.fromCharCode(dv.getUint8(off), dv.getUint8(off + 1), dv.getUint8(off + 2), dv.getUint8(off + 3));
-    const size: number = dv.getUint32(off + 4, true);
-    if (id === 'fmt ' && off + 8 + 16 <= n) {
-      fmt = dv.getUint16(off + 8, true);
-      channels = dv.getUint16(off + 10, true);
-      sampleRate = dv.getUint32(off + 12, true);
-      bits = dv.getUint16(off + 22, true);
-    } else if (id === 'data') {
-      dataOff = off + 8;
-      dataLen = Math.min(size, n - dataOff);
-      break;
-    }
-    off += 8 + size + (size % 2);
-  }
-  if (dataOff < 0 || dataLen <= 0) {
-    throw new Error('WAV 缺少音频数据');
-  }
-  if (fmt !== 1 || bits !== 16) {
-    throw new Error(`仅支持 16bit PCM WAV（fmt=${fmt}, bits=${bits}）`);
-  }
-  if (channels < 1 || channels > 2) {
-    throw new Error(`不支持的声道数 ${channels}`);
-  }
-  if (sampleRate < 8000 || sampleRate > 96000) {
-    throw new Error(`不支持的采样率 ${sampleRate}`);
-  }
-  const frameBytes: number = 2 * channels;
-  const frames: number = Math.floor(dataLen / frameBytes);
-  if (frames <= 0) {
-    throw new Error('空音频');
-  }
-  const mono: Float32Array = new Float32Array(frames);
-  for (let i = 0; i < frames; i++) {
-    let sum: number = 0;
-    for (let c = 0; c < channels; c++) {
-      sum += dv.getInt16(dataOff + i * frameBytes + c * 2, true);
-    }
-    mono[i] = sum / (channels * 32768.0);
-  }
-  const durMs: number = Math.round(frames * 1000 / sampleRate);
-  if (sampleRate === SAMPLE_RATE) {
-    return { samples: mono, sampleRate: sampleRate, durMs: durMs };
-  }
-  const ratio: number = sampleRate / SAMPLE_RATE;
-  const outLen: number = Math.max(1, Math.floor(frames / ratio));
-  const out: Float32Array = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const pos: number = i * ratio;
-    const i0: number = Math.floor(pos);
-    const frac: number = pos - i0;
-    const a: number = mono[i0];
-    const b: number = i0 + 1 < frames ? mono[i0 + 1] : a;
-    out[i] = a + (b - a) * frac;
-  }
-  return { samples: out, sampleRate: SAMPLE_RATE, durMs: durMs };
 }
 
 /** NPU 链只烘焙了 language=auto + withitn 前缀；显式语种仍走 CPU sherpa（语言设置语义不变）。 */
@@ -465,10 +372,9 @@ function decodeNpu(samples: Float32Array): DecodedChunk {
   }
 }
 
-function decodeCpu(rec: OfflineRecognizer, wav: WavData, ch: PauseChunk): DecodedChunk {
+function decodeCpu(rec: OfflineRecognizer, wav: WavWindow, ch: PauseChunk): DecodedChunk {
   // 第三方绑定要求完整缓冲区。单块直接复用，分块用原生切片，避免逐采样的 ArkTS 循环。
-  const samples = ch.start === 0 && ch.end === wav.samples.length ?
-    wav.samples : wav.samples.slice(ch.start, ch.end);
+  const samples = wav.read(ch.start, ch.end, true);
   const stream: OfflineStream = rec.createStream();
   stream.acceptWaveform({ samples: samples, sampleRate: SAMPLE_RATE });
   rec.decode(stream);
@@ -493,14 +399,15 @@ let retryNpuAt: number = 0;
 
 function onTranscribe(msg: JobMsg): void {
   const t0 = Date.now();
+  let wav: WavWindow | undefined = undefined;
   try {
-    const wav = readWavSamples(msg.path);
+    wav = new WavWindow(msg.path);
     const strict = initNpuFlags.split(',').includes('strictnpu');
     let npu = workerContext !== undefined && npuEligible() && (strict || t0 >= retryNpuAt) && ensureNpu(workerContext);
     if (!npu && strict) {
       throw new Error('npu:' + npuFailure);
     }
-    let chunks = splitPauseChunks(wav.samples, npu ? NPU_CHUNK_LIMIT : CHUNK_LIMIT);
+    let chunks = splitPauseChunks(wav, npu ? NPU_CHUNK_LIMIT : CHUNK_LIMIT);
     const segs: ChunkResult[] = [];
     let lang = '';
     let completed = 0;
@@ -511,12 +418,12 @@ function onTranscribe(msg: JobMsg): void {
       const ct0 = Date.now();
       let result: DecodedChunk;
       if (npu) {
-        result = decodeNpu(wav.samples.subarray(ch.start, ch.end));
+        result = decodeNpu(wav.read(ch.start, ch.end));
         if (result.err !== '') {
           if (strict) throw new Error('npu:inference_failed');
           npuFailures++;
           if (npuFailures >= 2) retryNpuAt = Date.now() + RETRY_NPU_MS;
-          const cpuChunks = splitPauseChunks(wav.samples, CHUNK_LIMIT);
+          const cpuChunks = splitPauseChunks(wav, CHUNK_LIMIT);
           if (canResume(completed, chunks, cpuChunks)) {
             kept = completed;
           } else {
@@ -568,6 +475,8 @@ function onTranscribe(msg: JobMsg): void {
       msgType: 'result', id: msg.id, ok: false, text: '', segments: [], ms: Date.now() - t0,
       err: err.message, durMs: 0, lang: '', cpuThreads: cpuThreads,
     });
+  } finally {
+    try { wav?.close(); } catch (_) { log('local_asr_close_error', 1); }
   }
 }
 

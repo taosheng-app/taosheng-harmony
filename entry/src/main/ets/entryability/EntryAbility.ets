@@ -1,3 +1,7 @@
+import { MediaBudget } from '../core/MediaBudget';
+import { LocalAsr } from '../core/LocalAsr';
+import { SegmentStore } from '../core/SegmentStore';
+import { PendingDatabase } from '../core/PendingDatabase';
 import { Modules, Part } from '../core/modules/Modules';
 import { RecordingPacker } from '../core/recordings/RecordingPacker';
 import AbilityConstant from '@ohos.app.ability.AbilityConstant';
@@ -110,6 +114,13 @@ export default class EntryAbility extends UIAbility {
       log('bg_recover_fail', `${e.code}:${e.message}`);
       this.bgRecovering = false;
     });
+  }
+
+  onMemoryLevel(level: AbilityConstant.MemoryLevel): void {
+    const critical = level === AbilityConstant.MemoryLevel.MEMORY_LEVEL_CRITICAL;
+    MediaBudget.pressure(critical);
+    SegmentStore.trimTranscripts();
+    LocalAsr.trimIdle();
   }
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
@@ -239,6 +250,7 @@ export default class EntryAbility extends UIAbility {
     try {
       RedoJournal.recover(this.context);
       AtomicBatch.recover(this.context, true);
+      SegmentStore.installPending(new PendingDatabase());
       RedoJournal.discard(this.context, '', true);
     } catch (_) {
       // 不让恢复包、常驻录音或调度覆盖未能回滚的原数据。

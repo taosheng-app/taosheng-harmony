@@ -9,6 +9,7 @@ function issue({ seconds = 0.1, failAt = 0, loud = false, autoThreads = false, c
   const port = { postMessage: m => sent.push(m) }
   const bytes = Buffer.alloc(44 + seconds * 32000)
   if (loud) bytes.fill(32, 44)
+  let cursor = 0
   let npuCalls = 0
   const views = [], cpuLengths = []
   let now = 100000
@@ -42,13 +43,14 @@ function issue({ seconds = 0.1, failAt = 0, loud = false, autoThreads = false, c
     },
     fileIo: {
       statSync(name) {
-        if (name === 'wav') return { size: bytes.length }
+        if (name === 'wav' || name === 3) return { size: bytes.length }
         throw Error('unexpected file access')
       },
       accessSync: name => !missing && !name.includes('om128'),
       mkdirSync() {}, listFileSync: () => [],
       OpenMode: { READ_ONLY: 1 }, openSync: () => ({ fd: 3 }),
-      readSync(fd, buf) { new Uint8Array(buf).set(bytes); return bytes.length }, closeSync() {}
+      WhenceType: {SEEK_SET:0}, lseek(fd,offset){cursor=offset;return cursor},
+      readSync(fd, buf, {length}) { new Uint8Array(buf).set(bytes.subarray(cursor,cursor+length)); return length }, closeSync() {}
     }
   })
   const context = { filesDir: 'local', resourceManager: {

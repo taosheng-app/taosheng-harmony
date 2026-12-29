@@ -1,8 +1,9 @@
+import { PendingDatabase, JOB_PAGE } from './PendingDatabase';
 /**
  * 人声段落盘与转写结果落盘。
  * 目录：files/segments/<YYYY-MM-DD>/<HH-mm-ss-SSS>_<epochMs>_<idx>.wav
  * 转写：files/transcripts/<YYYY-MM-DD>.jsonl（一行一段，含分句）
- * 队列：files/asr_pending.json（待上传段列表，重启续传）
+ * 队列：transcription.db，兼容原 JSON 和原子导入交接
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
@@ -31,6 +32,8 @@ export interface SegFile {
 }
 
 export interface PendingJob {
+  writing?: boolean;
+  envRestore?: string;
   /** 用户确认导入时锁定的来源与归属。普通麦克风录音不带这些字段。 */
   source?: string;
   importId?: string;
@@ -403,6 +406,59 @@ export class SegmentStore {
   }
 
   // 没读到队列与读到了空队列含义不同。读失败后，下一次成功读取前不允许覆盖原文件。
+  // 应用启动完成文件回滚后安装。数据库打开或迁移失败时不得切回另一份队列。
+  static database?: PendingDatabase;
+  static revision: number = 0;
+  static failedRevision: number = 0;
+
+  static installPending(database: PendingDatabase): void {
+    if (!SegmentStore.database) SegmentStore.database = database;
+  }
+
+  static pendingCount(ctx: common.Context): number {
+    try {
+      return SegmentStore.database ? SegmentStore.database.count(ctx) : SegmentStore.loadPending(ctx).length;
+    } catch (_) {
+      return -1;
+    }
+  }
+
+  static page(ctx: common.Context, offset: number): PendingJob[] {
+    try {
+      if (SegmentStore.database) {
+        const rows = SegmentStore.database.page(ctx, offset);
+        SegmentStore.unreadablePending = '';
+        return rows;
+      }
+      return SegmentStore.loadPending(ctx).slice(offset);
+    } catch (_) {
+      SegmentStore.unreadablePending = ctx.filesDir + '/asr_pending.json';
+      return [];
+    }
+  }
+
+  static appendJob(ctx: common.Context, job: PendingJob): boolean {
+    try {
+      if (!SegmentStore.database) return SegmentStore.savePending(ctx, SegmentStore.loadPending(ctx).concat([job]));
+      SegmentStore.database.append(ctx, job);
+      SegmentStore.revision++;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static commitJob(ctx: common.Context, job: PendingJob, remove: boolean): void {
+    const db = SegmentStore.database;
+    if (!db) throw new Error('pending_not_initialized');
+    try {
+      db.finish(ctx, job, remove);
+      SegmentStore.revision++;
+    } catch (_) {
+      throw new Error('pending_save_failed');
+    }
+  }
+
   private static unreadablePending: string = '';
 
   static pendingReadable(ctx: common.Context): boolean {
@@ -412,6 +468,17 @@ export class SegmentStore {
   static loadPending(ctx: common.Context): PendingJob[] {
     const path: string = `${ctx.filesDir}/asr_pending.json`;
     try {
+      if (SegmentStore.database) {
+        const jobs: PendingJob[] = [];
+        const total = SegmentStore.database.count(ctx);
+        for (let offset = 0; offset < total; offset += JOB_PAGE) {
+          const page = SegmentStore.database.page(ctx, offset);
+          if (page.length !== Math.min(JOB_PAGE, total - offset)) throw new Error('pending_incomplete');
+          for (const job of page) jobs.push(job);
+        }
+        SegmentStore.unreadablePending = '';
+        return jobs;
+      }
       const text: string = AtomicFile.readText(path);
       if (text.trim() === '') {
         if (fileIo.accessSync(path) || fileIo.accessSync(`${path}.bak`)) {
@@ -449,7 +516,9 @@ export class SegmentStore {
     }
     const path: string = `${ctx.filesDir}/asr_pending.json`;
     try {
-      AtomicFile.writeText(path, JSON.stringify(jobs));
+      if (SegmentStore.database) SegmentStore.database.replace(ctx, jobs);
+      else AtomicFile.writeText(path, JSON.stringify(jobs));
+      SegmentStore.revision++;
       return true;
     } catch (e) {
       log('asr_pending_save_error', `${e}`);
@@ -515,22 +584,43 @@ export class SegmentStore {
     }
   }
 
-  /** 外部录音并非正在播放的本机声音。一次追加整段，重启后遇到已完成的任务不重复入库。 */
-  static appendImported(ctx: common.Context, job: PendingJob, rows: TranscriptRow[]): void {
+  /** 中断重放只认本段已完整落盘的行。读失败向上抛，损坏的单行则保留并由后续追加补齐。 */
+  private static savedIds(ctx: common.Context, job: PendingJob): Set<string> {
+    const ids = new Set<string>();
+    const path = `${ctx.filesDir}/transcripts/${job.day}.jsonl`;
+    AtomicFile.recover(path);
+    if (!fileIo.accessSync(path)) {
+      if (fileIo.accessSync(path + '.bak')) throw new Error('unreadable');
+      return ids;
+    }
+    const text = AtomicFile.readText(path);
+    if (!text && fileIo.statSync(path).size > 0) throw new Error('unreadable');
+    for (const line of text.split('\n')) {
+      if (!line.includes(job.id)) continue;
+      try {
+        const row = JSON.parse(line) as TranscriptRow;
+        if (row.day === job.day && typeof row.text === 'string' && Number.isFinite(row.startMs) &&
+          Number.isFinite(row.durMs) && (row.id === job.id || row.id.startsWith(job.id + '#'))) ids.add(row.id);
+      } catch (_) {
+        // 旧版或短写遗留的半行不代表该句成功。
+      }
+    }
+    return ids;
+  }
+
+  /** 外部录音并非本机播放的声音，按段追加并补齐中断时尚未写入的句子。 */
+  static appendImported(ctx: common.Context, job: PendingJob, rows: TranscriptRow[], saved?: Set<string>): void {
     if (!job.importId || rows.length === 0 || SegmentStore.loadTombstones(ctx).includes(job.id)) {
       return;
     }
     const prefix = job.id + '#';
-    const previous = SegmentStore.loadTranscripts(ctx, job.day);
-    if (previous.some((row: TranscriptRow): boolean => row.id === job.id || row.id.startsWith(prefix))) {
-      return;
-    }
+    const previous = saved ?? SegmentStore.savedIds(ctx, job);
     const lines: string[] = [];
     for (const row of rows) {
       if (row.day !== job.day || !(row.id === job.id || row.id.startsWith(prefix))) {
         throw new Error('invalid_import_row');
       }
-      if (row.text.trim()) {
+      if (row.text.trim() && !previous.has(row.id)) {
         row.importId = job.importId;
         row.importKind = job.importKind;
         lines.push(JSON.stringify(row));
@@ -543,6 +633,30 @@ export class SegmentStore {
       }
       AtomicFile.appendLine(`${dir}/${job.day}.jsonl`, lines.join('\n'));
       SegmentStore.dropTranscriptCache(job.day);
+    }
+  }
+
+  /** 首次不扫当天原文。若上次写入中断，只补尚未落盘的原话。 */
+  static appendResult(ctx: common.Context, job: PendingJob, rows: TranscriptRow[]): void {
+    if (!rows.length) return;
+    // 旧版导入任务没有写入标志，升级后也要排除上次已写入的句子。
+    const replay = job.writing === true || (job.importId !== undefined && job.writing === undefined);
+    const saved = replay ? SegmentStore.savedIds(ctx, job) : new Set<string>();
+    if (!job.writing) {
+      job.writing = true;
+      try {
+        SegmentStore.commitJob(ctx, job, false);
+      } catch (_) {
+        job.writing = false;
+        throw new Error('pending_save_failed');
+      }
+    }
+    if (job.importId) {
+      SegmentStore.appendImported(ctx, job, rows, saved);
+      return;
+    }
+    for (const row of rows) {
+      if (!saved.has(row.id)) SegmentStore.appendTranscript(ctx, row);
     }
   }
 
@@ -592,6 +706,11 @@ export class SegmentStore {
   // 任何本类写入后主动失效；外部改写（声纹标注/重判）会改变 mtime，签名不匹配自动重读。
   private static trCache: Map<string, TrCacheEntry> = new Map<string, TrCacheEntry>();
   private static trCacheDays: string[] = [];
+  static trimTranscripts(): void {
+    SegmentStore.trCache.clear();
+    SegmentStore.trCacheDays = [];
+  }
+
   private static readonly TR_CACHE_MAX: number = 4;
 
   static loadTranscripts(ctx: common.Context, day: string, strict: boolean = false): TranscriptRow[] {
@@ -779,6 +898,7 @@ export class SegmentStore {
     };
     try {
       AtomicFile.appendLine(path, JSON.stringify(rec));
+      SegmentStore.failedRevision++;
       return true;
     } catch (e) {
       log('asr_failed_save_error', 'retry');
@@ -866,7 +986,7 @@ export class SegmentStore {
     if (pcms.length === 0) {
       return 0;
     }
-    const jobs: PendingJob[] = SegmentStore.loadPending(ctx);
+    const jobs: PendingJob[] = SegmentStore.database ? [] : SegmentStore.loadPending(ctx);
     if (!SegmentStore.pendingReadable(ctx)) {
       return 0;
     }
@@ -887,6 +1007,11 @@ export class SegmentStore {
         if (clipPolicy(job.path).skip) {
           // 录音本身已持久化，重启时仍尊重“不转写”。
           log('spool_playback_held', base);
+        } else if (SegmentStore.database) {
+          if (!SegmentStore.database.has(ctx, job)) {
+            if (!SegmentStore.appendJob(ctx, job)) continue;
+            recovered++;
+          }
         } else if (!queued.has(job.path)) {
           jobs.push(job);
           if (!SegmentStore.savePending(ctx, jobs)) {

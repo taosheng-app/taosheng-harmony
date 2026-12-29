@@ -1,3 +1,4 @@
+import { MediaBudget } from '../MediaBudget';
 import { BackupLocation } from '../backup/BackupLocation';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -48,6 +49,7 @@ export class FolderWatch {
   private static running: boolean = false;
   private static timer: number = -1;
   private static next: number = 0;
+  private static cursors: Map<string, number> = new Map<string, number>();
 
   static busy(): boolean {
     return FolderWatch.running;
@@ -171,6 +173,7 @@ export class FolderWatch {
     if (!RecordingFolders.supported() || FolderWatch.running || (!force && Date.now() < FolderWatch.next)) {
       return;
     }
+    if (!force && MediaBudget.deferScan()) return;
     FolderWatch.running = true;
     FolderWatch.next = Date.now() + SCAN_INTERVAL_MS;
     ImportManager.touch();
@@ -188,8 +191,75 @@ export class FolderWatch {
     }
     FolderWatch.timer = setTimeout(() => {
       FolderWatch.timer = -1;
-      FolderWatch.tick(ctx, true);
+      // 重试只检查已知的待收项，不能推进下一次发现新文件的时间。
+      if (FolderWatch.running || MediaBudget.deferScan() || ImportManager.isPaused()) {
+        FolderWatch.retry(ctx, 30000);
+        return;
+      }
+      FolderWatch.running = true;
+      FileUse.during<void>(() => FolderWatch.resume(ctx)).catch(() => {
+        // 清单不可读时等下次完整扫描，不能据此删除记录。
+      }).finally(() => {
+        FolderWatch.running = false;
+      });
     }, wait);
+  }
+
+  private static queued(ctx: common.Context): number {
+    return ImportLibrary.load(ctx).filter((r: ImportEntry): boolean => r.state === 'queued').length;
+  }
+
+  private static async resume(ctx: common.Context): Promise<void> {
+    // 上限四条，回落到一半再续收。排队期间不打开源目录。
+    let slots = 4 - FolderWatch.queued(ctx);
+    if (slots < 2) {
+      FolderWatch.retry(ctx, 30000);
+      return;
+    }
+    let waiting = false;
+    for (const folder of FolderWatch.all(ctx)) {
+      if (!folder.enabled || !folder.files.some((f: FolderAudio): boolean => f.state === 'waiting')) continue;
+      if (slots <= 0) {
+        waiting = true;
+        break;
+      }
+      try {
+        await RecordingFolders.activate(folder.uri);
+        const path = await RecordingFolders.path(folder.uri);
+        let attempts = 0;
+        const start = FolderWatch.cursors.get(folder.id) ?? 0;
+        FolderWatch.cursors.delete(folder.id);
+        for (let i = start; i < folder.files.length; i++) {
+          const item = folder.files[i];
+          if (item.state !== 'waiting') continue;
+          if (slots <= 0 || attempts >= 8 || ImportManager.isPaused() || MediaBudget.deferScan()) {
+            FolderWatch.cursors.set(folder.id, i);
+            waiting = true;
+            break;
+          }
+          if (!stable(item, Date.now())) {
+            waiting = true;
+            continue;
+          }
+          const live = current(ctx, folder.id);
+          if (!live.enabled || !AsrRouter.ready(ctx, live.source)) break;
+          // 复制前后仍检查大小和修改时间。单个文件消失不清理历史或推进完整扫描。
+          attempts++;
+          if (await FolderWatch.accept(ctx, live, item, path, true)) slots--;
+        }
+      } catch (_) {
+        // 单个目录的权限被撤销时，其余已授权目录仍可续收。
+        if (FolderWatch.all(ctx).some((f: WatchedFolder): boolean => f.id === folder.id)) {
+          change(ctx, folder.id, (f: WatchedFolder): void => {
+            f.error = 'import_no_access';
+            f.accessible = false;
+          });
+        }
+      } finally {
+        await RecordingFolders.deactivate(folder.uri);
+      }
+    }
+    if (waiting) FolderWatch.retry(ctx, 15000);
   }
 
   private static async scan(ctx: common.Context, force: boolean): Promise<void> {
@@ -201,6 +271,7 @@ export class FolderWatch {
         continue;
       }
       const id = original.id;
+      FolderWatch.cursors.delete(id);
       try {
         await RecordingFolders.activate(original.uri);
         const path = await RecordingFolders.path(original.uri);
@@ -246,8 +317,8 @@ export class FolderWatch {
             writing = true;
             continue;
           }
-          if (submitted >= 4 || ImportManager.isPaused() ||
-            ImportLibrary.load(ctx).filter((r: ImportEntry): boolean => r.state === 'queued').length >= 4) {
+          if (submitted >= 4 || ImportManager.isPaused() || (!force && MediaBudget.deferScan()) ||
+            FolderWatch.queued(ctx) >= 4) {
             pending = true;
             break;
           }
@@ -278,7 +349,8 @@ export class FolderWatch {
     }
   }
 
-  private static async accept(ctx: common.Context, folder: WatchedFolder, item: FolderAudio, path: string): Promise<void> {
+  private static async accept(ctx: common.Context, folder: WatchedFolder, item: FolderAudio, path: string,
+    partial: boolean = false): Promise<boolean> {
     let linked = '';
     try {
       const child = await RecordingFolders.child(path, item.name);
@@ -295,9 +367,13 @@ export class FolderWatch {
       const received = await ImportManager.receive(ctx, child, source);
       linked = received.entry.id;
     } catch (e) {
+      if (partial) {
+        // 正在增长或已移走。保留 waiting，交给定期完整扫描刷新元数据。
+        return false;
+      }
       if ((e as Error).message === 'import_cancelled' || (e as Error).message === 'import_changed') {
         FolderWatch.retry(ctx, STABLE_FOR_MS);
-        return;
+        return false;
       }
     }
     change(ctx, folder.id, (f: WatchedFolder): void => {
@@ -310,5 +386,6 @@ export class FolderWatch {
         }
       }
     });
+    return linked !== '';
   }
 }

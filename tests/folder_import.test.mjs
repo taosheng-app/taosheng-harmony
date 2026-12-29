@@ -29,7 +29,7 @@ function source(targets=[]) {
     }
   }
   const { FolderWatch: watch } = arkts('core/imports/FolderWatch', ['FolderWatch'], {
-    ...h, ...folderRules, RecordingFolders: adapter,
+    ...h, ...folderRules, RecordingFolders: adapter, MediaBudget: {deferScan:()=>false},
     BackupLocation: {current:()=> "file://backup"},
     ChannelStore: class { usesFolder(uri) { return targets.includes(uri) } },
     setTimeout: () => 1, clearTimeout: () => {}

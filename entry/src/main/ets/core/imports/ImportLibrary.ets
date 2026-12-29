@@ -195,10 +195,12 @@ export class ImportLibrary {
       samples += (sizes[i] - 44) / 2;
       jobs.push({
         id: `${day}_${start}_${id}`, path: dest, day: day, startMs: start, attempts: 0,
-        spkName: '', spkScore: 0, importId: id, source: entry.source, importKind: entry.kind
+        spkName: '', spkScore: 0, writing: false, importId: id, source: entry.source, importKind: entry.kind
       });
     }
-    const pending = SegmentStore.loadPending(ctx);
+    // 先清空上轮交接。新索引和新增任务仍由同一个文件事务发布。
+    SegmentStore.database?.prepare(ctx);
+    const pending: PendingJob[] = SegmentStore.database ? [] : SegmentStore.loadPending(ctx);
     if (!SegmentStore.pendingReadable(ctx)) {
       throw new Error('import_queue');
     }
@@ -217,6 +219,7 @@ export class ImportLibrary {
         { name: 'asr_pending.json', text: JSON.stringify(pending.concat(jobs)) },
         { name: INDEX, text: JSON.stringify(index) }
       ]);
+      SegmentStore.revision++;
     } catch (_) {
       if (!fileIo.accessSync(`${ctx.filesDir}/import-pending/plan.json`)) {
         rollback(ctx, id);

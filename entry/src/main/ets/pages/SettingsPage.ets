@@ -84,7 +84,7 @@ import { Providers, ProviderRec } from '../core/Providers';
 import { Usage, UsageStats, UsageWindow, UsagePurpose } from '../core/Usage';
 import { Pause } from '../core/Pause';
 import { Quiet } from '../core/Quiet';
-import { PendingJob, SegmentStore } from '../core/SegmentStore';
+import { SegmentStore } from '../core/SegmentStore';
 import { ACT_START, Widget } from '../core/Widget';
 import { emptyHealthReport, factsText, healthReport, HealthInputs, HealthIssue, HealthReport,
   HealthSeverity, STALE_PENDING_MS } from '../core/SettingsHealth';
@@ -1112,16 +1112,16 @@ export struct SettingsView {
    * 只读采集各项状态并生成体检报告：不改任何设置值、不查网络、不触发转写/备份。
    * 各项输入口径与“鸿蒙没有对应数据源就不做假检查”的取舍见 core/SettingsHealth.ets 文件头。
    */
+  private lastStaleCount: number = 0;
+
   private refreshHealth(): void {
     const ctx = getContext() as common.UIAbilityContext;
     const now: number = Date.now();
     // 待转写队列：只统计排队超过 STALE_PENDING_MS 的段，刚录完正在转写的瞬时排队不算。
-    const pending: PendingJob[] = SegmentStore.loadPending(ctx);
-    let stale: number = 0;
-    for (let i = 0; i < pending.length; i++) {
-      if (now - pending[i].startMs > STALE_PENDING_MS) {
-        stale++;
-      }
+    try {
+      this.lastStaleCount = SegmentStore.database?.olderThan(ctx, now - STALE_PENDING_MS) ?? this.lastStaleCount;
+    } catch (_) {
+      // 暂时读不到队列时沿用上次结果，不能把读失败当成队列清空。
     }
     const mc: MailCfg = MailPush.load(ctx);
     const hist: PushRecord[] = PushDaily.history(ctx);
@@ -1139,7 +1139,7 @@ export struct SettingsView {
       inQuietPeriod: Quiet.active(now) !== null,
       manualPaused: Pause.active(now),
       transcriptReady: AsrRouter.ready(ctx),
-      stalePending: stale,
+      stalePending: this.lastStaleCount,
       modelReady: Digest.providers.length > 0,
       autoBackup: AppFlags.autoBackup || AppFlags.cloudBackup,
       autoBackupAt: AppFlags.autoBackupAt,
@@ -1330,7 +1330,8 @@ export struct SettingsView {
     if (this.asrSource === ASR_LOCAL) this.localBackend = LocalAsr.backend();
     this.transcriptLine = this.asrSource === ASR_OFFICIAL ? UiLanguage.text($r('app.string.ui_oc_asr')) : this.asrSource === ASR_DOUBAO
       ? UiLanguage.text($r('app.string.ui_redo_doubao')) : this.asrSource === ASR_LOCAL ? UiLanguage.text($r('app.string.ui_sm_local')) : UiLanguage.text($r('app.string.ui_asr_cloud'));
-    this.asrUiPending = SegmentStore.loadPending(ctx).length;
+    const queued = SegmentStore.pendingCount(ctx);
+    if (queued >= 0) this.asrUiPending = queued;
     this.asrUiFailed = AsrQueue.countFailed(ctx);
     this.asrUiRunning = Runtime.asrRunning;
 
@@ -1565,12 +1566,22 @@ export struct SettingsView {
     }
   }
 
+  private queueRevision: number = -1;
+
   private refreshAsrUi(): void {
     const ctx = getContext() as common.UIAbilityContext;
     const now: number = Date.now();
     const ready: boolean = AsrRouter.ready(ctx, this.asrSource);
+    // 进度、倒计时照常刷新。任务数量只在队列提交后更新。
+    if (this.queueRevision !== SegmentStore.revision) {
+      const count = SegmentStore.pendingCount(ctx);
+      if (count >= 0) {
+        this.asrUiPending = count;
+        this.queueRevision = SegmentStore.revision;
+      }
+    }
     const q: QueueState = {
-      pending: SegmentStore.loadPending(ctx).length,
+      pending: this.asrUiPending,
       failed: AsrQueue.countFailed(ctx),
       running: Runtime.asrRunning,
       status: Runtime.asrStatusText,

@@ -207,7 +207,7 @@ check('Record 使用共享的 SegmentAudioMsg 与 spoolAck', "from '../capture/A
       "msgType: 'spool_ack', spool: spoolId" in record)
 osa = block(record, 'private onSegmentAudio(', '/** 内存泄漏回归')
 check('quietDrop 早退也 ack 删 spool', osa.count('this.spoolAck(ctx, spoolId);') >= 3)
-check('保存 WAV+pending 成功才 ack；savePending 失败保留 .pcm', 'const pendingSaved: boolean = SegmentStore.savePending(ctx, this.pending);' in osa and
+check('保存 WAV+pending 成功才 ack；savePending 失败保留 .pcm', 'const pendingSaved: boolean = SegmentStore.appendJob(ctx, job);' in osa and
       'if (pendingSaved) {' in osa and "log('seg_spool_keep'" in osa and
       osa.find('const pendingSaved: boolean') < osa.find('if (pendingSaved) {') <
       osa.find('this.spoolAck(ctx, spoolId);', osa.find('if (pendingSaved) {')))
@@ -226,14 +226,15 @@ pump = block(record, 'private async pumpUploads(', 'private async writeSegmentRe
 retry = block(queue, 'static retryFailed(', 'static title(')
 check('环境声判定和转写完成只移除原任务，保留中途插入的录音',
       'item.id === job.id && item.path === job.path' in queue and 'this.pending.shift()' not in pump and
-      'AsrQueue.remove(this.pending, checking)' in pump and 'AsrQueue.remove(this.pending, job)' in pump)
+      'this.finishJob(ctx, checking, true)' in pump and 'this.finishJob(ctx, job, true)' in pump and
+      0 < record.find('SegmentStore.commitJob(ctx, job, remove)') < record.find('AsrQueue.remove(this.pending, job)'))
 check('失败记录写入成功才从待转写队列移除，重试时顺序相反',
-      0 < pump.find('if (!SegmentStore.appendFailed(') < pump.find('AsrQueue.remove(this.pending, failed)') and
+      0 < pump.find('if (!SegmentStore.appendFailed(') < pump.find('this.finishJob(ctx, failed, true)') and
       0 < retry.find('if (!SegmentStore.savePending(') < retry.find('AsrQueue.clearFailed(ctx)'))
 check('重试保留夜间标记和暂时无权读取的录音，处理异常后释放队列',
       'night: job.night' in af and 'night: r.night === true' in retry and 'unavailable.push(' in retry and
       0 < pump.find('finally {') < pump.find('this.uploading = false;'))
-init_pos = record.find('this.pending = SegmentStore.loadPending(ctx);')
+init_pos = record.find('this.reloadWindow(ctx);')
 rec_init_pos = record.find('SegmentStore.recoverSpool(ctx);')
 check('Record 初始化：先 recoverSpool 再 loadPending', rec_init_pos > 0 and init_pos > rec_init_pos)
 start_block = block(record, 'async startRecording(userInitiated', 'private inAutoWindow')

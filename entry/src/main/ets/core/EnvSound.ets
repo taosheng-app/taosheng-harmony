@@ -1,3 +1,4 @@
+import { AtomicFile } from './AtomicFile';
 import { Access, Feature } from './access/Access';
 /**
  * 环境声音：设置持久化、转写前分析、标记段找回/纠错、事件/节奏/卡片展示聚合。
@@ -317,8 +318,19 @@ export class EnvSound {
     if (EnvSound.rowsLoaded && EnvSound.ctx === ctx) {
       return EnvSound.rows;
     }
+    const path = EnvSound.rowsPath(ctx);
+    let raw = '';
+    try {
+      raw = AtomicFile.readText(path);
+      if (fileIo.accessSync(path + '.bak') || (!raw && fileIo.accessSync(path) && fileIo.statSync(path).size > 0)) {
+        throw new Error('env_rows_unreadable');
+      }
+    } catch (_) {
+      EnvSound.rowsLoaded = false;
+      log('env_rows_unreadable', 1);
+      return [];
+    }
     EnvSound.rows = [];
-    const raw: string = EnvSound.readText(EnvSound.rowsPath(ctx));
     if (raw !== '') {
       const lines: string[] = raw.split('\n');
       for (let i = 0; i < lines.length; i++) {
@@ -379,19 +391,22 @@ export class EnvSound {
     for (let i = 0; i < EnvSound.rows.length; i++) {
       lines.push(JSON.stringify(EnvSound.rows[i]));
     }
-    return EnvSound.writeText(EnvSound.rowsPath(ctx), lines.length > 0 ? lines.join('\n') + '\n' : '');
+    if (!EnvSound.rowsLoaded) return false;
+    try {
+      AtomicFile.writeText(EnvSound.rowsPath(ctx), lines.length > 0 ? lines.join('\n') + '\n' : '');
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   private static appendRowDisk(ctx: common.Context, row: EnvRow): void {
     try {
-      const f: fileIo.File = fileIo.openSync(EnvSound.rowsPath(ctx),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.APPEND);
-      fileIo.writeSync(f.fd, JSON.stringify(row) + '\n');
-      fileIo.fsyncSync(f.fd);
-      fileIo.closeSync(f);
-    } catch (e) {
-      log('env_append_error', `${e}`);
-      EnvSound.saveRowsDisk(ctx);
+      AtomicFile.appendLine(EnvSound.rowsPath(ctx), JSON.stringify(row));
+    } catch (_) {
+      if (EnvSound.saveRowsDisk(ctx)) return;
+      EnvSound.rowsLoaded = false;
+      throw new Error('pending_save_failed');
     }
   }
 
@@ -721,7 +736,7 @@ export class EnvSound {
 
   static findRow(ctx: common.Context, segmentId: string): EnvRow | undefined {
     EnvSound.init(ctx);
-    const rows: EnvRow[] = EnvSound.rows;
+    const rows: EnvRow[] = EnvSound.loadRows(ctx);
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].segmentId === segmentId) {
         return rows[i];
@@ -853,6 +868,19 @@ export class EnvSound {
     if (!Access.canUse(Feature.Environment)) return EnvSound.noopResult();
     EnvSound.init(ctx);
     const existing: EnvRow | undefined = EnvSound.findRow(ctx, job.id);
+    if (!EnvSound.rowsLoaded) {
+      if (!EnvSound.settings.enabled && !job.envRestore) return EnvSound.noopResult();
+      throw new Error('env_rows_unreadable');
+    }
+    if (job.envRestore) {
+      // 队列与环境标记属于两个文件。入队后异常退出时，先补全用户的选择再继续。
+      if (!existing) return EnvSound.noopResult();
+      const wrong = job.envRestore === 'wrong';
+      if (!existing.restored || (wrong && !existing.reportedWrong)) {
+        if (!EnvSound.saveCorrection(ctx, existing, true, wrong)) throw new Error('pending_save_failed');
+        EnvSound.notify(true);
+      }
+    }
     if (existing !== undefined) {
       const out: EnvPreResult = EnvSound.rowToPre(existing);
       log('env_before_existing', `${job.id}:${existing.verdict}:skip=${out.skip ? 1 : 0}:hold=${out.hold ? 1 : 0}`);
@@ -1305,6 +1333,41 @@ export class EnvSound {
     return '';
   }
 
+  private static saveCorrection(ctx: common.Context, row: EnvRow, restore: boolean, wrong: boolean): boolean {
+    const restored = row.restored;
+    const reported = row.reportedWrong;
+    const held = row.hold;
+    if (restore) row.restored = true;
+    if (wrong) {
+      row.reportedWrong = true;
+      row.hold = false;
+    }
+    if (EnvSound.saveRowsDisk(ctx)) return true;
+    row.restored = restored;
+    row.reportedWrong = reported;
+    row.hold = held;
+    return false;
+  }
+
+  private static enqueueMissed(ctx: common.Context, row: EnvRow, wrong: boolean): boolean {
+    const job: PendingJob = {
+      id: row.segmentId, path: row.path, day: row.day, startMs: row.startAt,
+      attempts: 0, spkName: '', spkScore: 0
+    };
+    try {
+      job.envRestore = wrong ? 'wrong' : 'restore';
+      const previous = SegmentStore.database?.find(ctx, job);
+      if (!previous) return SegmentStore.appendJob(ctx, job);
+      if (previous.envRestore !== 'wrong') {
+        previous.envRestore = job.envRestore;
+        SegmentStore.commitJob(ctx, previous, false);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /** 找回：把被跳过的一段重新入转写队列（录音过了保留期则报错）。 */
   static restore(ctx: common.Context, segmentId: string): string {
     EnvSound.init(ctx);
@@ -1316,31 +1379,8 @@ export class EnvSound {
       return '这段录音已过保留期';
     }
     if (row.skipped && !row.restored) {
-      const pending: PendingJob[] = SegmentStore.loadPending(ctx);
-      let exists: boolean = false;
-      for (let i = 0; i < pending.length; i++) {
-        if (pending[i].id === row.segmentId) {
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) {
-        const durationMs: number = Math.max(0, row.endAt - row.startAt);
-        const job: PendingJob = {
-          id: row.segmentId,
-          path: row.path,
-          day: row.day,
-          startMs: row.startAt,
-          attempts: 0,
-          spkName: '',
-          spkScore: 0,
-        };
-        void durationMs;
-        pending.push(job);
-        SegmentStore.savePending(ctx, pending);
-      }
-      row.restored = true;
-      EnvSound.saveRowsDisk(ctx);
+      if (!EnvSound.enqueueMissed(ctx, row, false)) return '转写队列未能保存，请稍后重试';
+      if (!EnvSound.saveCorrection(ctx, row, true, false)) return '已排队，环境标记待恢复';
       EnvSound.notify(true);
       EnvSound.triggerPump();
       log('env_restore', `${segmentId}:${row.path}`);
@@ -1359,33 +1399,12 @@ export class EnvSound {
     if (row === undefined) {
       return '未找到这段录音';
     }
-    row.reportedWrong = true;
-    row.hold = false;
-    if (EnvSound.audioAvailable(row.path) && row.skipped && !row.restored) {
-      const pending: PendingJob[] = SegmentStore.loadPending(ctx);
-      let exists: boolean = false;
-      for (let i = 0; i < pending.length; i++) {
-        if (pending[i].id === row.segmentId) {
-          exists = true;
-          break;
-        }
-      }
-      if (!exists) {
-        pending.push({
-          id: row.segmentId,
-          path: row.path,
-          day: row.day,
-          startMs: row.startAt,
-          attempts: 0,
-          spkName: '',
-          spkScore: 0,
-        });
-        SegmentStore.savePending(ctx, pending);
-      }
-      row.restored = true;
-      EnvSound.triggerPump();
+    const restore = EnvSound.audioAvailable(row.path) && row.skipped && !row.restored;
+    if (restore && !EnvSound.enqueueMissed(ctx, row, true)) return '转写队列未能保存，请稍后重试';
+    if (!EnvSound.saveCorrection(ctx, row, restore, true)) {
+      return restore ? '已排队，环境标记待恢复' : '环境标记未能保存，请稍后重试';
     }
-    EnvSound.saveRowsDisk(ctx);
+    if (restore) EnvSound.triggerPump();
     EnvSound.notify(true);
     log('env_report_wrong', `${segmentId}:${row.verdict}`);
     return '已记下，这段按正常对话处理';

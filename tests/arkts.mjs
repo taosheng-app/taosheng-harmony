@@ -5,6 +5,9 @@ import { runInNewContext } from 'node:vm'
 
 export function arkts(file, exports, imports = {}) {
   const raw = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
+  if (raw.includes("/core/WavWindow'")) {
+    imports = { ...arkts('core/WavWindow',['WavWindow'],{fileIo:imports.fileIo}), ...imports }
+  }
   // Use the real default policy for consumers. A test may supply its own isolated policy.
   if (raw.includes("/modules/Modules'")) {
     imports = { ...arkts('core/modules/Modules', ['Modules', 'Part']), ...imports }

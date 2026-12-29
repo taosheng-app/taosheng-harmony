@@ -1,3 +1,4 @@
+import { MediaBudget } from './MediaBudget';
 /**
  * 本地离线转写客户端（对齐原版 TranscribeSource.Local 链路）：
  * - 主线程只发 WAV 路径与收结果，模型加载/解码都在 LocalAsrWorker；
@@ -86,6 +87,7 @@ export class LocalAsr {
   static nextId: number = 1;
   static waiters: LocalWaiter[] = [];
   static idleTimer: number = -1;
+  private static preloading: boolean = false;
 
   static readyNow(): boolean {
     return LocalAsr.ready;
@@ -115,23 +117,28 @@ export class LocalAsr {
     }
   }
 
+  static trimIdle(): void {
+    LocalAsr.armIdle();
+  }
+
   private static armIdle(): void {
     LocalAsr.disarmIdle();
     if (!LocalAsr.ready || LocalAsr.worker === undefined) {
       return;
     }
-    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0) {
+    if (LocalAsr.activeNpu && LocalAsr.activeCpuThreads === 0 && !MediaBudget.critical()) {
       return;  // 仅纯 NPU 常驻，回退时加载的 CPU 模型随空闲超时一并释放
     }
+    const wait = MediaBudget.critical() ? 1500 : (MediaBudget.constrained() ? 30000 : IDLE_RELEASE_MS);
     LocalAsr.idleTimer = setTimeout(() => {
       LocalAsr.idleTimer = -1;
-      if (LocalAsr.waiters.length > 0 || LocalAsr.loading !== null || !LocalAsr.ready) {
+      if (LocalAsr.waiters.length > 0 || LocalAsr.loading !== null || !LocalAsr.ready || LocalAsr.preloading) {
         LocalAsr.armIdle();
         return;
       }
-      log('local_asr_idle_release', IDLE_RELEASE_MS);
+      log('local_asr_idle_release', wait);
       LocalAsr.reset();
-    }, IDLE_RELEASE_MS);
+    }, wait);
   }
 
   private static failAll(err: string): void {
@@ -206,12 +213,14 @@ export class LocalAsr {
               resolve(ok);
             }
             if (ok) {
+              LocalAsr.preloading = m.preloading === true;
               log('local_asr_ready', 1);
               LocalAsr.armIdle();
             } else {
               log('local_asr_ready_fail', `${m.err}`);
             }
           } else if (type === 'preload') {
+            LocalAsr.preloading = false;
             LocalAsr.activeNpu = m.npu === true;
             LocalAsr.armIdle();
           } else if (type === 'result') {
@@ -291,7 +300,10 @@ export class LocalAsr {
     const language: string = LocalAsr.resolveLang(opts?.language);
     const selfTest: boolean = opts?.selfTest === true;
     const task: Promise<AsrResult> = LocalAsr.scheduled.then((): Promise<AsrResult> => {
-      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest);
+      MediaBudget.beginDecode();
+      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest).finally(() => {
+        MediaBudget.endDecode();
+      });
     });
     LocalAsr.scheduled = task.then((): void => {}, (): void => {});
     return task;
@@ -316,7 +328,7 @@ export class LocalAsr {
     const useTier: number = tier;
     const requested: string = useTier === TIER_SENSE_VOICE ? lang : 'zh';
     out.modelTag = useTier === TIER_SENSE_VOICE ? '本地·SenseVoice' : '本地·paraformer-small';
-    const capturing = AppStorage.get<boolean>('recordRunning') === true ||
+    const capturing = MediaBudget.constrained() || AppStorage.get<boolean>('recordRunning') === true ||
       AppStorage.get<boolean>('sleepMonitorOn') === true;
     // ORT 的线程池随识别器创建。只在两次请求之间降档，不同时保留两个 CPU 模型。
     if (LocalAsr.activeCpuThreads > 1 && LocalAsr.waiters.length === 0 && !LocalAsr.activeNpu &&
@@ -416,6 +428,7 @@ export class LocalAsr {
     LocalAsr.activeNpu = false;
     LocalAsr.lastProvider = '';
     LocalAsr.activeCpuThreads = 0;
+    LocalAsr.preloading = false;
     LocalAsr.loading = null;
     LocalAsr.loadingKey = '';
     if (old !== undefined) {

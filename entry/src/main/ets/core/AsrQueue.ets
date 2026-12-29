@@ -1,11 +1,12 @@
 /**
  * #247 转写队列状态与失败重试（对齐原版 TranscriptScreen QueueCard）：
- *  - 待转写队列由 Record 持有，SegmentStore 保存到 asr_pending.json；
+ *  - Record 仅持有待转写窗口，持久队列由 SegmentStore 管理；
  *  - failed 队列在 files/asr_failed.jsonl（#247 起 appendFailed 写全量任务字段，旧行缺 path 忽略）；
  *  - 状态标题/详情按原版顺序：未就绪 → 正在转写 → 有 N 段没转成功 → 还有 N 段等着转 → 都转完了。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { JOB_PAGE } from './PendingDatabase';
 import { AtomicFile } from './AtomicFile';
 import { FailedRecord, PendingJob, SegmentStore } from './SegmentStore';
 
@@ -61,6 +62,27 @@ export class AsrQueue {
     return false;
   }
 
+  // 网络或来源门控可能挡住整页。跨页只取一个可运行任务，不对尚未消费的页做持久重排。
+  static selectWindow(ctx: common.Context, pending: PendingJob[], total: number, current: string,
+    ready: (source: string) => boolean, importsOnly: boolean = false,
+    eligible?: (source: string, job: PendingJob) => boolean): boolean {
+    if (AsrQueue.selectReady(pending, current, ready, importsOnly, eligible)) return true;
+    if (!SegmentStore.database || total <= pending.length) return false;
+    // 当前窗口可能已移除若干已完成项，或前一次跨页提升过单个任务。
+    let offset = 0;
+    while (offset < total) {
+      const page = SegmentStore.database.page(ctx, offset);
+      if (!page.length) break;
+      offset += page.length;
+      if (AsrQueue.selectReady(page, current, ready, importsOnly, eligible)) {
+        if (pending.length >= JOB_PAGE) pending.pop();
+        pending.unshift(page[0]);
+        return true;
+      }
+    }
+    return false;
+  }
+
   static remove(pending: PendingJob[], job: PendingJob): void {
     const index: number = AsrQueue.indexOf(pending, job);
     if (index >= 0) {
@@ -88,9 +110,16 @@ export class AsrQueue {
     return rows;
   }
 
+  private static failedAt: number = -1;
+  private static failedSize: number = 0;
+
   static countFailed(ctx: common.Context): number {
     try {
-      return AsrQueue.readFailed(ctx).length;
+      if (AsrQueue.failedAt !== SegmentStore.failedRevision) {
+        AsrQueue.failedSize = AsrQueue.readFailed(ctx).length;
+        AsrQueue.failedAt = SegmentStore.failedRevision;
+      }
+      return AsrQueue.failedSize;
     } catch (e) {
       return 0;
     }
@@ -101,6 +130,7 @@ export class AsrQueue {
       const path: string = AsrQueue.path(ctx);
       if (fileIo.accessSync(path)) {
         fileIo.unlinkSync(path);
+        SegmentStore.failedRevision++;
       }
       return true;
     } catch (e) {
@@ -162,6 +192,7 @@ export class AsrQueue {
     } else {
       try {
         AtomicFile.writeText(AsrQueue.path(ctx), unavailable.join('\n') + '\n');
+        SegmentStore.failedRevision++;
       } catch (e) {
         return merged;
       }
