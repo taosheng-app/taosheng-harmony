@@ -2906,7 +2906,7 @@ export struct RecordView {
   }
 
   private eventHasRow(e: DigestEvent, rowId: string): boolean {
-    if (e.rowIds !== undefined && e.rowIds.length > 0) {
+    if (e.rowIds !== undefined) {
       return e.rowIds.indexOf(rowId) >= 0;
     }
     const n: number = this.rowNoOf(rowId);

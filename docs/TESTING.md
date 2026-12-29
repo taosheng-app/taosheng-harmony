@@ -33,6 +33,8 @@ Get-ChildItem tests/test_*.py | ForEach-Object { python $_.FullName; if ($LASTEX
 
 每个脚本独立退出：全部通过返回 0，任一断言失败返回非 0 并打印 `FAIL` 行。
 
+用 Node.js 24 执行 `node --test tests/community_safety.mjs`，可在模拟日历与存储环境下验证原话删除、重做和强提醒保护。测试使用合成数据。
+
 ## 覆盖范围
 
 | 脚本 | 验证内容 |

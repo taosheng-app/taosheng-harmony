@@ -266,40 +266,23 @@ export class PhoneCalendar {
     PhoneCalendar.strongBusy = true;
   }
 
-  /** 把默认日历里已有日程的强提醒开关设成 on/off；日程被用户在日历里删掉时返回 false。 */
+  /** 只维护应用加上的到点提醒。日历中原有的提醒不归应用管理。 */
   private static async setDefaultReminder(ctx: common.UIAbilityContext, itemId: string,
-    eventId: number, on: boolean): Promise<boolean> {
+    eventId: number, on: boolean, at: number = 0): Promise<string> {
     try {
-      const mgr: calendarManager.CalendarManager = calendarManager.getCalendarManager(ctx);
-      const cal: calendarManager.Calendar = await mgr.getCalendar();
-      const all: calendarManager.Event[] = await cal.getEvents();
-      let ev: calendarManager.Event | undefined = undefined;
-      for (let i = 0; i < all.length; i++) {
-        if (all[i].id === eventId) {
-          ev = all[i];
-          break;
-        }
-      }
-      if (ev === undefined) {
-        log('calendar_inline_missing', `${itemId}=${eventId}`);
-        return false;
-      }
-      const cur: number[] = ev.reminderTime !== undefined ? ev.reminderTime : [];
-      if ((cur.length > 0) === on) {
-        return true;
-      }
-      if (on) {
-        ev.reminderTime = [0];
-      } else {
-        ev.reminderTime = [];
-      }
+      const cal = await calendarManager.getCalendarManager(ctx).getCalendar();
+      if (on && cal.getConfig().enableReminder !== true) return 'unavailable';
+      const events = await cal.getEvents(calendarManager.EventFilter.filterById([eventId]));
+      const ev = events.find((event: calendarManager.Event) => event.id === eventId);
+      if (!ev || (on && (ev.isAllDay || ev.startTime !== at))) return 'unavailable';
+      const cur = ev.reminderTime ?? [];
+      if (cur.includes(0) === on) return 'unchanged';
+      ev.reminderTime = on ? cur.concat(0) : cur.filter((m: number) => m !== 0);
       await cal.updateEvent(ev);
-      log('calendar_inline_set', `${itemId}=${eventId}:${on ? 1 : 0}`);
-      return true;
+      return 'changed';
     } catch (e) {
-      const err = e as BusinessError;
-      log('calendar_inline_error', `${itemId}=${eventId}:${on ? 1 : 0}:${err.code}:${err.message}`);
-      return false;
+      log('calendar_inline_error', itemId);
+      return 'failed';
     }
   }
 
@@ -351,7 +334,8 @@ export class PhoneCalendar {
         endTime: end,
         isAllDay: allDay,
       };
-      if (remind) {
+      const attach = remind && cal.getConfig().enableReminder === true;
+      if (attach) {
         ev.reminderTime = [0];
       }
       const id: number = await cal.addEvent(ev);
@@ -364,7 +348,7 @@ export class PhoneCalendar {
       let nextEvents: Record<string, StrongLink> = book.events;
       let nextInline: Record<string, number> = book.inline;
       let bookChanged: boolean = false;
-      if (oldStrong !== undefined) {
+      if (oldStrong !== undefined && attach) {
         const found: calendarManager.Calendar | undefined = await PhoneCalendar.findStrongCalendar(mgr);
         if (found !== undefined) {
           try {
@@ -373,13 +357,16 @@ export class PhoneCalendar {
           } catch (e) {
             const err = e as BusinessError;
             log('strong_calendar_replace_error', `${itemId}:${err.code}`);
+            nextInline[itemId] = id;
+            PhoneCalendar.saveStrong(ctx, { events: book.events, inline: nextInline });
+            return id;
           }
         }
         nextEvents = omitStrong(book.events, itemId);
         nextInline = omitNumber(book.inline, itemId);
         bookChanged = true;
       }
-      if (remind) {
+      if (attach) {
         nextInline[itemId] = id;
         bookChanged = true;
       }
@@ -540,43 +527,24 @@ export class PhoneCalendar {
           customWant[key] = desired[key];
         }
       }
-      const customKeys: string[] = Object.keys(customWant);
-
-      // 1) 清理不再需要的「默认日历日程上的强提醒」。
-      for (let i = 0; i < inlineKeys.length; i++) {
-        const key: string = inlineKeys[i];
-        const oldId: number = oldInline[key];
-        const wantId: number | undefined = inlineWant[key];
-        if (wantId === oldId) {
-          continue;
-        }
-        const cleared: boolean = await PhoneCalendar.setDefaultReminder(ctx, key, oldId, false);
-        if (cleared) {
-          st.removed++;
-          log('calendar_inline_removed', `${key}=${oldId}`);
-        }
-      }
-      // 2) 给仍在强提醒且已加默认日历的待办挂上提醒（已有台账标记的信任上次结果，不重复读写）。
+      let provided = 0;
       const nextInline: Record<string, number> = {};
-      const inlineWantKeys: string[] = Object.keys(inlineWant);
-      for (let i = 0; i < inlineWantKeys.length; i++) {
-        const key: string = inlineWantKeys[i];
-        const eid: number = inlineWant[key];
-        if (oldInline[key] === eid) {
-          nextInline[key] = eid;
-          continue;
-        }
-        const ok: boolean = await PhoneCalendar.setDefaultReminder(ctx, key, eid, true);
-        if (ok) {
+      // 已有的个人到点提醒也满足需求，但不能记作应用自己创建的提醒。
+      for (const key of Object.keys(inlineWant)) {
+        const eid = inlineWant[key];
+        const result = await PhoneCalendar.setDefaultReminder(ctx, key, eid, true, desired[key].at);
+        if (result === 'changed') {
           nextInline[key] = eid;
           st.added++;
-          log('calendar_inline_added', `${key}=${eid}`);
+        } else if (result === 'unchanged') {
+          if (oldInline[key] === eid) nextInline[key] = eid;
+          else provided++;
         } else {
-          st.error = 'inline_reminder_failed';
-          log('calendar_inline_add_error', `${key}=${eid}`);
+          // 用户关闭了默认日历提醒、改期或写入失败，保留或补建独立提醒。
+          customWant[key] = desired[key];
         }
       }
-
+      const customKeys = Object.keys(customWant);
       // 3) 没有默认日历日程的待办继续走独立「涛声待办」日历兜底。
       const nextEvents: Record<string, StrongLink> = {};
       if (customKeys.length > 0 || oldKeys.length > 0) {
@@ -642,8 +610,24 @@ export class PhoneCalendar {
           }
         }
       }
+      st.linked = Object.keys(nextEvents).length + Object.keys(nextInline).length + provided;
+      // 迁移时先确认替代提醒已登记，再撤旧提醒。失败时保留登记供下次重试。
+      for (const key of inlineKeys) {
+        const oldId = oldInline[key];
+        if (nextInline[key] === oldId) continue;
+        if (desired[key] && !nextEvents[key] && !nextInline[key]) {
+          nextInline[key] = oldId;
+          continue;
+        }
+        const cleared = await PhoneCalendar.setDefaultReminder(ctx, key, oldId, false);
+        if (cleared === 'failed') {
+          st.error = 'inline_reminder_failed';
+          nextInline[key] = oldId;
+        } else if (cleared === 'changed') {
+          st.removed++;
+        }
+      }
       PhoneCalendar.saveStrong(ctx, { events: nextEvents, inline: nextInline });
-      st.linked = Object.keys(nextEvents).length + Object.keys(nextInline).length;
       if (st.added > 0 || st.removed > 0 || st.wanted !== st.linked || st.error !== '') {
         log('strong_calendar_sync', `active=${active ? 1 : 0}:want=${st.wanted}:linked=${st.linked}` +
           `:add=${st.added}:del=${st.removed}:inline=${Object.keys(nextInline).length}:err=${st.error}`);

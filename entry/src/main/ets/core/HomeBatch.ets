@@ -106,15 +106,13 @@ export function spanOfEvent(e: DigestEvent, rows: TranscriptRow[]): EventSpan {
 /** 属于这件事的原话行（rowIds 精确成员优先；老数据按 from/to 1 起区间，无效时按时间窗兜底）。 */
 export function rowsOfEvent(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
   const out: TranscriptRow[] = [];
-  if (e.rowIds !== undefined && e.rowIds.length > 0) {
+  if (e.rowIds !== undefined) {
     for (let i = 0; i < rows.length; i++) {
       if (e.rowIds.indexOf(rows[i].id) >= 0) {
         out.push(rows[i]);
       }
     }
-    if (out.length > 0) {
-      return out;
-    }
+    return out;
   }
   if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
     for (let i = e.from - 1; i < e.to; i++) {
@@ -196,7 +194,7 @@ export function eventItemsOf(e: DigestEvent, items: DigestItem[], allRows: Trans
     const it: DigestItem = items[i];
     const rowId: string = it.rowId !== undefined ? it.rowId : '';
     if (rowId !== '') {
-      if (e.rowIds !== undefined && e.rowIds.length > 0) {
+      if (e.rowIds !== undefined) {
         if (e.rowIds.indexOf(rowId) >= 0) {
           out.push(it);
         }

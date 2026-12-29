@@ -148,7 +148,7 @@ ck('E1 Digest.run 支持 coordRows 建立整天坐标映射',
    'coordRows?: TranscriptRow[]' in run and 'const mapRows: TranscriptRow[] = coordRows' in run and
    'Digest.rowNo.set(rid, i + 1)' in run)
 ck('E2 MemoryStore 传入整天原话 all 作为坐标基准并据此继承 peopleEdits',
-   'Digest.run(ctx, rows, day, context, ignored, undefined, undefined, undefined, true, all)' in store and
+   'Digest.run(ctx, rows, day, context, ignored, undefined, false, undefined, true, all)' in store and
    'MemoryStore.applyPeopleEditsToBatch(all, prevEvents, res.events, res.items)' in store)
 ck('E3 首页待整理数也剔除环境音不整理段',
    'EnvSound.filterForDigest(ctx, outRows).length' in record)

@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """待办同时“加手机日历 + 强提醒”重复两条的回归自测。
 
-2026-12-28 真机：长按加号语音添加一条 15:30 待办，涛声底层只有 1 条 manual，
-但系统日历出现两条同名事件：默认日历 479 + 独立「涛声待办」兜底日历 480。
+同时添加日程和强提醒时，同一待办曾在默认日历和独立日历各出现一次。
 根因：合并分支并发调用 PhoneCalendar.add 与 syncStrong，两边各建一条；
 后续给已加日历的强提醒待办开强提醒也会各建一条。
 
@@ -12,7 +11,6 @@
 - add / remove / syncStrong 共用一把写锁，合并分支先 add 完成再 syncStrong。
 """
 import io
-import json
 import os
 import sys
 from pathlib import Path
@@ -53,7 +51,7 @@ ck("S2 add/remove/syncStrong 三处都走 acquireWrite 串行写锁",
    "private static async acquireWrite(): Promise<void>" in cal and
    "while (PhoneCalendar.strongBusy)" in cal)
 ck("S3 add 支持 remind 参数，直接把 reminderTime=[0] 写进默认日历同一条日程",
-   "remind: boolean = false" in cal and "if (remind) {" in cal and
+   "remind: boolean = false" in cal and "if (attach) {" in cal and
    "ev.reminderTime = [0];" in cal)
 ck("S4 add 遇到已有独立强提醒日程：删旧兜底、清 events 台账、写 inline 台账",
    "strong_calendar_replaced" in cal and "omitStrong(book.events, itemId)" in cal and
@@ -65,11 +63,11 @@ ck("S6 syncStrongInner 按 calendar_links 分流：已加默认日历的进 inli
    "const customWant: Record<string, StrongPlan> = {};" in cal and
    "if (lid !== undefined && lid > 0)" in cal and "inlineWant[key] = lid;" in cal)
 ck("S7 syncStrong 对已加日历待办只更新同一条日程的 reminderTime，不新建独立日程",
-   "PhoneCalendar.setDefaultReminder(ctx, key, eid, true)" in cal and
+   "PhoneCalendar.setDefaultReminder(ctx, key, eid, true, desired[key].at)" in cal and
    "PhoneCalendar.setDefaultReminder(ctx, key, oldId, false)" in cal and
    "await cal.updateEvent(ev);" in cal)
 ck("S8 linked 统计同时包含独立兜底和新挂到默认日历的强提醒",
-   "st.linked = Object.keys(nextEvents).length + Object.keys(nextInline).length;" in cal)
+   "st.linked = Object.keys(nextEvents).length + Object.keys(nextInline).length + provided;" in cal)
 ck("S9 remove 撤销时同步清 inline 台账",
    "PhoneCalendar.clearInline(ctx, itemId);" in cal and
    "calendar_inline_unlinked" in cal)
@@ -186,7 +184,7 @@ class World:
         return out
 
 
-# A. 兔子现场路径：同时加手机日历 + 强提醒
+# A. 同时加手机日历 + 强提醒
 w = World()
 w.add("t1", remind=True)
 wanted, linked = w.sync_strong(["t1"], True)
@@ -246,30 +244,11 @@ a = w.add("t4", remind=True)
 b = w.add("t4", remind=True)
 ck("F1 同一条待办重复 add 返回同一 id，不新建第二条", a == b and w.count_for("t4") == 1)
 
-# ---------------- 3. 兔子真机数据核对（只读副本，不含外发） ----------------
-fixture_dir = Path(r"D:\taosheng\spike\logs\_todo_dup_20261228")
-if fixture_dir.exists():
-    ts = json.loads((fixture_dir / "todos_state.json").read_text(encoding="utf-8"))
-    links = json.loads((fixture_dir / "calendar_links.json").read_text(encoding="utf-8"))
-    sb = json.loads((fixture_dir / "strong_calendar.json").read_text(encoding="utf-8"))
-    manual = ts.get("manual", [])
-    hit = [m for m in manual if "土豆" in m.get("content", "")]
-    ck("F2 真机底层涛声待办只有 1 条（不是重复落库）", len(hit) == 1, len(hit))
-    if len(hit) == 1:
-        mid = hit[0]["id"]
-        ck("F3 真机快照确实同时有默认日历链接 479 + 强提醒兜底已清空（480 过期自动删）",
-           links.get("events", {}).get(mid) == 479 and not sb.get("events"),
-           (links, sb))
-        # 到期时间已过，syncStrong desired 为空：修复版不会再建兜底日程，只会保留默认日历这一条
-        w = World()
-        w.links = {mid: 479}
-        w.default = {479: {"item": mid, "reminder": []}}
-        w.book_events = {}
-        w.book_inline = {}
-        w.sync_strong([], True)
-        ck("F4 用真机快照跑修复版同步：不新建兜底，系统日历仍只有 1 条", w.count_for(mid) == 1 and not w.strong)
-else:
-    print("SKIP  真机诊断副本不存在，跳过 F2-F4")
+# G. 使用合成数据模拟已到期的待办，避免读取个人设备文件。
+w = World()
+w.add("expired")
+w.sync_strong([], True)
+ck("G1 待办过期不重复建日程", w.count_for("expired") == 1 and not w.strong)
 
 print(f"\n=== todo calendar dedup ({ROOT}): {passed} passed, {failed} failed ===")
 sys.exit(1 if failed else 0)

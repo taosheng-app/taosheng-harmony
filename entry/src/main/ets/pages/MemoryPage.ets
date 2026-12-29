@@ -3236,7 +3236,7 @@ export struct MemoryView {
       }
     }
     const next: DigestEvent = {
-      from: e.from, to: e.to, scene: e.scene, title: title,
+      from: e.from, to: e.to, rowIds: e.rowIds, topicId: e.topicId, scene: e.scene, title: title,
       summary: this.eventSummary.trim(), points: points, people: e.people,
       place: e.place ? e.place : '',
       // 手动改过的痕迹：重做时面板要提醒「N 件事你手动改过，重做会覆盖你的修改」，撤销后也要还原

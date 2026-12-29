@@ -652,16 +652,14 @@ export struct EventSheetHost {
   }
 
   private collectRows(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
-    if (e.rowIds !== undefined && e.rowIds.length > 0) {
+    if (e.rowIds !== undefined) {
       const hit: TranscriptRow[] = [];
       for (let i = 0; i < rows.length; i++) {
         if (e.rowIds.indexOf(rows[i].id) >= 0) {
           hit.push(rows[i]);
         }
       }
-      if (hit.length > 0) {
-        return hit;
-      }
+      return hit;
     }
     if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
       const out: TranscriptRow[] = [];
@@ -733,7 +731,7 @@ export struct EventSheetHost {
       const it: DigestItem = this.dayItems[i];
       const rowId: string = it.rowId !== undefined ? it.rowId : '';
       if (rowId !== '') {
-        if (e.rowIds !== undefined && e.rowIds.length > 0) {
+        if (e.rowIds !== undefined) {
           if (e.rowIds.indexOf(rowId) >= 0) {
             out.push(it);
           }

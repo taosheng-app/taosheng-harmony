@@ -14,7 +14,7 @@
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { util } from '@kit.ArkTS';
+import { AtomicFile } from './AtomicFile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { DigestEvent, DigestItem } from './Digest';
 import { MemoryStore } from './MemoryStore';
@@ -25,22 +25,6 @@ import { StarWatch } from './StarWatch';
 
 function log(k: string, v: string | number): void {
   hilog.info(0x0001, 'TAOSHENG', '[TAOSHENG] %{public}s=%{public}s', k, `${v}`);
-}
-
-function readText(path: string): string {
-  const st: fileIo.Stat = fileIo.statSync(path);
-  const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-  const buf: ArrayBuffer = new ArrayBuffer(st.size);
-  fileIo.readSync(f.fd, buf);
-  fileIo.closeSync(f);
-  return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
-}
-
-function writeText(path: string, text: string): void {
-  const f: fileIo.File = fileIo.openSync(path,
-    fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-  fileIo.writeSync(f.fd, text);
-  fileIo.closeSync(f);
 }
 
 /** 预览：这一段里会删掉多少（原版 ForgetPreview 的段数 + 时长，鸿蒙另给事件/条目数方便确认）。 */
@@ -134,6 +118,10 @@ export class Privacy {
       const evs: DigestEvent[] = dg.events !== undefined ? dg.events : [];
       for (let i = 0; i < evs.length; i++) {
         const e: DigestEvent = evs[i];
+        if (e.rowIds !== undefined) {
+          if (e.rowIds.length && e.rowIds.every((id: string) => delIds.includes(id))) out.events++;
+          continue;
+        }
         if (!(e.from > 0 && e.to >= e.from)) {
           continue;
         }
@@ -268,6 +256,13 @@ export class Privacy {
       let changed: boolean = false;
       for (let i = 0; i < dg.events.length; i++) {
         const e: DigestEvent = dg.events[i];
+        if (e.rowIds !== undefined) {
+          const ids = e.rowIds.filter((id: string) => !delIds.includes(id));
+          if (ids.length !== e.rowIds.length) {
+            e.rowIds = ids;
+            changed = true;
+          }
+        }
         if (e.from <= 0 || e.to < e.from) {
           continue;
         }
@@ -357,20 +352,18 @@ export class Privacy {
       log('privacy_forget_event_miss', `${day}:${eventIdx}/${evs.length}`);
       return emptyResult();
     }
-    const e: DigestEvent = evs[eventIdx];
-    const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    const del: boolean[] = [];
-    if (e.from > 0 && e.to >= e.from) {
-      const ra: number = e.from - 1;
-      const rb: number = Math.min(e.to - 1, rows.length - 1);
-      for (let i = 0; i < rows.length; i++) {
-        del.push(i >= ra && i <= rb);
-      }
-    } else {
-      for (let i = 0; i < rows.length; i++) {
-        del.push(false);
+    const e = evs[eventIdx];
+    const rows = SegmentStore.loadTranscripts(ctx, day);
+    // 有精确成员时不能把区间中间的独立录音一并删除。缺失的成员也不按行号补猜。
+    const ids = e.rowIds !== undefined ? new Set<string>(e.rowIds) : undefined;
+    const shared = new Set<string>();
+    for (const other of evs) {
+      if (other !== e && other.rowIds) {
+        for (const id of other.rowIds) shared.add(id);
       }
     }
+    const del = rows.map((row: TranscriptRow, i: number) => !shared.has(row.id) &&
+      (ids ? ids.has(row.id) : e.from > 0 && i + 1 >= e.from && i + 1 <= e.to));
     // 手动标记按这件事的时间段清（原版 forgetEvent 也把事件区间一起清掉）
     let markFrom: number = e.startMs !== undefined && e.startMs > 0 ? e.startMs as number : 0;
     let markUntil: number = e.endMs !== undefined && e.endMs > 0 ? e.endMs as number : 0;
@@ -401,12 +394,18 @@ export class Privacy {
     dropEventIdx: number, markFrom: number, markUntil: number): PrivacyResult {
     const out: PrivacyResult = emptyResult();
     const delIds: string[] = [];
+    const dg = Privacy.readDigest(ctx, day);
+    if (dropEventIdx >= 0 && !dg?.events?.[dropEventIdx]) return out;
+    const precise = dropEventIdx >= 0 && dg?.events?.[dropEventIdx]?.rowIds !== undefined;
     const delBase: string[] = [];
+    const keptBases = new Set<string>();
     for (let i = 0; i < rows.length; i++) {
       if (del[i]) {
         delIds.push(rows[i].id);
         delBase.push(Privacy.baseId(rows[i].id));
         out.lines++;
+      } else {
+        keptBases.add(Privacy.baseId(rows[i].id));
       }
     }
     // 1) 录音段文件：拆句带 # 后缀的行共用一个段 wav；只要还有没删的行用它，文件就不能删
@@ -430,6 +429,10 @@ export class Privacy {
         delPaths.add(p);
       }
     }
+    if (delIds.length) {
+      if (!SegmentStore.spliceRows(ctx, day, delIds, [])) return emptyResult();
+      SegmentStore.markPrivacyDeleted(ctx, delBase.filter((id: string) => !keptBases.has(id)));
+    }
     delPaths.forEach((p: string) => {
       try {
         if (fileIo.accessSync(p)) {
@@ -440,20 +443,36 @@ export class Privacy {
         log('privacy_unlink_error', `${p}:${e}`);
       }
     });
-    // 2) 原话行：删行 + 墓碑（转写线程可能慢半拍才把同一段的结果写回来）
-    if (delIds.length > 0) {
-      SegmentStore.spliceRows(ctx, day, delIds, []);
-      SegmentStore.markPrivacyDeleted(ctx, delBase);
-    }
-    // 3) 当天整理文件：事件整件命中删；跨区间的保留并按新行号重新编号；条目按 rowId 删
-    const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
+    // 按精确成员重排行号和重点，避免首尾两句删除后把重点留给中间的录音。
+    const remapped = new Map<string, number[]>();
+    const kept = new Map<string, number>();
+    rows.forEach((row: TranscriptRow, i: number) => {
+      if (!del[i]) kept.set(row.id, kept.size + 1);
+    });
     if (dg !== undefined) {
       const evs: DigestEvent[] = dg.events !== undefined ? dg.events : [];
       const keptEvs: DigestEvent[] = [];
       for (let i = 0; i < evs.length; i++) {
         const e: DigestEvent = evs[i];
+        const key = e.from + '-' + e.to;
         if (i === dropEventIdx) {
+          remapped.set(key, []);
           out.events++;
+          continue;
+        }
+        if (e.rowIds !== undefined) {
+          const ids = e.rowIds.filter((id: string) => kept.has(id));
+          if (ids.length) {
+            e.rowIds = ids;
+            e.from = kept.get(ids[0]) ?? e.from;
+            e.to = kept.get(ids[ids.length - 1]) ?? e.to;
+            remapped.set(key, [e.from, e.to]);
+          } else if (e.rowIds.some((id: string) => delIds.includes(id))) {
+            remapped.set(key, []);
+            out.events++;
+            continue;
+          }
+          keptEvs.push(e);
           continue;
         }
         if (!(e.from > 0 && e.to >= e.from)) {
@@ -509,23 +528,16 @@ export class Privacy {
         nextStars.push(s);
         continue;
       }
-      if (s.from > 0 && s.to >= s.from && s.to <= rows.length) {
-        const sa: number = s.from - 1;
-        const sb: number = s.to - 1;
-        let surv: number = 0;
-        for (let k = sa; k <= sb; k++) {
-          if (!del[k]) {
-            surv++;
-          }
-        }
-        if (surv === 0) {
+      const mapped = remapped.get(s.from + '-' + s.to);
+      if (mapped || (s.from > 0 && s.to >= s.from && s.to <= rows.length)) {
+        const nf = mapped ? mapped[0] : Privacy.keptBefore(del, s.from - 1) + 1;
+        const nt = mapped ? mapped[1] : Privacy.keptBefore(del, s.to);
+        if (mapped?.length === 0 || nt < nf) {
           out.stars++;
           starChanged = true;
           StarWatch.forget(ctx, day, s.from, s.to);
           continue;
         }
-        const nf: number = Privacy.keptBefore(del, sa) + 1;
-        const nt: number = Privacy.keptBefore(del, sb + 1);
         if (nf !== s.from || nt !== s.to) {
           StarWatch.forget(ctx, day, s.from, s.to);
           s.from = nf;
@@ -545,7 +557,10 @@ export class Privacy {
       const list: MarkRec[] = Marks.load(ctx);
       for (let i = 0; i < list.length; i++) {
         const m: MarkRec = list[i];
-        if (Marks.overlaps(Marks.startOf(m), Marks.endOf(m), markFrom, markUntil)) {
+        const hit = precise ? rows.some((r: TranscriptRow, j: number) =>
+          del[j] && m.at >= r.startMs && m.at < r.startMs + Math.max(1, r.durMs)) :
+          Marks.overlaps(Marks.startOf(m), Marks.endOf(m), markFrom, markUntil);
+        if (hit) {
           if (Marks.remove(ctx, m.id)) {
             out.marks++;
           }
@@ -619,7 +634,7 @@ export class Privacy {
       return undefined;
     }
     try {
-      return JSON.parse(readText(path)) as DigestFile;
+      return JSON.parse(AtomicFile.readText(path)) as DigestFile;
     } catch (e) {
       log('privacy_digest_read_error', `${day}:${e}`);
       return undefined;
@@ -629,7 +644,7 @@ export class Privacy {
   private static writeDigest(ctx: common.Context, day: string, dg: DigestFile): void {
     const path: string = `${ctx.filesDir}/digest/${day}.json`;
     try {
-      writeText(path, JSON.stringify(dg));
+      AtomicFile.writeText(path, JSON.stringify(dg));
     } catch (e) {
       log('privacy_digest_write_error', `${day}:${e}`);
     }
