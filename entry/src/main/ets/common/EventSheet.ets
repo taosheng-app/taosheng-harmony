@@ -652,6 +652,15 @@ export struct EventSheetHost {
   }
 
   private collectRows(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
+    if (e.rowIds !== undefined) {
+      const hit: TranscriptRow[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        if (e.rowIds.indexOf(rows[i].id) >= 0) {
+          hit.push(rows[i]);
+        }
+      }
+      return hit;
+    }
     if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
       const out: TranscriptRow[] = [];
       for (let i = e.from - 1; i < e.to; i++) {
@@ -722,6 +731,12 @@ export struct EventSheetHost {
       const it: DigestItem = this.dayItems[i];
       const rowId: string = it.rowId !== undefined ? it.rowId : '';
       if (rowId !== '') {
+        if (e.rowIds !== undefined) {
+          if (e.rowIds.indexOf(rowId) >= 0) {
+            out.push(it);
+          }
+          continue;
+        }
         const at: number | undefined = this.rowOrder.get(rowId);
         const n: number = at !== undefined ? at + 1 : -1;
         if (n >= e.from && n <= e.to) {
@@ -894,7 +909,7 @@ export struct EventSheetHost {
     const next: DigestEvent = {
       from: old.from, to: old.to, scene: old.scene, title: title, summary: summary, points: pts,
       people: old.people, place: old.place ? old.place : '',
-      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, editedAt: Date.now(),
+      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, rowIds: old.rowIds, editedAt: Date.now(),
       origTitle: old.origTitle !== undefined ? old.origTitle : old.title,
       origSummary: old.origSummary !== undefined ? old.origSummary : old.summary,
       origPoints: old.origPoints !== undefined ? old.origPoints : old.points.slice(),
@@ -928,7 +943,7 @@ export struct EventSheetHost {
       summary: old.origSummary !== undefined ? old.origSummary : '',
       points: old.origPoints !== undefined ? old.origPoints.slice() : [],
       people: old.people, place: old.place ? old.place : '',
-      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, editedAt: 0,
+      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, rowIds: old.rowIds, editedAt: 0,
       transcriptEditedAt: old.transcriptEditedAt,
       peopleEdits: old.peopleEdits,
     };

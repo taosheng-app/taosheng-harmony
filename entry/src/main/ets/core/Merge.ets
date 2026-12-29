@@ -138,12 +138,20 @@ export function mergeEvents(events: DigestEvent[]): DigestEvent | undefined {
   let from: number = s[0].from;
   let to: number = s[0].to;
   let place: string = '';
+  const rowIds: string[] = [];
   const people: string[] = [];
   const points: string[] = [];
   const summaries: string[] = [];
   const titles: string[] = [];
   for (let i = 0; i < s.length; i++) {
     const e: DigestEvent = s[i];
+    if (e.rowIds !== undefined) {
+      for (let k = 0; k < e.rowIds.length; k++) {
+        if (rowIds.indexOf(e.rowIds[k]) < 0) {
+          rowIds.push(e.rowIds[k]);
+        }
+      }
+    }
     if (e.from < from) {
       from = e.from;
     }
@@ -186,6 +194,9 @@ export function mergeEvents(events: DigestEvent[]): DigestEvent | undefined {
   };
   if (place !== '') {
     merged.place = place;
+  }
+  if (rowIds.length > 0) {
+    merged.rowIds = rowIds;
   }
   return merged;
 }

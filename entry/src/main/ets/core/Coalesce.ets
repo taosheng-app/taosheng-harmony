@@ -25,6 +25,9 @@ const MEDIA: string = '媒体';
 const SELF: string = '我';
 
 function lineCount(e: DigestEvent): number {
+  if (e.rowIds !== undefined && e.rowIds.length > 0) {
+    return e.rowIds.length;
+  }
   return Math.max(1, e.to - e.from + 1);
 }
 
@@ -141,7 +144,18 @@ function mechanical(parts: DigestEvent[]): DigestEvent {
       endMs = e;
     }
   }
-  return {
+  const rowIds: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const ids: string[] | undefined = parts[i].rowIds;
+    if (ids !== undefined) {
+      for (let k = 0; k < ids.length; k++) {
+        if (ids[k] !== '' && rowIds.indexOf(ids[k]) < 0) {
+          rowIds.push(ids[k]);
+        }
+      }
+    }
+  }
+  const out: DigestEvent = {
     from: from,
     to: to,
     scene: main.scene,
@@ -153,6 +167,10 @@ function mechanical(parts: DigestEvent[]): DigestEvent {
     startMs: parts[0].startMs,
     endMs: endMs,
   };
+  if (rowIds.length > 0) {
+    out.rowIds = rowIds;
+  }
+  return out;
 }
 
 export interface Coalesced {

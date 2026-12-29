@@ -19,7 +19,8 @@ import { NightBreak } from './NightBreak';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
-const MAX_SESSION_MS: number = 12 * 60 * 60 * 1000;
+/** 与 Record.MAX_NIGHT_MS 对齐的 18 小时失控兜底；到点必须交给页面统一 stopSleep 收口。 */
+const MAX_SESSION_MS: number = 18 * 60 * 60 * 1000;
 const READY_TIMEOUT_MS: number = 30000;
 const STOP_TIMEOUT_MS: number = 20000;
 /** 报告后处理版本：4 = 鼾声证据优先 + 强人声/媒体/待确认分离 + 用户确认反馈。 */
@@ -144,6 +145,11 @@ export class SleepTracker implements PcmSink {
   private readyResolve: ((ok: boolean) => void) | undefined = undefined;
   private doneResolve: (() => void) | undefined = undefined;
   private onStatus: (s: string) => void = (_s: string): void => {};
+  /**
+   * 达到 18 小时上限时通知页面走统一 stopSleep 收口（清睡眠态、写 auto.log、跑梦话转写）。
+   * 页面未接回调时保留自行停止兜底，避免旧调用方无限采集。
+   */
+  onTimeout: (() => void) | undefined = undefined;
   /** 录音时就判出“本人在说话”时回调（毫秒），用于当夜判断本人是否已起床。 */
   onSelfTalk: (durMs: number) => void = (_d: number): void => {};
   /** 每落一段鼾声就回调一次（结束时间），用于“本人醒着还在不在睡”的判定。 */
@@ -286,8 +292,14 @@ export class SleepTracker implements PcmSink {
     }, 30000);
     this.maxTimer = setTimeout(() => {
       log('sleep_tracker_max', MAX_SESSION_MS);
+      if (this.onTimeout !== undefined) {
+        // 不能在这里直接 this.stop()：页面 Record.sleeping / 自动状态 / auto.log 不知道，
+        // 会出现监测已停但首页仍显示睡眠中，且收口原因和时间错位。
+        this.onTimeout();
+        return;
+      }
       this.stop(ctx).then((s: SleepSession | undefined) => {
-        this.onStatus(s !== undefined ? `已到 12 小时上限，自动停止：${s.events?.length ?? 0} 个事件` : '已到上限');
+        this.onStatus(s !== undefined ? `已到 18 小时上限，自动停止：${s.events?.length ?? 0} 个事件` : '已到上限');
       });
     }, MAX_SESSION_MS);
     this.onStatus('夜间监测中：识别鼾声 / 咳嗽 / 梦话，锁屏继续');

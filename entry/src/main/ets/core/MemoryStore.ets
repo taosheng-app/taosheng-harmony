@@ -386,6 +386,7 @@ export class MemoryStore {
             // 带回来会被 Digest.save 再 append 一次，专题事件变两条。
             startMs: e.startMs ? e.startMs : 0,
             endMs: e.endMs ? e.endMs : 0,
+            rowIds: e.rowIds !== undefined && e.rowIds !== null ? e.rowIds.slice() : undefined,
             editedAt: e.editedAt ? e.editedAt : 0,
             origTitle: e.origTitle,
             origSummary: e.origSummary,
@@ -461,7 +462,7 @@ export class MemoryStore {
     const out: DigestEvent = {
       from: e.from, to: e.to, scene: e.scene, title: e.title, summary: e.summary, points: e.points,
       people: people, place: e.place, topicId: e.topicId, startMs: e.startMs, endMs: e.endMs,
-      editedAt: e.editedAt, origTitle: e.origTitle, origSummary: e.origSummary, origPoints: e.origPoints,
+      rowIds: e.rowIds, editedAt: e.editedAt, origTitle: e.origTitle, origSummary: e.origSummary, origPoints: e.origPoints,
       transcriptEditedAt: e.transcriptEditedAt, peopleEdits: changes,
     };
     return out;
@@ -2214,12 +2215,19 @@ export class MemoryStore {
       } catch (e) {
         prevEvents = [];
       }
-      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, undefined, undefined, true);
+      // 传入的 rows 可能剔除了专题/环境音/未说稳的行；坐标仍要按整天原始列表 all 算，
+      // 否则事件详情/星标/重做按 from/to 回跳会落到别的句子上。
+      const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, false, undefined, true, all);
       if (!Digest.loaded) {
         DigestRun.finish(ctx, day, rows.length, false, '还没填写大模型密钥');
         return { events: [], items: [], doneIds: [] };
       }
-      MemoryStore.applyPeopleEditsToBatch(rows, prevEvents, res.events, res.items);
+      // 全部被过滤时保留旧整理。日常整理只在下方汇总完毕后落盘一次。
+      if (res.events.length === 0) {
+        DigestRun.finish(ctx, day, rows.length, false, '');
+        return res;
+      }
+      MemoryStore.applyPeopleEditsToBatch(all, prevEvents, res.events, res.items);
       MemoryStore.mergeItems(ctx, day, res.items);
       const hints: DigestDoneHint[] = res.hints ? res.hints as DigestDoneHint[] : [];
       const hintOf: Map<number, string> = new Map<number, string>();

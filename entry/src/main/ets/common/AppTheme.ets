@@ -147,6 +147,12 @@ export class ThemeManager {
     switch (name) {
       case 'bg':
         return d ? '#000000' : '#F4F2EF';
+      case 'elevated':
+        return d ? '#2C2C2E' : '#FFFFFF';
+      case 'fill':
+        return d ? '#1FFFFFFF' : '#F4F2EF';
+      case 'warning':
+        return d ? '#D4A65E' : '#E6A23C';
       case 'card':
         return d ? '#1C1C1E' : '#FFFFFF';
       case 'cardSoft':

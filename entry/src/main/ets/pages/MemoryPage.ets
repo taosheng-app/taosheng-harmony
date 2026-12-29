@@ -26,7 +26,7 @@ import { DailyDocBuilder, DailyDoc } from '../core/DailyDoc';
 import { TodoReminder } from '../core/TodoReminder';
 import { QuickVoice } from '../core/QuickVoice';
 import { ManualTodo, ManualTodoDraft, ManualTodoDrafts } from '../core/ManualTodo';
-import { Reminders, hasClock } from '../core/Reminders';
+import { Reminders, hasClock, parseDueMs } from '../core/Reminders';
 import { PhoneCalendar, StrongCalendarSync } from '../core/PhoneCalendar';
 import { Rhythm, DayRhythm, RhythmBaseline } from '../core/Rhythm';
 import { checkMerge, mergeEvents, undoHint, MERGE_MAX_GAP_MS, MergeSpan } from '../core/Merge';
@@ -37,7 +37,7 @@ import { Settings, AppFlags } from '../core/Settings';
 import { AppColors, AppHeader, AppMetrics, EmptyState, StatusPill } from '../common/AppUi';
 import { AppMotion } from '../common/AppMotion';
 import { ThemeManager } from '../common/AppTheme';
-import { ShellNav, ShellParams, SHELL_TAB_MEMORY } from '../common/ShellNav';
+import { ShellNav, ShellParams, SHELL_TAB_MEMORY, SHELL_TAB_TODO } from '../common/ShellNav';
 import { EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetStore } from '../common/ItemSheetStore';
 import { SwipeRow } from '../common/SwipeRow';
@@ -470,8 +470,8 @@ export struct MemoryView {
   @State pendingTodos: TodoItem[] = [];
   /** 0=未完成 1=已完成 2=待确认（对齐原版三栏：待确认 N / 未完成 N / 已完成）。 */
   @State todoMode: number = 0;
-  /** 进待办页只自动选一次初始栏（待确认→未完成→已完成，取第一个有内容的）。 */
-  @State todoTabInited: boolean = false;
+  /** 点底栏「待办」进入时按当前待确认数落初始栏（有待确认看待确认，否则直接进行中）。 */
+  private todoLandPending: boolean = true;
   /** 已完成栏「最近 N 天」，点「查看更早」每次 +30 天。 */
   @State doneWindow: number = 7;
   private ignoreArmTimer: number = -1;
@@ -1642,7 +1642,11 @@ export struct MemoryView {
     if (!this.active) {
       return;
     }
+    const hadPending: number = this.pendingTodos.length;
     this.loadDay();
+    if (hadPending > 0) {
+      this.leaveEmptyPending();
+    }
     if (!this.byDay && (this.cat === 0 || (this.cat >= 2 && this.cat <= 5))) {
       this.scheduleCatLists(this.cat);
     }
@@ -1789,9 +1793,33 @@ export struct MemoryView {
     }, 0);
   }
 
-  /** 再点底栏「记忆」（当前页签 reselect）：回今天默认态并回顶。 */
+  /** 再点底栏「记忆」：回今天默认态并回顶；再点「待办」：无待确认时回进行中并回顶。 */
   onReselect(): void {
-    if (!this.active || this.isTodoMode() || this.reselectTab !== SHELL_TAB_MEMORY) {
+    if (!this.active) {
+      return;
+    }
+    if (this.isTodoMode()) {
+      if (this.reselectTab !== SHELL_TAB_TODO) {
+        return;
+      }
+      setTimeout(() => {
+        if (!this.active || !this.isTodoMode()) {
+          return;
+        }
+        if (this.pendingTodos.length === 0 && this.todoMode !== 0) {
+          this.todoMode = 0;
+          this.includeDone = false;
+          this.selecting = false;
+          this.selectedIds = [];
+        }
+        try {
+          this.listScroller.scrollEdge(Edge.Top);
+        } catch (e) {
+        }
+      }, 0);
+      return;
+    }
+    if (this.reselectTab !== SHELL_TAB_MEMORY) {
       return;
     }
     setTimeout(() => {
@@ -1814,6 +1842,9 @@ export struct MemoryView {
     if (p !== null) {
       this.applyNavParams(p);
       this.lastPendingAt = Date.now();
+      if (this.isTodoMode()) {
+        this.todoLandPending = true;
+      }
       this.reloadDays();
       return;
     }
@@ -1825,6 +1856,7 @@ export struct MemoryView {
     setTimeout(() => {
       if (this.active) {
         if (this.isTodoMode()) {
+          this.todoLandPending = true;
           this.reloadDays();
         } else {
           this.resetMemoryToToday();
@@ -2410,28 +2442,15 @@ export struct MemoryView {
     const todosAll: TodoItem[] = MemoryStore.todosFromState(st, allItems, true);
     this.refreshStarProgress(ctx, allStars, todosAll, this.rows);
     const todosUndone: TodoItem[] = todosAll.filter((x: TodoItem) => !x.done);
-    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone.slice();
     this.orderIds = st.order;
     this.pendingTodos = MemoryStore.pendingFromState(st, allItems, 0);
-    // 原版进待办页默认停在第一个有内容的栏：待确认 → 未完成 → 已完成（全空停未完成）。
-    if (this.isTodoMode() && !this.todoTabInited) {
-      this.todoTabInited = true;
-      const und: number = todosUndone.length;
-      if (this.pendingTodos.length > 0) {
-        this.todoMode = 2;
-        this.includeDone = false;
-      } else if (und > 0) {
-        this.todoMode = 0;
-        this.includeDone = false;
-      } else if (todosAll.length - und > 0) {
-        this.todoMode = 1;
-        this.includeDone = true;
-        this.todos = todosAll.slice();
-      } else {
-        this.todoMode = 0;
-        this.includeDone = false;
-      }
+    // 点击底栏「待办」：有待确认先看待确认；没有就直接落「进行中」，不再停在空待确认页。
+    if (this.isTodoMode() && this.todoLandPending && this.active) {
+      this.todoLandPending = false;
+      this.todoMode = this.pendingTodos.length > 0 ? 2 : 0;
+      this.includeDone = false;
     }
+    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone.slice();
     const tStar1: number = Date.now();
     // 按天日记：回顾、三组待办（当天提到/到期/完成）、分类笔记；直接用上面已加载的数据分组，不重复读盘。
     this.review = Diary.load(ctx, this.day);
@@ -2996,11 +3015,17 @@ export struct MemoryView {
     if (wantCal && anyStrong) {
       // #282：同时加手机日历 + 强提醒时，两者共用一次日历权限申请；都完成后给一条汇总结果，
       // 不让强提醒自检 toast 在几十毫秒内把“已同时加到手机日历”顶掉，也不把内部术语“代理提醒”抛给用户。
+      // 顺序执行：先把默认日历日程建好（需要系统日历兜底时直接把 reminderTime 写进同一条日程），
+      // 再 syncStrong；syncStrong 看到已有默认日历关联就只复用/挂提醒，不再另建独立日历日程，杜绝重复两条。
       const cooling: boolean = Reminders.cooling(ctx);
-      const calTask: Promise<number> = PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho);
-      const strongTask: Promise<StrongCalendarSync | undefined> = this.syncReminders(true);
-      calTask.then((eid: number) => {
-        strongTask.then((res: StrongCalendarSync | undefined) => {
+      const remind: boolean = cooling && cards[0].strong && ManualTodo.hasClock(calDue) &&
+        parseDueMs(calDue) - Date.now() >= 60 * 1000;
+      PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho, remind).then((eid: number) => {
+        if (eid <= 0 && !PhoneCalendar.hasPerm()) {
+          promptAction.showToast({ message: '没加进手机日历，强提醒也需要允许日历权限' });
+          return;
+        }
+        this.syncReminders(true).then((res: StrongCalendarSync | undefined) => {
           if (eid > 0 && cooling && res !== undefined && res.permission && res.wanted > 0 &&
             res.linked >= res.wanted) {
             promptAction.showToast({ message: '已同时加到手机日历，强提醒由系统日历到点提醒' });
@@ -3211,7 +3236,7 @@ export struct MemoryView {
       }
     }
     const next: DigestEvent = {
-      from: e.from, to: e.to, scene: e.scene, title: title,
+      from: e.from, to: e.to, rowIds: e.rowIds, topicId: e.topicId, scene: e.scene, title: title,
       summary: this.eventSummary.trim(), points: points, people: e.people,
       place: e.place ? e.place : '',
       // 手动改过的痕迹：重做时面板要提醒「N 件事你手动改过，重做会覆盖你的修改」，撤销后也要还原
@@ -3681,7 +3706,8 @@ export struct MemoryView {
       promptAction.showToast({ message: '先补上到期时间，日历里才有时间点' });
       return;
     }
-    const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who);
+    const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who,
+      PhoneCalendar.wantsSystemReminder(it, Reminders.cooling(ctx)));
     if (id > 0) {
       this.etEventId = id;
       log('ui_todo_calendar_add', `${it.id}:${id}`);
@@ -4070,6 +4096,7 @@ export struct MemoryView {
                 const ctx = getContext() as common.UIAbilityContext;
                 MemoryStore.remove(ctx, it.id);
                 this.loadDay();
+                this.leaveEmptyPending();
                 this.syncReminders();
                 promptAction.showToast({ message: '已删除待确认条目' });
               }
@@ -4091,6 +4118,7 @@ export struct MemoryView {
     MemoryStore.acceptTodo(ctx, it.id);
     log('ui_todo_accept', it.id);
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
     promptAction.showToast({ message: '已加入未完成' });
   }
@@ -4100,6 +4128,7 @@ export struct MemoryView {
     MemoryStore.ignoreTodo(ctx, it.id);
     log('ui_todo_ignore', it.id);
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
   }
 
@@ -4114,16 +4143,30 @@ export struct MemoryView {
     promptAction.showToast({ message: n > 0 ? `已接受 ${n} 条` : '没有待确认' });
   }
 
+  /** 待确认清空后（逐条接受/忽略/删除、全部忽略、详情抽屉接受）：落到进行中，不停在空待确认页。 */
+  private leaveEmptyPending(): void {
+    if (!this.isTodoMode() || this.todoMode !== 2 || this.pendingTodos.length > 0) {
+      return;
+    }
+    this.todoMode = 0;
+    this.includeDone = false;
+    this.selecting = false;
+    this.selectedIds = [];
+    try {
+      this.listScroller.scrollEdge(Edge.Top);
+    } catch (e) {
+    }
+    log('todo_pending_empty_to_doing', '');
+  }
+
   /** 一键忽略全部待确认（对齐原版「全部忽略」）：只从待办里拿掉，提取项还在。 */
   private ignoreAllPending(): void {
     const ctx = getContext() as common.UIAbilityContext;
     const n: number = MemoryStore.ignoreAllPending(ctx);
     this.pendingIgnoreArm = false;
     this.loadDay();
+    this.leaveEmptyPending();
     this.syncReminders();
-    if (this.pendingTodos.length === 0 && this.visibleTodos().length === 0) {
-      this.setTodoMode(1);
-    }
     promptAction.showToast({ message: n > 0 ? `已忽略 ${n} 条（提取项还在）` : '没有待确认' });
   }
 
@@ -4982,7 +5025,8 @@ export struct MemoryView {
         skip++;
         continue;
       }
-      const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who);
+      const id: number = await PhoneCalendar.add(ctx, it.id, it.content, it.due, it.who,
+        PhoneCalendar.wantsSystemReminder(it, Reminders.cooling(ctx)));
       if (id !== 0) {
         ok++;
       } else {
@@ -5059,7 +5103,8 @@ export struct MemoryView {
         skip++;
         continue;
       }
-      const id: number = await PhoneCalendar.add(ctx, all[i].id, all[i].content, all[i].due, all[i].who);
+      const id: number = await PhoneCalendar.add(ctx, all[i].id, all[i].content, all[i].due, all[i].who,
+        PhoneCalendar.wantsSystemReminder(all[i], Reminders.cooling(ctx)));
       if (id !== 0) {
         ok++;
       }

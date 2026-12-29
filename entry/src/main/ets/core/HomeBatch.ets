@@ -103,9 +103,17 @@ export function spanOfEvent(e: DigestEvent, rows: TranscriptRow[]): EventSpan {
   return { startMs: s, endMs: en };
 }
 
-/** 属于这件事的原话行（from/to 1 起，含端点）；老数据区间无效时按时间窗兜底。 */
+/** 属于这件事的原话行（rowIds 精确成员优先；老数据按 from/to 1 起区间，无效时按时间窗兜底）。 */
 export function rowsOfEvent(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
   const out: TranscriptRow[] = [];
+  if (e.rowIds !== undefined) {
+    for (let i = 0; i < rows.length; i++) {
+      if (e.rowIds.indexOf(rows[i].id) >= 0) {
+        out.push(rows[i]);
+      }
+    }
+    return out;
+  }
   if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
     for (let i = e.from - 1; i < e.to; i++) {
       out.push(rows[i]);
@@ -186,6 +194,12 @@ export function eventItemsOf(e: DigestEvent, items: DigestItem[], allRows: Trans
     const it: DigestItem = items[i];
     const rowId: string = it.rowId !== undefined ? it.rowId : '';
     if (rowId !== '') {
+      if (e.rowIds !== undefined) {
+        if (e.rowIds.indexOf(rowId) >= 0) {
+          out.push(it);
+        }
+        continue;
+      }
       const at: number | undefined = rowOrder.get(rowId);
       const n: number = at !== undefined ? at + 1 : -1;
       if (n >= e.from && n <= e.to) {
