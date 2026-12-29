@@ -1,3 +1,4 @@
+import { EventRows } from './EventRows';
 /**
  * 记忆/待办数据层：读 digest/<day>.json，合并所有天的 items，
  * 把「完成 / 隐藏 / 手动新增」落到 todos_state.json。
@@ -394,7 +395,7 @@ export class MemoryStore {
         for (let i = 0; i < rd.events.length; i++) {
           const e: DigestEvent = rd.events[i];
           out.events.push({
-            sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
+            rowIds: e.rowIds, sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
             emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
             from: e.from ? e.from : 0,
             to: e.to ? e.to : 0,
@@ -442,8 +443,8 @@ export class MemoryStore {
     }
   }
 
-  static transcripts(ctx: common.Context, day: string): TranscriptRow[] {
-    return SegmentStore.loadTranscripts(ctx, day);
+  static transcripts(ctx: common.Context, day: string, strict: boolean = false): TranscriptRow[] {
+    return SegmentStore.loadTranscripts(ctx, day, strict);
   }
 
   // ---------- 原话已改标记 + 人名修改（对齐原版 transcriptEditedAt / peopleEditsJson / ResultEdits） ----------
@@ -483,7 +484,7 @@ export class MemoryStore {
   /** 补齐所有可选字段地拷贝事件，避免详情编辑/改名把标记和改法弄丢。 */
   static copyEventPeople(e: DigestEvent, people: string[], changes?: Record<string, string>): DigestEvent {
     const out: DigestEvent = {
-      sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
+      rowIds: e.rowIds, sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
       emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
       from: e.from, to: e.to, scene: e.scene, title: e.title, summary: e.summary, points: e.points,
       people: people, place: e.place, topicId: e.topicId, startMs: e.startMs, endMs: e.endMs,
@@ -491,6 +492,19 @@ export class MemoryStore {
       transcriptEditedAt: e.transcriptEditedAt, peopleEdits: changes,
     };
     return out;
+  }
+
+  /** 两个编辑入口共用同一份副本，保留原话关联、专题和首次编辑前的内容。 */
+  static editEvent(old: DigestEvent, title: string, summary: string, points: string[], restore: boolean = false): DigestEvent {
+    const next = MemoryStore.copyEventPeople(old, old.people, old.peopleEdits);
+    next.origTitle = restore ? undefined : old.origTitle ?? old.title;
+    next.origSummary = restore ? undefined : old.origSummary ?? old.summary;
+    next.origPoints = restore ? undefined : old.origPoints ?? old.points.slice();
+    next.title = title;
+    next.summary = summary;
+    next.points = points;
+    next.editedAt = restore ? 0 : Date.now();
+    return next;
   }
 
   /** 把旧事件身上的人名改法继承到新整理出的事件（对齐原版 withPeopleEdits）。 */
@@ -576,7 +590,7 @@ export class MemoryStore {
       return false;
     }
     for (let i = 0; i < ranges.length; i++) {
-      if (idx >= ranges[i].from && idx <= ranges[i].to) {
+      if (ranges[i].rowIds ? ranges[i].rowIds?.includes(rows[idx - 1].id) : idx >= ranges[i].from && idx <= ranges[i].to) {
         return true;
       }
     }
@@ -607,7 +621,7 @@ export class MemoryStore {
       }
       let hit: boolean = false;
       for (let k = 0; k < idxs.length; k++) {
-        if (idxs[k] >= e.from && idxs[k] <= e.to) {
+        if (e.rowIds ? e.rowIds.includes(rowsBefore[idxs[k] - 1].id) : idxs[k] >= e.from && idxs[k] <= e.to) {
           hit = true;
           break;
         }
@@ -769,7 +783,7 @@ export class MemoryStore {
       }
       for (let k = 0; k < fresh.length; k++) {
         const fe: DigestEvent = fresh[k];
-        if (fe.from > 0 && idx >= fe.from && idx <= fe.to && fe.peopleEdits !== undefined) {
+        if (fe.peopleEdits && (fe.rowIds ? fe.rowIds.includes(rows[idx - 1].id) : fe.from > 0 && idx >= fe.from && idx <= fe.to)) {
           const nv: string = MemoryStore.correctWho(it.who, fe.peopleEdits);
           if (nv !== it.who) {
             it.who = nv;
@@ -844,8 +858,10 @@ export class MemoryStore {
     return `${st.ino}:${st.mtimeNs ?? st.mtime}:${st.size}`;
   }
 
-  static loadState(ctx: common.Context): TodoState {
+  static loadState(ctx: common.Context, strict: boolean = false): TodoState {
     const path: string = MemoryStore.statePath(ctx);
+    AtomicFile.recover(path);
+    if (strict && !fileIo.accessSync(path) && fileIo.accessSync(path + '.bak')) throw new Error('unreadable_state');
     if (!fileIo.accessSync(path)) {
       const fresh: TodoState = emptyState();
       MemoryStore.seedAccept(ctx, fresh);
@@ -858,6 +874,9 @@ export class MemoryStore {
         return MemoryStore.stateCache;
       }
       const st: TodoState = JSON.parse(readText(path)) as TodoState;
+      if (!st || typeof st !== 'object' || Array.isArray(st) || (st.done && !Array.isArray(st.done))) {
+        throw new Error('invalid_state');
+      }
       const out: TodoState = {
         done: st.done ? st.done : [],
         hidden: st.hidden ? st.hidden : [],
@@ -893,6 +912,7 @@ export class MemoryStore {
       MemoryStore.stateCacheSig = MemoryStore.fileSig(path);
       return out;
     } catch (e) {
+      if (strict) throw new Error('unreadable_state');
       log('memory_state_error', `${e}`);
       return emptyState();
     }
@@ -901,7 +921,7 @@ export class MemoryStore {
   /** 老数据迁移：此版本之前的条目不进待确认，直接从进行中开始。 */
   private static seedAccept(ctx: common.Context, st: TodoState): void {
     const ids: string[] = [];
-    const items: StoredItem[] = MemoryStore.loadItems(ctx);
+    const items: StoredItem[] = MemoryStore.loadItems(ctx, true);
     for (let i = 0; i < items.length; i++) {
       ids.push(items[i].id);
     }
@@ -919,7 +939,7 @@ export class MemoryStore {
   }
 
   /** 落盘待办状态。重做仅保留已有状态，不批量覆盖这张表。 */
-  static saveState(ctx: common.Context, st: TodoState): void {
+  static saveState(ctx: common.Context, st: TodoState): boolean {
     const path: string = MemoryStore.statePath(ctx);
     try {
       // #313 待办三态/提取项归档改原子写：闪退不会丢整份待办状态。
@@ -927,9 +947,11 @@ export class MemoryStore {
       MemoryStore.stateCache = st;
       MemoryStore.stateCachePath = path;
       MemoryStore.stateCacheSig = MemoryStore.fileSig(path);
+      return true;
     } catch (e) {
       MemoryStore.stateCache = undefined;
       log('memory_state_save_error', `${e}`);
+      return false;
     }
   }
 
@@ -977,7 +999,7 @@ export class MemoryStore {
     const out: StoredItem[] = [];
     const days: string[] = MemoryStore.digestDays(ctx);
     for (let d = 0; d < days.length; d++) {
-      const dg: DigestResult = MemoryStore.loadDay(ctx, days[d]);
+      const dg: DigestResult = MemoryStore.loadDay(ctx, days[d], true);
       for (let i = 0; i < dg.items.length; i++) {
         const it: DigestItem = dg.items[i];
         out.push({
@@ -998,7 +1020,7 @@ export class MemoryStore {
     return out;
   }
 
-  private static saveItems(ctx: common.Context, items: StoredItem[]): void {
+  private static saveItems(ctx: common.Context, items: StoredItem[], strict: boolean = false): void {
     const path: string = MemoryStore.itemsPath(ctx);
     try {
       AtomicFile.writeText(path, JSON.stringify(items));
@@ -1007,13 +1029,15 @@ export class MemoryStore {
       MemoryStore.itemsCacheSig = MemoryStore.fileSig(path);
     } catch (e) {
       MemoryStore.itemsCache = undefined;
+      if (strict) throw new Error('save_items_failed');
       log('memory_items_save_error', `${e}`);
     }
   }
 
   static mergeItems(ctx: common.Context, day: string, items: DigestItem[]): void {
-    const all: StoredItem[] = MemoryStore.loadItems(ctx);
-    const st: TodoState = MemoryStore.loadState(ctx);
+    if (!items.length) return;
+    const all = MemoryStore.loadItems(ctx, true);
+    const st = MemoryStore.loadState(ctx, true);
     let added: number = 0;
     let skipped: number = 0;
     let rowDup: number = 0;
@@ -1046,14 +1070,8 @@ export class MemoryStore {
           }
         }
       }
-      if (found >= 0) {
-        if (it.due !== '') {
-          all[found].due = it.due;
-        }
-        if (it.who !== '') {
-          all[found].who = it.who;
-        }
-      } else {
+      // 重复提取不覆盖已经存在的负责人和时间。
+      if (found < 0) {
         all.push({
           id: id, day: day, category: it.category, kind: it.kind,
           content: it.content, due: it.due, who: it.who, createdAt: Date.now(),
@@ -1063,7 +1081,7 @@ export class MemoryStore {
       }
     }
     if (added > 0) {
-      MemoryStore.saveItems(ctx, all);
+      MemoryStore.saveItems(ctx, all, true);
     }
     log('memory_items_merge', `${added}/${items.length}/skip${skipped}/row${rowDup}`);
   }
@@ -1405,8 +1423,8 @@ export class MemoryStore {
     return `${day}|${content}`;
   }
 
-  static listTodos(ctx: common.Context, includeDone: boolean): TodoItem[] {
-    return MemoryStore.todosFromState(MemoryStore.loadState(ctx), MemoryStore.loadItems(ctx), includeDone);
+  static listTodos(ctx: common.Context, includeDone: boolean, strict: boolean = false): TodoItem[] {
+    return MemoryStore.todosFromState(MemoryStore.loadState(ctx, strict), MemoryStore.loadItems(ctx, strict), includeDone);
   }
 
   /** #232 性能：用已读好的 state/items 直接算待办，避免页面一次加载反复读盘解析。 */
@@ -1724,8 +1742,8 @@ export class MemoryStore {
     return picked.length;
   }
 
-  static setDone(ctx: common.Context, id: string, done: boolean, hint: string = ''): void {
-    const st: TodoState = MemoryStore.loadState(ctx);
+  static setDone(ctx: common.Context, id: string, done: boolean, hint: string = ''): boolean {
+    const st = MemoryStore.loadState(ctx, true);
     const i: number = st.done.indexOf(id);
     if (done && i < 0) {
       st.done.push(id);
@@ -1750,8 +1768,9 @@ export class MemoryStore {
     if (done && hint.trim() !== '') {
       MemoryStore.putHint(st, id, hint.trim());
     }
-    MemoryStore.saveState(ctx, st);
+    if (!MemoryStore.saveState(ctx, st)) return false;
     log('memory_todo_done', `${id}:${done ? 1 : 0}:${done && hint !== '' ? 1 : 0}`);
+    return true;
   }
 
   static addManual(ctx: common.Context, content: string, due: string, who: string): string {
@@ -2125,8 +2144,7 @@ export class MemoryStore {
   }
 
   /** 喂给整理模型的「已有待办」：给模型认“这条是不是已经记过了”。 */
-  static digestTodos(ctx: common.Context): DigestTodo[] {
-    const todos: TodoItem[] = MemoryStore.listTodos(ctx, false);
+  static digestTodos(ctx: common.Context, todos: TodoItem[] = MemoryStore.listTodos(ctx, false)): DigestTodo[] {
     const out: DigestTodo[] = [];
     for (let i = 0; i < todos.length; i++) {
       out.push({
@@ -2204,13 +2222,14 @@ export class MemoryStore {
     return p;
   }
 
+  /** 日常整理和首页共用专题、外放与环境音筛选。进入时间线的导入原话仍参与日常整理。 */
+  static digestCandidates(ctx: common.Context, rows: TranscriptRow[]): TranscriptRow[] {
+    return EnvSound.filterForDigest(ctx, Topic.outside(ctx, rows));
+  }
+
   private static async runDigestInner(ctx: common.Context, day: string, readyRowIds?: string[]): Promise<DigestResult> {
-    const all: TranscriptRow[] = MemoryStore.transcripts(ctx, day);
-    // 已经归进专题的原话不再按平常整理（原版 OUTSIDE_TOPICS），
-    // 否则同一段话会在「整理」里出现两次，专题那场的纪要也失去边界。
-    const outside: TranscriptRow[] = Topic.outside(ctx, all);
-    // #239 环境声音：环境音/音乐/影视设为「不整理」以及按「不转写」跳过的段不进事件和回顾（判断错了的已放行）。
-    let rows: TranscriptRow[] = EnvSound.filterForDigest(ctx, outside);
+    const all = MemoryStore.transcripts(ctx, day, true);
+    let rows = MemoryStore.digestCandidates(ctx, all);
     if (rows.length === 0) {
       return { events: [], items: [], doneIds: [] };
     }
@@ -2236,49 +2255,54 @@ export class MemoryStore {
     // 首页主卡的真实整理状态由这里统一维护（手动/定时/自动/其它入口都走 MemoryStore.runDigest）。
     DigestRun.begin(day);
     try {
-      const todos: TodoItem[] = MemoryStore.listTodos(ctx, false);
-      const context: DigestTodo[] = MemoryStore.digestTodos(ctx);
+      const todos = MemoryStore.listTodos(ctx, false, true);
+      const context = MemoryStore.digestTodos(ctx, todos);
       const ignored: DigestIgnored[] = MemoryStore.digestIgnored(ctx);
-      // 重新整理前先记住旧事件里的人名改法（peopleEdits）：新结果继承，不能因为重整理把用户改过的名字改回去。
-      let prevEvents: DigestEvent[] = [];
-      try {
-        prevEvents = MemoryStore.loadDay(ctx, day).events;
-      } catch (e) {
-        prevEvents = [];
-      }
+      const prevEvents = MemoryStore.loadDay(ctx, day, true).events;
+      const snapshot = all.map((r: TranscriptRow) => JSON.stringify(r));
       const res: DigestResult = await Digest.run(ctx, rows, day, context, ignored, undefined, false, undefined, true, all);
       if (!Digest.loaded) {
         DigestRun.finish(ctx, day, rows.length, false, '还没填写大模型密钥');
         return { events: [], items: [], doneIds: [] };
       }
+      // 没有可整理的输入不等于清空当天。异步等待期间的用户编辑也不能被旧请求覆盖。
+      if (!res.events.length) {
+        DigestRun.finish(ctx, day, rows.length, false, '');
+        return res;
+      }
+      const now = MemoryStore.transcripts(ctx, day, true);
+      if (snapshot.some((r: string, i: number) => r !== JSON.stringify(now[i])) ||
+        JSON.stringify(prevEvents) !== JSON.stringify(MemoryStore.loadDay(ctx, day, true).events)) {
+        throw new Error('整理期间事件发生变化，已保留最新内容，请重试');
+      }
       MemoryStore.applyPeopleEditsToBatch(all, prevEvents, res.events, res.items);
+      if (readyRowIds) {
+        const deferred = new EventRows(all).deferred(prevEvents, readyRowIds);
+        if (deferred.length) res.events = res.events.concat(deferred).sort((a: DigestEvent, b: DigestEvent) => a.from - b.from);
+      }
       MemoryStore.mergeItems(ctx, day, res.items);
-      const hints: DigestDoneHint[] = res.hints ? res.hints as DigestDoneHint[] : [];
-      const hintOf: Map<number, string> = new Map<number, string>();
-      for (let i = 0; i < hints.length; i++) {
-        hintOf.set(hints[i].itemId, hints[i].text);
+      const completed: number[] = [];
+      const open = new Map<string, TodoItem>();
+      if (res.hints?.length) {
+        for (const todo of MemoryStore.listTodos(ctx, false, true)) open.set(todo.id, todo);
       }
-      let withHint: number = 0;
-      for (let i = 0; i < res.doneIds.length; i++) {
-        const idx: number = res.doneIds[i] - 1;
-        if (idx >= 0 && idx < todos.length) {
-          const h: string | undefined = hintOf.get(res.doneIds[i]);
-          if (h !== undefined && h !== '') {
-            withHint++;
-          }
-          MemoryStore.setDone(ctx, todos[idx].id, true, h !== undefined ? h : '');
-        }
+      for (const hint of res.hints ?? []) {
+        const todo = todos[hint.itemId - 1];
+        const sent = context[hint.itemId - 1];
+        const current = todo ? open.get(todo.id) : undefined;
+        if (!current || !sent || !hint.text.trim() || current.content !== sent.content ||
+          current.category !== sent.category || current.due !== sent.due || current.who !== sent.who) continue;
+        if (MemoryStore.setDone(ctx, todo.id, true, hint.text)) completed.push(hint.itemId);
       }
-      log('digest_done_hints', `${res.doneIds.length}:${withHint}`);
       // 模型只返回“新增项”，日文档与整理页要展示当天全部条目，避免重跑后旧条目消失。
       const full: DigestResult = {
         events: res.events,
         items: MemoryStore.itemsOfDay(ctx, day),
-        doneIds: res.doneIds,
+        doneIds: completed,
         promptVer: res.promptVer,
       };
       Digest.save(ctx, day, full);
-      DigestRun.finish(ctx, day, rows.length, true, '');
+      DigestRun.finish(ctx, day, DigestRun.total, true, '');
       return full;
     } catch (e) {
       const err: Error = e as Error;

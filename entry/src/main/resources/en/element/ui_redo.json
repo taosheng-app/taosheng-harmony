@@ -7,6 +7,7 @@
     {"name": "ui_redo_busy", "value": "Another redo is in progress."},
     {"name": "ui_redo_no_rows", "value": "There is no transcript for this day."},
     {"name": "ui_redo_pick", "value": "Select events to redo."},
+    {"name": "ui_redo_shared_audio", "value": "This recording includes unselected lines. Run the summary only, or select the whole recording in Transcripts to transcribe it again."},
     {"name": "ui_redo_changed", "value": "The records have changed. Select them again."},
     {"name": "ui_redo_failed", "value": "Redo failed. Your records are unchanged. Check your model settings and storage."},
     {"name": "ui_redo_empty", "value": "There is no transcript for this period."},

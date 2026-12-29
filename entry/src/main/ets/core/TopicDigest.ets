@@ -180,15 +180,7 @@ export class TopicDigest {
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, days[d]);
       for (let i = 0; i < rows.length; i++) {
         const r: TranscriptRow = rows[i];
-        if (r.importId || r.playbackDigest === 1 || !(r.startMs > 0) || r.text === '') {
-          continue;
-        }
-        if (seen.indexOf(r.id) >= 0) {
-          continue;
-        }
-        if (!Topic.covers(t, r.startMs)) {
-          continue;
-        }
+        if (!Topic.includesRow(t, r) || seen.indexOf(r.id) >= 0) continue;
         seen.push(r.id);
         out.push(r);
       }
@@ -259,33 +251,6 @@ export class TopicDigest {
       }
     }
     return out;
-  }
-
-  /**
-   * 这场的原话在 `day` 当天列表里的首末行号（1 起）。星标要按真实行号记账，
-   * 找不到原话时退 1/1（老数据兼容）。
-   */
-  static rowRange(ctx: common.Context, t: TopicRec, day: string): number[] {
-    const all: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    let first: number = 0;
-    let last: number = 0;
-    for (let i = 0; i < all.length; i++) {
-      const r: TranscriptRow = all[i];
-      if (r.importId || r.playbackDigest === 1 || !(r.startMs > 0) || r.text === '') {
-        continue;
-      }
-      if (!Topic.covers(t, r.startMs)) {
-        continue;
-      }
-      if (first === 0) {
-        first = i + 1;
-      }
-      last = i + 1;
-    }
-    if (first === 0) {
-      return [1, 1];
-    }
-    return [first, last >= first ? last : first];
   }
 
   /** 从 start 到 end 逐天的日期（最多 31 天，防止手滑选一年把一天读爆）。 */
@@ -1059,10 +1024,17 @@ export class TopicDigest {
       // 事件的行号区间要用真实下标：星标按 (day,from,to) 记账，恒写 1/1
       // 会和当天第一条普通事件撞键，重点指到别人身上。原版事件本身自带 id，
       // 鸿蒙的等价身份就是「这段原话在当天列表里的首末行号」。
-      const range: number[] = TopicDigest.rowRange(ctx, t, day);
+      const all = SegmentStore.loadTranscripts(ctx, day, true);
+      const members = all.filter((r: TranscriptRow) => Topic.includesRow(t, r));
+      let detached = 0;
+      if (!members.length) {
+        for (const event of events) detached = Math.min(detached, event.from);
+        detached--;
+      }
       const ev: DigestEvent = {
-        from: range[0],
-        to: range[1],
+        rowIds: members.map((r: TranscriptRow) => r.id),
+        from: members.length ? all.indexOf(members[0]) + 1 : detached,
+        to: members.length ? all.indexOf(members[members.length - 1]) + 1 : detached,
         scene: scene,
         title: Topic.titleOf(t),
         summary: AnonSpeakers.clean(summary),
@@ -1090,11 +1062,11 @@ export class TopicDigest {
       // 专题带着重点（从区间建专题时继承来的）：这件事也要进标重点账本，
       // 否则周报「要紧的」、重点没进展提醒、问问的重点源都看不到它。
       // 对齐原版 TopicGenerationRules「starred = row.starred、starredAt = 出纪要时刻」。
-      if (t.starred) {
-        const added: boolean = Stars.add(ctx, day, range[0], range[1], Topic.titleOf(t), Date.now());
-        log('topic_star', `${t.id}:${day}:${range[0]}-${range[1]}:${added ? 1 : 0}`);
+      if (t.starred && members.length > 0) {
+        const added: boolean = Stars.add(ctx, day, ev.from, ev.to, Topic.titleOf(t), Date.now());
+        log('topic_star', `${t.id}:${day}:${ev.from}-${ev.to}:${added ? 1 : 0}`);
       }
-      log('topic_event', `${t.id}:${day}:${events.length}:${items.length}:${range[0]}-${range[1]}`);
+      log('topic_event', `${t.id}:${day}:${events.length}:${items.length}:${ev.from}-${ev.to}`);
     } catch (e) {
       log('topic_event_error', `${t.id}:${e}`);
     }

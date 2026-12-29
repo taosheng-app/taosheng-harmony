@@ -5,6 +5,12 @@ import { runInNewContext } from 'node:vm'
 
 export function arkts(file, exports, imports = {}) {
   const raw = readFileSync(new URL('../entry/src/main/ets/' + file + '.ets', import.meta.url), 'utf8')
+  if (raw.includes("/SpeakerUpdates'")) {
+    imports = { ...arkts('core/SpeakerUpdates', ['skipProfile']), ...imports }
+  }
+  if (raw.includes("/EventRows'")) {
+    imports = { ...arkts('core/EventRows', ['EventRows','eventLines']), ...imports }
+  }
   if (raw.includes("/core/WavWindow'")) {
     imports = { ...arkts('core/WavWindow',['WavWindow'],{fileIo:imports.fileIo}), ...imports }
   }

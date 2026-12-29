@@ -182,3 +182,20 @@ test('普通录音跨多句时回放标记不落到第一句，导入句往返�
     source=restored
   }
 })
+
+test('备份往返只关联实际成员，中间被隔开的外放原话不会挂回事件',async t=>{
+  const h=harness(),src=work(t)
+  fixture(h,src)
+  const path='transcripts/'+day+'.jsonl'
+  const [a,b]=lines(src,path)
+  const media={...a,id:'skip',text:'外放',startMs:time+800,durMs:100,playbackDigest:1}
+  write(src,path,[a,media,b].map(r=>JSON.stringify(r)).join('\n')+'\n')
+  const d=read(src,'digest/'+day+'.json')
+  Object.assign(d.events[0],{to:3,rowIds:[a.id,b.id]})
+  write(src,'digest/'+day+'.json',d)
+  const {restored}=await roundtrip(t,h,src,'')
+  const result=lines(restored,path)
+  const id=read(restored,'digest/'+day+'.json').events[0].sourceEventId
+  assert.ok(id)
+  assert.deepEqual(result.map(r=>r.sourceEventId),[id,0,id])
+})

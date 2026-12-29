@@ -428,7 +428,7 @@ export struct ItemSheetHost {
     Reminders.sync(ctx).catch((e: Error) => {
       log('item_sheet_reminder_err', e.message);
     });
-    PhoneCalendar.syncStrong(ctx, MemoryStore.listTodos(ctx, false), false, Reminders.cooling(ctx))
+    PhoneCalendar.syncStrong(ctx, false, Reminders.cooling(ctx))
       .catch((e: Error) => {
         log('item_sheet_cal_err', e.message);
       });
@@ -626,7 +626,7 @@ export struct ItemSheetHost {
     Reminders.sync(ctx).catch((e: Error) => {
       log('item_sheet_edit_rem_err', e.message);
     });
-    PhoneCalendar.syncStrong(ctx, MemoryStore.listTodos(ctx, false), false, Reminders.cooling(ctx))
+    PhoneCalendar.syncStrong(ctx, false, Reminders.cooling(ctx))
       .catch((e: Error) => {
         log('item_sheet_edit_cal_err', e.message);
       });

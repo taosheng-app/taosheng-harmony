@@ -1,3 +1,5 @@
+import { skipProfile } from './SpeakerUpdates';
+import { EventRows } from './EventRows';
 /**
  * #314 首页事件多选 / 批量菜单的纯逻辑（对齐原版 TodayScreen + CopyContent + MergePrompt）。
  *
@@ -106,14 +108,9 @@ export function spanOfEvent(e: DigestEvent, rows: TranscriptRow[]): EventSpan {
 }
 
 /** 属于这件事的原话行（from/to 1 起，含端点）；老数据区间无效时按时间窗兜底。 */
-export function rowsOfEvent(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
-  const out: TranscriptRow[] = [];
-  if (e.from > 0 && e.to >= e.from && e.to <= rows.length) {
-    for (let i = e.from - 1; i < e.to; i++) {
-      out.push(rows[i]);
-    }
-    return out;
-  }
+export function rowsOfEvent(e: DigestEvent, rows: TranscriptRow[], index: EventRows = new EventRows(rows)): TranscriptRow[] {
+  const out = index.lines(e);
+  if (out.length || e.rowIds !== undefined || e.sourceEventId) return out;
   const sp: EventSpan = spanOfEvent(e, rows);
   for (let i = 0; i < rows.length; i++) {
     const r: TranscriptRow = rows[i];
@@ -127,10 +124,11 @@ export function rowsOfEvent(e: DigestEvent, rows: TranscriptRow[]): TranscriptRo
 
 /** 多件事的原话行合集（按时间排序、按行 id 去重）。 */
 export function rowsOfEvents(events: DigestEvent[], rows: TranscriptRow[]): TranscriptRow[] {
+  const index = new EventRows(rows);
   const seen: Set<string> = new Set<string>();
   const out: TranscriptRow[] = [];
   for (let i = 0; i < events.length; i++) {
-    const list: TranscriptRow[] = rowsOfEvent(events[i], rows);
+    const list: TranscriptRow[] = rowsOfEvent(events[i], rows, index);
     for (let k = 0; k < list.length; k++) {
       if (!seen.has(list[k].id)) {
         seen.add(list[k].id);
@@ -165,7 +163,7 @@ function speakerNameOf(r: TranscriptRow): string {
   if (nm !== '') {
     return nm;
   }
-  if (r.spkProfile !== undefined && r.spkProfile !== '') {
+  if (!skipProfile(r) && r.spkProfile) {
     return SpeakerProfile.profileName(r.day, r.spkProfile);
   }
   return '';
@@ -178,19 +176,14 @@ export function speakerLabelOf(r: TranscriptRow): string {
 
 /** 属于这件事的提取项：rowId 落在事件行区间；老数据无 rowId 时在原话里找最像的一句（同 EventSheet）。 */
 export function eventItemsOf(e: DigestEvent, items: DigestItem[], allRows: TranscriptRow[]): DigestItem[] {
-  const rowOrder: Map<string, number> = new Map<string, number>();
-  for (let i = 0; i < allRows.length; i++) {
-    rowOrder.set(allRows[i].id, i);
-  }
-  const mine: TranscriptRow[] = rowsOfEvent(e, allRows);
+  const mine = rowsOfEvent(e, allRows);
+  const members = new Set<string>(mine.map((r: TranscriptRow) => r.id));
   const out: DigestItem[] = [];
   for (let i = 0; i < items.length; i++) {
     const it: DigestItem = items[i];
     const rowId: string = it.rowId !== undefined ? it.rowId : '';
     if (rowId !== '') {
-      const at: number | undefined = rowOrder.get(rowId);
-      const n: number = at !== undefined ? at + 1 : -1;
-      if (n >= e.from && n <= e.to) {
+      if (members.has(rowId)) {
         out.push(it);
       }
       continue;

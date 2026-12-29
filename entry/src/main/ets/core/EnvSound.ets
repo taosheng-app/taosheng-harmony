@@ -983,7 +983,7 @@ export class EnvSound {
       const id: string = rows[i].id;
       const hash: number = id.indexOf('#');
       const base: string = hash >= 0 ? id.substring(0, hash) : id;
-      if (held.get(base) === true && rows[i].playbackDigest !== 2) {
+      if (!rows[i].importId && held.get(base) === true && rows[i].playbackDigest !== 2) {
         continue;
       }
       out.push(rows[i]);

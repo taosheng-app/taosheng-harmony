@@ -1,3 +1,4 @@
+import { skipProfile } from '../core/SpeakerUpdates';
 /**
  * 转写标注页：把一条转写的说话人标成「我 / 老婆 / 新名字」，
  * 标注的同时把该段声纹并入这个人的模板库 —— 标得越多，认人越准。
@@ -206,7 +207,7 @@ struct LabelPage {
     it.spkName = r.spkName;
     it.spkScore = r.spkScore;
     it.spkTag = spkTag;
-    it.spkProfile = r.spkProfile !== undefined ? r.spkProfile : '';
+    it.spkProfile = skipProfile(r) ? '' : (r.spkProfile ?? '');
     it.media = MediaGuard.isMedia(startMs, media);
     const rec: Record<string, Object> = r as object as Record<string, Object>;
     it.manual = rec.spkManual === true;

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { modelHarness } from './model_harness.mjs'
 
 const model = { id: 'm', name: '自定义', model: 'qwen-flash', baseUrl: 'https://test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', apiKey: 'example' }
-const sample = { events: [{ title: '看图', from: 1, to: 1 }], items: [{ category: '待办', content: '带地图', line: 1 }] }
+const sample = { events: [{ title: '看图', summary: '内容', evidence: { title: [1], summary: [1] }, from: 1, to: 1 }], items: [{ category: '待办', content: '带地图', line: 1 }] }
 const packet = data => JSON.stringify({ choices: [{ message: { content: JSON.stringify(data) } }] })
 
 test('改服务商名字不改变思考方式，未知地址不附带私有字段', () => {
@@ -71,7 +71,7 @@ test('并发的流式整理独立保留模型和行号，SSE 在中文半字处�
   const { run } = modelHarness(async (url, opts) => {
     const b = JSON.parse(opts.extraData)
     const label = b.model
-    const data = JSON.stringify({ ...sample, events: [{ title: label, from: 1, to: 1 }] })
+    const data = JSON.stringify({ ...sample, events: [{ title: label, summary: '内容', evidence: { title: [1], summary: [1] }, from: 1, to: 1 }] })
     const raw = new TextEncoder().encode('data: ' + JSON.stringify({ choices: [{ delta: { content: data }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
     if (label === '甲') await new Promise(resolve => setImmediate(resolve))
     return new Response(new ReadableStream({ start(c) { for (const byte of raw) c.enqueue(Uint8Array.of(byte)); c.close() } }), { headers: { 'content-type': 'text/event-stream' } })

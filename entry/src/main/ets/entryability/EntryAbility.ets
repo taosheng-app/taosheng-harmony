@@ -576,7 +576,7 @@ export default class EntryAbility extends UIAbility {
     Reminders.sync(this.context).then((n: number) => {
 
       log('reminder_fg_sync', n);
-      PhoneCalendar.syncStrong(this.context, MemoryStore.listTodos(this.context, false), false,
+      PhoneCalendar.syncStrong(this.context, false,
         Reminders.cooling(this.context)).then((sr: StrongCalendarSync) => {
         if (sr.wanted > 0 || sr.added > 0 || sr.removed > 0 || sr.error !== '') {
           log('strong_calendar_fg', `active=${sr.active ? 1 : 0}:wanted=${sr.wanted}:linked=${sr.linked}` +

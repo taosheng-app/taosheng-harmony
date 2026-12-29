@@ -1,3 +1,4 @@
+import { EventRows } from './EventRows';
 /**
  * 重做（对齐原版 redo/RedoContract + RedoEngine）。
  *
@@ -337,7 +338,7 @@ export class Redo {
     if (spans.length === 0) {
       return out;
     }
-    const selected = Redo.rowsIn(rows, spans);
+    const selected = rowsOfEvents(picked, rows);
     const sel = scope === REDO_DIGEST ? selected : RedoRows.expand(rows, selected);
     out.lines = sel.length;
     for (let i = 0; i < sel.length; i++) {
@@ -461,7 +462,7 @@ export class Redo {
       const key = `${pick.from}_${pick.to}`;
       const match = all.filter((e: DigestEvent): boolean => e.from === pick.from && e.to === pick.to);
       if (seen.has(key) || match.length !== 1 || match[0].title !== pick.title ||
-        match[0].summary !== pick.summary || (match[0].editedAt ?? 0) !== (pick.editedAt ?? 0) ||
+        match[0].summary !== pick.summary || JSON.stringify(match[0].rowIds) !== JSON.stringify(pick.rowIds) || (match[0].editedAt ?? 0) !== (pick.editedAt ?? 0) ||
         (match[0].topicId ?? 0) > 0) {
         throw new Error('redo_source_changed');
       }
@@ -479,7 +480,7 @@ export class Redo {
     const spans = Redo.spansOf(rows0, picked, input.digest?.events ?? [], AppFlags.autoDigestIntervalMin * 60000);
     const ids = new Set<string>(baseIds ?? []);
     const selected = baseIds !== undefined ?
-      rows0.filter((r: TranscriptRow): boolean => ids.has(RedoRows.baseOf(r.id))) : Redo.rowsIn(rows0, spans);
+      rows0.filter((r: TranscriptRow): boolean => ids.has(RedoRows.baseOf(r.id))) : rowsOfEvents(picked, rows0);
     if (selected.length === 0) {
       return fail(UiLanguage.text($r('app.string.ui_redo_empty')));
     }
@@ -487,6 +488,12 @@ export class Redo {
       return fail(UiLanguage.text($r('app.string.ui_redo_no_model')));
     }
     const sel = scope === REDO_DIGEST ? selected : RedoRows.expand(rows0, selected);
+    // 同一音频片段含未选原话时，整段重转会连带覆盖它们。仍允许只重新整理。
+    if (!baseIds && sel.length !== selected.length &&
+      (picked.some((event: DigestEvent) => !!event.sourceEventId || event.rowIds !== undefined) ||
+        sel.some((row: TranscriptRow) => row.playbackDigest === 1))) {
+      return fail(UiLanguage.text($r('app.string.ui_redo_shared_audio')));
+    }
     const fresh: TranscriptRow[] = [];
     let parts: number = 0;
     let expired: number = 0;
@@ -527,12 +534,15 @@ export class Redo {
     if (scope !== REDO_TRANS) {
       onStage(UiLanguage.text($r('app.string.ui_redo_scope_digest')));
       const projected = RedoRows.replace(rows0, fresh);
+      const selectedBases = new Set<string>(selected.map((row: TranscriptRow) => RedoRows.baseOf(row.id)));
+      const eligible = fresh.length ?
+        projected.filter((row: TranscriptRow) => selectedBases.has(RedoRows.baseOf(row.id))) : selected;
       const todos: DigestTodo[] = MemoryStore.digestTodos(ctx);
       const ignored: DigestIgnored[] = MemoryStore.digestIgnored(ctx);
       const pack = new PromptPack(ctx);
       // 非连续区间分别处理。原话索引始终以预计写回的整天为准，不把中间未选的记录合在一起。
       for (const span of spans) {
-        const rows = Topic.outside(ctx, Redo.rowsIn(projected, [span]));
+        const rows = Topic.outside(ctx, Redo.rowsIn(eligible, [span]));
         if (rows.length === 0) {
           return fail(UiLanguage.text($r('app.string.ui_redo_empty_range')));
         }
@@ -638,6 +648,7 @@ export class Redo {
       return fail(UiLanguage.text($r('app.string.ui_redo_merge_failed')));
     }
     const edit = new RedoEdit(ctx, day, input, []);
+    merged.rowIds = lines.map((r: TranscriptRow) => r.id);
     MemoryStore.applyPeopleEditsToBatch(rows0, picked, [merged], []);
     Redo.replaceEvents(edit, picked, [merged], [], true);
     const undoAt = edit.save(REDO_MERGE, UiLanguage.text($r('app.string.ui_redo_merge_title'), [`${picked.length}`]));
@@ -697,18 +708,9 @@ export class Redo {
       return 0;
     }
     // 原记录有明确出处、属于本次选择、且用户尚未处理，才允许用新条目替换。
-    const selected = new Set<string>();
-    const unselected = new Set<string>();
-    for (const event of hit) {
-      for (let i: number = event.from - 1; i >= 0 && i < event.to && i < edit.rows.length; i++) {
-        selected.add(edit.rows[i].id);
-      }
-    }
-    for (const event of kept) {
-      for (let i: number = event.from - 1; i >= 0 && i < event.to && i < edit.rows.length; i++) {
-        unselected.add(edit.rows[i].id);
-      }
-    }
+    const index = new EventRows(edit.rows);
+    const selected = index.ids(hit);
+    const unselected = index.ids(kept);
     const removed: DigestItem[] = [];
     const next: DigestItem[] = [];
     const seen = new Set<string>();

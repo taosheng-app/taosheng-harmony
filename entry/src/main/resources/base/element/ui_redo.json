@@ -7,6 +7,7 @@
     {"name": "ui_redo_busy", "value": "重做正在进行，请稍候"},
     {"name": "ui_redo_no_rows", "value": "这一天还没有原话"},
     {"name": "ui_redo_pick", "value": "先选要重做的事"},
+    {"name": "ui_redo_shared_audio", "value": "这段录音还包含未选中的原话。请只重新整理，或在原话页选择整段重新转写。"},
     {"name": "ui_redo_changed", "value": "记录已变化，请重新选择"},
     {"name": "ui_redo_failed", "value": "重做未完成，原记录已保留。请检查模型和存储空间。"},
     {"name": "ui_redo_empty", "value": "这段时间没有原话"},

@@ -20,7 +20,7 @@ import { NightBreak } from './NightBreak';
 
 const DOMAIN: number = 0x0001;
 const TAG: string = 'TAOSHENG';
-const MAX_SESSION_MS: number = 12 * 60 * 60 * 1000;
+export const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
 const READY_TIMEOUT_MS: number = 30000;
 const STOP_TIMEOUT_MS: number = 20000;
 /** 报告后处理版本：4 = 鼾声证据优先 + 强人声/媒体/待确认分离 + 用户确认反馈。 */
@@ -147,6 +147,8 @@ export class SleepTracker implements PcmSink {
   private onStatus: (s: string) => void = (_s: string): void => {};
   /** 录音时就判出“本人在说话”时回调（毫秒），用于当夜判断本人是否已起床。 */
   onSelfTalk: (durMs: number) => void = (_d: number): void => {};
+  /** 由页面统一结束采集、状态和提示，避免计时器抢先停掉录音。 */
+  onTimeout?: () => void;
   /** 每落一段鼾声就回调一次（结束时间），用于“本人醒着还在不在睡”的判定。 */
   onSnore: (atMs: number) => void = (_a: number): void => {};
   /** 翻身：传感器每秒都可能报，只做内存累加，30 秒 tick 才落一次盘。 */
@@ -291,11 +293,16 @@ export class SleepTracker implements PcmSink {
       this.tick(ctx);
     }, 30000);
     this.maxTimer = setTimeout(() => {
-      log('sleep_tracker_max', MAX_SESSION_MS);
-      this.stop(ctx).then((s: SleepSession | undefined) => {
-        this.onStatus(s !== undefined ? `已到 12 小时上限，自动停止：${s.events?.length ?? 0} 个事件` : '已到上限');
-      });
-    }, MAX_SESSION_MS);
+      if (!this.active || this.session?.id !== id) {
+        return;
+      }
+      log('sleep_tracker_max', MAX_NIGHT_MS);
+      if (this.onTimeout) {
+        this.onTimeout();
+      } else {
+        this.stop(ctx).then(() => this.onStatus('已到上限'));
+      }
+    }, MAX_NIGHT_MS);
     this.onStatus('夜间监测中：识别鼾声 / 咳嗽 / 梦话，锁屏继续');
     log('sleep_tracker_start', `${id}:${dir}`);
     return true;

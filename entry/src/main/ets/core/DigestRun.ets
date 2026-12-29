@@ -248,16 +248,4 @@ export class DigestRun {
     }
     DigestRun.persist(ctx);
   }
-
-  /** 今天还没整理的原话数：上次成功整理覆盖的行数之后的都算；换了天从头算。 */
-  static pendingLines(day: string, rowsNow: number): number {
-    if (DigestRun.lastRunAt <= 0) {
-      return rowsNow;
-    }
-    if (DigestRun.lastDay !== day) {
-      return rowsNow;
-    }
-    const d: number = rowsNow - DigestRun.lastRows;
-    return d > 0 ? d : 0;
-  }
 }

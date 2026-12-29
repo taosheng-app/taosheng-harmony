@@ -53,7 +53,7 @@ import { Settings, AppFlags } from '../core/Settings';
 import { AppColors, AppHeader, AppMetrics, EmptyState, StatusPill } from '../common/AppUi';
 import { AppMotion } from '../common/AppMotion';
 import { ThemeManager } from '../common/AppTheme';
-import { ShellNav, ShellParams, SHELL_TAB_MEMORY } from '../common/ShellNav';
+import { ShellNav, ShellParams, SHELL_TAB_MEMORY, SHELL_TAB_TODO } from '../common/ShellNav';
 import { EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetStore } from '../common/ItemSheetStore';
 import { SwipeRow } from '../common/SwipeRow';
@@ -418,8 +418,8 @@ export struct MemoryView {
   @State pendingTodos: TodoItem[] = [];
   /** 0=未完成 1=已完成 2=待确认（对齐原版三栏：待确认 N / 未完成 N / 已完成）。 */
   @State todoMode: number = 0;
-  /** 进待办页只自动选一次初始栏（待确认→未完成→已完成，取第一个有内容的）。 */
-  @State todoTabInited: boolean = false;
+  /** 只在进入时重置，刷新数据保留手动选中的栏。 */
+  private resetTodoTab: boolean = true;
   /** 已完成栏「最近 N 天」，点「查看更早」每次 +30 天。 */
   @State doneWindow: number = 7;
   private ignoreArmTimer: number = -1;
@@ -455,6 +455,7 @@ export struct MemoryView {
   private calMarks: Map<string, CalMark> = new Map<string, CalMark>();
   /** 换筛选/点日历某天后把列表拉回顶部，别让用户停在原来的位置看不见内容。 */
   private listScroller: Scroller = new Scroller();
+  private pendingScroller: Scroller = new Scroller();
   /** 原文页签自己的滚动器：搜索结果点进来要能滚到那一行。 */
   private txScroller: Scroller = new Scroller();
   /** 整理页签的滚动器 + 每个事件卡的纵向偏移：搜索结果点事件要能滚到那张卡。 */
@@ -1723,13 +1724,22 @@ export struct MemoryView {
     }, 0);
   }
 
-  /** 再点底栏「记忆」（当前页签 reselect）：回今天默认态并回顶。 */
+  /** 重进待办优先待确认，其次进行中。已完成只在用户主动选择时打开。 */
+  private resetTodos(): void {
+    this.resetTodoTab = true;
+    this.selecting = false;
+    this.selectedIds = [];
+    this.reloadDays();
+    this.scrollTodosToTop();
+  }
+
   onReselect(): void {
-    if (!this.active || this.isTodoMode() || this.reselectTab !== SHELL_TAB_MEMORY) {
-      return;
-    }
+    if (!this.active) return;
     setTimeout(() => {
-      if (this.active && !this.isTodoMode()) {
+      if (!this.active) return;
+      if (this.isTodoMode() && this.reselectTab === SHELL_TAB_TODO) {
+        this.resetTodos();
+      } else if (!this.isTodoMode() && this.reselectTab === SHELL_TAB_MEMORY) {
         this.resetMemoryToToday();
       }
     }, 0);
@@ -1765,11 +1775,10 @@ export struct MemoryView {
       return;
     }
     // #232 性能：切页先上屏，再刷新磁盘数据（已有数据先展示，避免切页同步阻塞）。
-    // 记忆实例并回「今天」默认态；待办实例保持自己的筛选与展开状态。
     setTimeout(() => {
       if (this.active) {
         if (this.isTodoMode()) {
-          this.reloadDays();
+          this.resetTodos();
         } else {
           this.resetMemoryToToday();
         }
@@ -2182,28 +2191,16 @@ export struct MemoryView {
     const todosAll: TodoItem[] = MemoryStore.todosFromState(st, allItems, true);
     this.refreshStarProgress(ctx, allStars, todosAll, this.rows);
     const todosUndone: TodoItem[] = todosAll.filter((x: TodoItem) => !x.done);
-    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone.slice();
     this.orderIds = st.order;
+    const hadPending = this.pendingTodos.length > 0;
     this.pendingTodos = MemoryStore.pendingFromState(st, allItems, 0);
-    // 原版进待办页默认停在第一个有内容的栏：待确认 → 未完成 → 已完成（全空停未完成）。
-    if (this.isTodoMode() && !this.todoTabInited) {
-      this.todoTabInited = true;
-      const und: number = todosUndone.length;
-      if (this.pendingTodos.length > 0) {
-        this.todoMode = 2;
-        this.includeDone = false;
-      } else if (und > 0) {
-        this.todoMode = 0;
-        this.includeDone = false;
-      } else if (todosAll.length - und > 0) {
-        this.todoMode = 1;
-        this.includeDone = true;
-        this.todos = todosAll.slice();
-      } else {
-        this.todoMode = 0;
-        this.includeDone = false;
-      }
+    const exhausted = this.todoMode === 2 && hadPending && !this.pendingTodos.length;
+    if (this.isTodoMode() && (this.resetTodoTab || exhausted)) {
+      this.resetTodoTab = false;
+      this.todoMode = this.pendingTodos.length ? 2 : 0;
+      this.includeDone = false;
     }
+    this.todos = this.todoMode === 1 ? todosAll.slice() : todosUndone;
     const tStar1: number = Date.now();
     // 按天日记：回顾、三组待办（当天提到/到期/完成）、分类笔记；直接用上面已加载的数据分组，不重复读盘。
     this.review = Diary.load(ctx, this.day);
@@ -2739,7 +2736,7 @@ export struct MemoryView {
   }
 
   /** 确认页点「添加 / 添加 N 条」：全部直接进进行中，强提醒/手机日历按卡片选择同步。 */
-  private confirmDrafts(): void {
+  private async confirmDrafts(): Promise<void> {
     if (!this.draftValid()) {
       promptAction.showToast({ message: '先把内容补全' });
       return;
@@ -2766,26 +2763,17 @@ export struct MemoryView {
     this.loadDay();
     promptAction.showToast({ message: `已添加 ${ids.length} 条到进行中` });
     if (wantCal && anyStrong) {
-      // #282：同时加手机日历 + 强提醒时，两者共用一次日历权限申请；都完成后给一条汇总结果，
-      // 不让强提醒自检 toast 在几十毫秒内把“已同时加到手机日历”顶掉，也不把内部术语“代理提醒”抛给用户。
-      const cooling: boolean = Reminders.cooling(ctx);
-      const calTask: Promise<number> = PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho);
-      const strongTask: Promise<StrongCalendarSync | undefined> = this.syncReminders(true);
-      calTask.then((eid: number) => {
-        strongTask.then((res: StrongCalendarSync | undefined) => {
-          if (eid > 0 && cooling && res !== undefined && res.permission && res.wanted > 0 &&
-            res.linked >= res.wanted) {
-            promptAction.showToast({ message: '已同时加到手机日历，强提醒由系统日历到点提醒' });
-          } else if (eid <= 0 && cooling && res !== undefined && !res.permission) {
-            promptAction.showToast({ message: '没加进手机日历，强提醒也需要允许日历权限' });
-          } else {
-            promptAction.showToast({ message: eid > 0 ? '已同时加到手机日历' : '没加进手机日历，请检查日历权限' });
-            if (cooling) {
-              this.checkStrongReady(res);
-            }
-          }
-        });
-      });
+      // 先登记日程，再同步提醒。若已拒绝权限，避免连续弹窗。
+      const eid = await PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho);
+      const res = await this.syncReminders(false);
+      if (eid > 0 && res?.active && res.permission && PhoneCalendar.strongEventOf(ctx, ids[0]) === eid) {
+        promptAction.showToast({ message: '已同时加到手机日历，强提醒由系统日历到点提醒' });
+      } else if (eid <= 0 && res?.active && !res.permission) {
+        promptAction.showToast({ message: '没加进手机日历，强提醒也需要允许日历权限' });
+      } else {
+        promptAction.showToast({ message: eid > 0 ? '已同时加到手机日历' : '没加进手机日历，请检查日历权限' });
+        if (res?.active) this.checkStrongReady(res);
+      }
     } else if (wantCal) {
       PhoneCalendar.add(ctx, ids[0], calContent, calDue, calWho).then((eid: number) => {
         if (eid > 0) {
@@ -2982,22 +2970,7 @@ export struct MemoryView {
         points.push(t);
       }
     }
-    const next: DigestEvent = {
-      sourceEventId: e.sourceEventId, important: e.important, createdAt: e.createdAt,
-      emotion: e.emotion, intensity: e.intensity, model: e.model, strategy: e.strategy,
-      from: e.from, to: e.to, scene: e.scene, title: title,
-      summary: this.eventSummary.trim(), points: points, people: e.people,
-      place: e.place ? e.place : '',
-      // 手动改过的痕迹：重做时面板要提醒「N 件事你手动改过，重做会覆盖你的修改」，撤销后也要还原
-      startMs: e.startMs, endMs: e.endMs, editedAt: Date.now(),
-      // 第一次编辑保留整理原样，之后继续编辑不覆盖原样（对齐原版 EventSheet/EditEventSheet 恢复原样）
-      origTitle: e.origTitle !== undefined ? e.origTitle : e.title,
-      origSummary: e.origSummary !== undefined ? e.origSummary : e.summary,
-      origPoints: e.origPoints !== undefined ? e.origPoints : e.points.slice(),
-      // 手动改标题不能顺带把「原话已改」标记或人名改法弄丢
-      transcriptEditedAt: e.transcriptEditedAt,
-      peopleEdits: e.peopleEdits,
-    };
+    const next = MemoryStore.editEvent(e, title, this.eventSummary.trim(), points);
     const ctx = getContext() as common.UIAbilityContext;
     const all = MemoryStore.loadDay(ctx, this.day).events;
     const idx = unchangedIndex(all, e);
@@ -3448,7 +3421,10 @@ export struct MemoryView {
   private async toggleCalendar(it: TodoItem): Promise<void> {
     const ctx = getContext() as common.UIAbilityContext;
     if (this.etEventId > 0) {
-      await PhoneCalendar.remove(ctx, it.id);
+      if (!await PhoneCalendar.remove(ctx, it.id)) {
+        promptAction.showToast({ message: '手机上没找到这条日程' });
+        return;
+      }
       this.etEventId = 0;
       log('ui_todo_calendar_undo', it.id);
       promptAction.showToast({ message: '已从日历撤销' });
@@ -3481,7 +3457,7 @@ export struct MemoryView {
         log('ui_reminder_synced', n);
       }
       // 代理提醒被系统拒（1700002/reminder_capability 未放行）时，用独立系统日历兜底。
-      return PhoneCalendar.syncStrong(ctx, MemoryStore.listTodos(ctx, false), askCalendarPerm,
+      return PhoneCalendar.syncStrong(ctx, askCalendarPerm,
         Reminders.cooling(ctx)).then((res: StrongCalendarSync) => {
         if (res.wanted > 0 || res.added > 0 || res.removed > 0 || res.error !== '') {
           log('ui_strong_calendar_sync',
@@ -3895,9 +3871,6 @@ export struct MemoryView {
     this.pendingIgnoreArm = false;
     this.loadDay();
     this.syncReminders();
-    if (this.pendingTodos.length === 0 && this.visibleTodos().length === 0) {
-      this.setTodoMode(1);
-    }
     promptAction.showToast({ message: n > 0 ? `已忽略 ${n} 条（提取项还在）` : '没有待确认' });
   }
 
@@ -4534,8 +4507,13 @@ export struct MemoryView {
     this.selecting = false;
     this.selectedIds = [];
     this.loadDay();
+    this.scrollTodosToTop();
+  }
+
+  private scrollTodosToTop(): void {
     try {
-      this.listScroller.scrollEdge(Edge.Top);
+      const scroller = this.todoMode === 2 ? this.pendingScroller : this.listScroller;
+      scroller.scrollEdge(Edge.Top);
     } catch (e) {
     }
   }
@@ -4792,7 +4770,7 @@ export struct MemoryView {
         EmptyState({ title: '没有待确认的待办', hint: '整理出的新待办会先落到这里，接受后才进未完成列表。' })
       }.layoutWeight(1).width('100%')
     } else {
-      Scroll() {
+      Scroll(this.pendingScroller) {
         Column({ space: 0 }) {
           if (this.pendingTodos.length > 1) {
             Row({ space: 8 }) {

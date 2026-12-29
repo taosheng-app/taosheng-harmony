@@ -39,16 +39,18 @@ export interface AttrLine {
   why: string;
 }
 
-/** 一天的归属结果 + 统计。 */
-export interface AttrDay {
-  lines: AttrLine[];
-  /** 准入的行（按原顺序）。 */
+export interface DigestInput {
   filed: TranscriptRow[];
+  ranges: MediaRange[];
+}
+
+/** 一天的归属结果 + 统计。 */
+export interface AttrDay extends DigestInput {
+  lines: AttrLine[];
   people: number;
   broadcast: number;
   /** 媒体段里靠声纹/对话链救回来的行数——这个数最能说明“混合场景有没有被判死”。 */
   rescued: number;
-  ranges: MediaRange[];
 }
 
 /** 出处：T10「听原声、看原话」靠这个定位到具体音频段。 */
@@ -467,6 +469,53 @@ export class Attribution {
     return false;
   }
 
+  /** 只排除同一音源的尾句，不延长整段媒体区间，以免吞掉中间的真人对话。 */
+  private static mediaTails(rows: TranscriptRow[], ranges: MediaRange[]): Set<string> {
+    const tails = new Set<string>();
+    if (ranges.length === 0) {
+      return tails;
+    }
+    const sources = new Map<string, TranscriptRow[]>();
+    for (const row of rows) {
+      // 溢出档案 U 可能收纳过完全不同的人，不能用它证明音源相同。
+      if (!row.spkProfile?.startsWith('P') || row.spkName || row.spkManual || row.spkNotMe ||
+        row.importId || row.playbackDigest === 2) {
+        continue;
+      }
+      const key = row.day + '/' + row.spkProfile;
+      const group = sources.get(key);
+      if (group) {
+        group.push(row);
+      } else {
+        sources.set(key, [row]);
+      }
+    }
+    sources.forEach((group: TranscriptRow[]) => {
+      if (group.length < 12) {
+        return;
+      }
+      const counts = new Map<MediaRange, number>();
+      for (const row of group) {
+        const range = Attribution.rangeOf(row.startMs, ranges);
+        if (range) {
+          counts.set(range, (counts.get(range) ?? 0) + 1);
+        }
+      }
+      counts.forEach((count: number, range: MediaRange) => {
+        if (count < group.length * 0.75) {
+          return;
+        }
+        for (const row of group) {
+          const gap = row.startMs - range.to;
+          if (gap > 0 && gap <= 15 * 60000 && !Attribution.inRanges(row.startMs, ranges)) {
+            tails.add(row.id);
+          }
+        }
+      });
+    });
+    return tails;
+  }
+
   /** 扫一天，给每行定归属。纯函数，不改数据。 */
   static ofDay(rows: TranscriptRow[]): AttrDay {
     const ranges: MediaRange[] = Attribution.unionRanges(MediaGuard.ranges(rows), Attribution.dutyBlocks(rows));
@@ -478,6 +527,7 @@ export class Attribution {
     const statCache: Map<string, RangeStat> = new Map<string, RangeStat>();
     const blocks: Set<string> = Attribution.unknownBlocks(rows);
     const repeats: Set<string> = Attribution.repeatLines(rows);
+    const tails = Attribution.mediaTails(rows, ranges);
     // #286 性能：chained 原来每行回扫全表找人名，长日 O(n²)；先收集有序名单再二分。
     const namedStarts: number[] = [];
     for (let i = 0; i < rows.length; i++) {
@@ -501,6 +551,9 @@ export class Attribution {
       } else if (r.spkName === '外放') {
         label = 'broadcast';
         why = 'external';
+      } else if (tails.has(r.id) && !Attribution.chainedAt(namedStarts, r.startMs)) {
+        label = 'broadcast';
+        why = 'media_tail';
       } else if (blocks.has(r.id)) {
         // 连续未知音源连播：电视/广播/有声书，不是屋里对话。
         label = 'broadcast';
@@ -557,7 +610,20 @@ export class Attribution {
     };
   }
 
-  /** 只取准入的行，并把统计打成一行日志。整理链路的入口。 */
+  /** 只用现场原话判断媒体区间。导入文件独立于录制现场，按原顺序交回整理。 */
+  static digestInput(rows: TranscriptRow[]): DigestInput {
+    const live = rows.filter((r: TranscriptRow) => !r.importId);
+    if (!live.length) return { filed: rows, ranges: [] };
+    const attr = Attribution.admit(live);
+    if (live.length === rows.length) return attr;
+    const accepted = new Set<string>(attr.filed.map((r: TranscriptRow) => r.id));
+    return {
+      filed: rows.filter((r: TranscriptRow) => !!r.importId || accepted.has(r.id)),
+      ranges: attr.ranges
+    };
+  }
+
+  /** 只取准入的行，并把统计打成一行日志。 */
   static admit(rows: TranscriptRow[]): AttrDay {
     const d: AttrDay = Attribution.ofDay(rows);
     log('attr_day', `keep${d.people}/all${rows.length}:broadcast${d.broadcast}:rescued${d.rescued}` +

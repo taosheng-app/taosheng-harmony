@@ -262,6 +262,7 @@ export class Rhythm {
       if (row === '') {
         return false;
       }
+      if (e.rowIds) return e.rowIds.includes(row);
       const n: number | undefined = rowNo.get(row);
       return n !== undefined && n >= e.from && n <= e.to;
     };

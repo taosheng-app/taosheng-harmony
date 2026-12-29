@@ -196,3 +196,12 @@ test('首次创建、重复开始、补建和预约不会覆盖已有专题标�
   assert.equal(Topic.load(ctx,true).length,3)
   assert.equal(Topic.byId(ctx,t.id).marks[0].at,at)
 })
+
+test('删除前按跨日原话定位，昨日末句不误删今天的标记',()=>{
+  const midnight=new Date('2026-04-12T00:00:00').getTime()
+  const a=row('before',midnight-3000,1000),b={...row('after',midnight,5000),day:'2026-04-12'}
+  const {MarkBook}=setup([a,b])
+  MarkBook.record(ctx,0,midnight+1000)
+  assert.equal(MarkBook.forRows(ctx,day,[a],[true]).length,0)
+  assert.equal(MarkBook.forRows(ctx,b.day,[b],[true]).length,1)
+})

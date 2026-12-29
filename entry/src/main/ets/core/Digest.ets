@@ -1,3 +1,4 @@
+import { parseDigestReply } from './DigestReply';
 import { Modules } from './modules/Modules';
 import { Access, Feature } from './access/Access';
 /**
@@ -14,7 +15,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TranscriptRow } from './SegmentStore';
 import { MediaGuard, MediaRange } from './MediaGuard';
-import { Attribution, AttrDay } from './Attribution';
+import { Attribution } from './Attribution';
 import { AppFlags } from './Settings';
 import { LocationStore } from './LocationStore';
 import { SituationStore } from './SituationStore';
@@ -41,6 +42,8 @@ function log(k: string, v: string | number): void {
 }
 
 export interface DigestEvent {
+  /** 精确成员。旧版本只有起止行号，恢复的数据优先使用来源事件号。 */
+  rowIds?: string[];
   /** 原事件标识只用于恢复明确的跨天关联。重新整理产生的新事件不继承。 */
   sourceEventId?: number;
   important?: boolean;
@@ -440,38 +443,6 @@ interface ChatResp {
   usage?: ApiUsage;
 }
 
-interface RawItem {
-  category?: string;
-  kind?: string;
-  content?: string;
-  due?: string;
-  who?: string;
-  /** 直接依据的本批原话编号（提示词里要求每条都必须给）。 */
-  line?: number;
-}
-
-interface RawEvent {
-  from?: number;
-  to?: number;
-  scene?: string;
-  title?: string;
-  summary?: string;
-  points?: string[];
-  people?: string[];
-  place?: string;
-}
-
-interface RawDigest {
-  events?: RawEvent[];
-  items?: RawItem[];
-  done_hints?: RawDoneHint[];
-}
-
-interface RawDoneHint {
-  item_id?: number;
-  line_id?: number;
-}
-
 class DigestSession {
   billing?: OfficialBatch;
   providers: DigestProvider[] = [];
@@ -481,6 +452,7 @@ class DigestSession {
 
   readonly pack: PromptPack;
   readonly system: string;
+  readonly requireEvidence: boolean;
   readonly version: PromptVer;
 
   constructor(providers: DigestProvider[], rows: TranscriptRow[], ctx: common.Context, day: string,
@@ -489,6 +461,7 @@ class DigestSession {
     this.pack = pack;
     const template: string = Prompts.text(ctx, 'digest', pack);
     this.system = Digest.promptFor(day, template, pack);
+    this.requireEvidence = template.includes('"evidence"');
     this.version = {
       stamp: promptStamp(template),
       customized: template.trim() !== pack.template('digest').trim(),
@@ -775,7 +748,7 @@ export class Digest {
     // 现在改成逐句判定——媒体段里的注册人/对话链救回来，单一音源连播整段不要。
     // 文件录音由用户明确选择。手机当时的外放、位置和在用应用与它无关。
     const fileOnly = rows.every((row: TranscriptRow): boolean => !!row.importId);
-    const attr: AttrDay | undefined = fileOnly ? undefined : Attribution.admit(rows);
+    const attr = fileOnly ? undefined : Attribution.digestInput(rows);
     const feed: TranscriptRow[] = attr ? attr.filed : rows;
     const media: MediaRange[] = attr ? attr.ranges : [];
     if (feed.length === 0) {
@@ -846,25 +819,8 @@ export class Digest {
           allDone.push(b.doneIds[i]);
         }
       }
-      const bh: DigestDoneHint[] = b.hints ? b.hints as DigestDoneHint[] : [];
-      for (let i = 0; i < bh.length; i++) {
-        let dup: boolean = false;
-        for (let k = 0; k < allHints.length; k++) {
-          if (allHints[k].itemId === bh[i].itemId) {
-            dup = true;
-            break;
-          }
-        }
-        if (!dup) {
-          let text: string = bh[i].text;
-          if (text === '' && bh[i].lineId >= 1 && bh[i].lineId <= rows.length) {
-            text = (rows[bh[i].lineId - 1].text ? rows[bh[i].lineId - 1].text : '').trim();
-            if (text.length > 120) {
-              text = text.substring(0, 120);
-            }
-          }
-          allHints.push({ itemId: bh[i].itemId, lineId: bh[i].lineId, text: text });
-        }
+      for (const hint of b.hints ?? []) {
+        if (!allHints.some((item: DigestDoneHint) => item.itemId === hint.itemId)) allHints.push(hint);
       }
     }
     // 对齐原版 DigestCoalesce：相邻、短间隔、同场合的碎片事件兜底合成一件。
@@ -1155,7 +1111,7 @@ export class Digest {
         stream: !Digest.streamDisabled,
       };
       if (!provider.official) applyModelOptions(provider.baseUrl, body, deep, true);
-      const out: BatchOutcome = await Digest.callProvider(session, ctx, provider, body, rows, start, end);
+      const out: BatchOutcome = await Digest.callProvider(session, ctx, provider, body, rows, start, end, todos);
       if (out.ok) {
         if (pi > 0) {
           Providers.noteSwitch(ctx, '整理', provider.name, lastKind);
@@ -1387,13 +1343,13 @@ export class Digest {
    * 设置页的“本月用量”和排障都读这份记录。记账失败不影响整理。
    */
   private static async callProvider(session: DigestSession, ctx: common.Context, provider: DigestProvider,
-    body: ChatBody, feed: TranscriptRow[], start: number, end: number): Promise<BatchOutcome> {
+    body: ChatBody, feed: TranscriptRow[], start: number, end: number, todos: DigestTodo[]): Promise<BatchOutcome> {
     const t0: number = Date.now();
     let chars: number = 0;
     if (body.messages.length > 1 && typeof body.messages[1].content === 'string') {
       chars = (body.messages[1].content as string).length;
     }
-    const out: BatchOutcome = await Digest.callProviderRaw(session, ctx, provider, body, feed, start, end);
+    const out: BatchOutcome = await Digest.callProviderRaw(session, ctx, provider, body, feed, start, end, todos);
     if (provider.official) return out;
     Usage.record(ctx, {
       at: t0, provider: provider.name, ok: out.ok, ms: Date.now() - t0, chars: chars,
@@ -1404,7 +1360,7 @@ export class Digest {
   }
 
   private static async callProviderRaw(session: DigestSession, ctx: common.Context, provider: DigestProvider,
-    body: ChatBody, feed: TranscriptRow[], start: number, end: number): Promise<BatchOutcome> {
+    body: ChatBody, feed: TranscriptRow[], start: number, end: number, todos: DigestTodo[]): Promise<BatchOutcome> {
     const fail: BatchOutcome = { ok: false, events: [], items: [], doneIds: [], failKind: 'format',
       provider: provider.name, providerModel: provider.model };
     try {
@@ -1471,64 +1427,18 @@ export class Digest {
       }
       content = Digest.stripFence(content);
       log('digest_content_len', `${provider.name}:${content.length}`);
-      let rd: RawDigest;
-      try {
-        rd = JSON.parse(content) as RawDigest;
-      } catch (pe) {
-        log('digest_parse_error', `${start + 1}-${end}:${provider.name}:invalid_json`);
-        return fail;
-      }
-      // 模型只能引用本批的行，越界编号不能指到下一批的录音。
-      if (!rd || !Array.isArray(rd.events) || !Array.isArray(rd.items)) {
-        return fail;
-      }
-      const batchRows: TranscriptRow[] = feed.slice(start, end);
       let out: DigestResult;
       try {
-        out = Digest.normalize(session, rd, batchRows, 0);
+        out = parseDigestReply(content, feed.slice(start, end), session.rowNo, todos,
+          session.requireEvidence);
       } catch (e) {
+        log('digest_parse_error', tag);
         return fail;
       }
-      // 出处遵守率：模型漏给 line 时这条只能靠文字兜底定位，命中率会掉。用日志盯住提示词有没有被遵守。
-      let withLine: number = 0;
-      const rawItems: RawItem[] = rd.items ? rd.items : [];
-      for (let i = 0; i < rawItems.length; i++) {
-        const n: number = Number(rawItems[i].line);
-        if (!Number.isNaN(n) && n >= 1) {
-          withLine++;
-        }
-      }
-      log('digest_item_line', `${withLine}/${rawItems.length}`);
-      const doneIds: number[] = [];
-      const hints: DigestDoneHint[] = [];
-      if (rd.done_hints) {
-        for (let i = 0; i < rd.done_hints.length; i++) {
-          const n: number = Number(rd.done_hints[i].item_id);
-          if (!Number.isNaN(n) && n > 0 && !doneIds.includes(n)) {
-            doneIds.push(n);
-            // line_id 是 buildTranscript 里本批的 [n]；原话就在这里按 feed+start 取回，
-            // 不能等到 run() 再拿全量 rows 按编号取（分批时编号是批内的，会串行）。
-            const ln: number = Number(rd.done_hints[i].line_id);
-            const rowId: string = Digest.lineRowId(batchRows, 0, ln);
-            let text: string = '';
-            if (rowId !== '') {
-              const at: number = start + ln - 1;
-              if (at >= 0 && at < feed.length) {
-                text = (feed[at].text ? feed[at].text : '').trim();
-                if (text.length > 120) {
-                  text = text.substring(0, 120);
-                }
-              }
-            }
-            hints.push({ itemId: n, lineId: session.rowNo.get(rowId) ?? 0, text: text });
-          }
-        }
-      }
-      log('digest_done_hint_parse', `${doneIds.length}:${hints.length}`);
       const pt: number = usageTokens(usage, 'p');
       const ct: number = usageTokens(usage, 'c');
-      return { ok: true, events: out.events, items: out.items, doneIds: doneIds,
-        failKind: '', hints: hints,
+      return { ok: true, events: out.events, items: out.items, doneIds: out.doneIds,
+        failKind: '', hints: out.hints,
         promptTokens: pt, completionTokens: ct, totalTokens: pt + ct,
         provider: provider.name, providerModel: provider.model };
     } catch (e) {
@@ -1723,97 +1633,6 @@ export class Digest {
       }
     }
     return t.trim();
-  }
-
-  /**
-   * 把模型返回的原始结构转成内部结构。
-   * [feed] 是这一批实际喂进去的行，[start] 是本批第一行在 feed 里的下标：
-   * 模型给的 items.line / done_hints.line_id 都是「本批编号（从 1 开始）」，
-   * 必须在这里翻译成当天转写行 id，否则落盘后没有任何办法再找回那句原话。
-   */
-  private static normalize(session: DigestSession, rd: RawDigest, feed: TranscriptRow[], start: number): DigestResult {
-    const out: DigestResult = { events: [], items: [], doneIds: [] };
-    if (rd.events) {
-      for (let i = 0; i < rd.events.length; i++) {
-        const e: RawEvent = rd.events[i];
-        // 本批编号 → 当天行号（与 items.line 同一套翻译），再取这段原话的真实起止。
-        const nf: number = Digest.dayRowNo(session, feed, start, e.from);
-        const ntRaw: number = Digest.dayRowNo(session, feed, start, e.to);
-        const nt: number = ntRaw > nf ? ntRaw : nf;
-        if (nf === 0 || ntRaw < nf) {
-          throw new Error('invalid_event_range');
-        }
-        const atF: number = start + Number(e.from) - 1;
-        const atT: number = ntRaw > 0 ? start + Number(e.to) - 1 : atF;
-        const lastAt: number = atT >= atF && atT < feed.length ? atT : atF;
-        let sMs: number = 0;
-        let eMs: number = 0;
-        if (atF >= 0 && atF < feed.length) {
-          sMs = feed[atF].startMs;
-        }
-        if (lastAt >= 0 && lastAt < feed.length) {
-          const r: TranscriptRow = feed[lastAt];
-          eMs = r.startMs + (r.durMs > 0 ? r.durMs : 1000);
-        }
-        const item: DigestEvent = {
-          from: nf,
-          to: nt,
-          scene: e.scene ? e.scene : '其他',
-          title: e.title ? e.title : '',
-          summary: e.summary ? e.summary : '',
-          points: e.points ? e.points : [],
-          people: e.people ? e.people : [],
-          place: e.place && `${e.place}` !== 'null' ? `${e.place}`.trim() : '',
-          startMs: sMs,
-          endMs: eMs,
-        };
-        out.events.push(item);
-      }
-    }
-    if (rd.items) {
-      for (let i = 0; i < rd.items.length; i++) {
-        const it: RawItem = rd.items[i];
-        const item: DigestItem = {
-          category: it.category ? it.category : '关键信息',
-          kind: it.kind ? it.kind : '',
-          content: it.content ? it.content : '',
-          due: it.due ? it.due : '',
-          who: it.who ? it.who : '',
-          rowId: Digest.lineRowId(feed, start, it.line),
-        };
-        if (item.content !== '') {
-          out.items.push(item);
-        }
-      }
-    }
-    return out;
-  }
-
-  /** 本批编号 → 当天行号（1 起）；越界或找不到返回 0（不猜）。 */
-  private static dayRowNo(session: DigestSession, feed: TranscriptRow[], start: number, line?: number): number {
-    const id: string = Digest.lineRowId(feed, start, line);
-    if (id === '') {
-      return 0;
-    }
-    const v: number | undefined = session.rowNo.get(id);
-    return v !== undefined ? v : 0;
-  }
-
-  /** 本批编号 → 行 id；越界或没给返回空串（不猜）。 */
-  private static lineRowId(feed: TranscriptRow[], start: number, line?: number): string {
-    if (line === undefined) {
-      return '';
-    }
-    const n: number = Number(line);
-    if (!Number.isInteger(n) || n < 1) {
-      return '';
-    }
-    const at: number = start + n - 1;
-    if (at < 0 || at >= feed.length) {
-      return '';
-    }
-    const r: TranscriptRow = feed[at];
-    return r.id ? r.id : '';
   }
 
   static save(ctx: common.Context, day: string, out: DigestResult): void {

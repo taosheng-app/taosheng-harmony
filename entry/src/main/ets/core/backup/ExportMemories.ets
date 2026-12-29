@@ -1,3 +1,4 @@
+import { EventRows } from '../EventRows';
 import { DigestEvent, DigestResult } from '../Digest';
 import { ReviewDoc } from '../Diary';
 import { TranscriptRow } from '../SegmentStore';
@@ -46,6 +47,7 @@ function eventValues(event: DigestEvent, rows: TranscriptRow[], day: string, id:
 
 function exportEvents(day: string, digest: DigestResult, rows: TranscriptRow[], stars: StarRec[],
   writer: VolumeWriter, links: MemoryLinks): void {
+  const index = new EventRows(rows);
   digest.events.forEach((event: DigestEvent, i: number) => {
     const id = writer.id('memory_events', day + ':' + (i + 1));
     const star = stars.find((s: StarRec) => s.day === day && s.from === event.from && s.to === event.to);
@@ -53,9 +55,7 @@ function exportEvents(day: string, digest: DigestResult, rows: TranscriptRow[], 
     writer.add('memory_events', values);
     links.events.set(day + '#' + event.from, id);
     if (event.topicId) links.topics.set(event.topicId, id);
-    for (let j = Math.max(0, event.from - 1); j < Math.min(rows.length, event.to); j++) {
-      const row = rows[j];
-      if (event.sourceEventId && row.sourceEventId !== undefined) continue;
+    for (const row of index.lines(event)) {
       // A stale index after an edit must never attach a different conversation.
       if (event.startMs && row.startMs + row.durMs < event.startMs) continue;
       if (event.endMs && row.startMs > event.endMs) continue;

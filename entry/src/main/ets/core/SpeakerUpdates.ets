@@ -25,10 +25,14 @@ export interface AppliedSpeakers {
   named: number;
 }
 
+export function skipProfile(r: TranscriptRow): boolean {
+  return r.spkManual === true || r.spkNotMe === true || r.spkName === '外放' || !!r.playbackDigest;
+}
+
 export function speakerBatch(day: string, rows: TranscriptRow[]): SpeakerBatch {
   const updates: SpeakerUpdate[] = [];
   for (const r of rows) {
-    if (r.spkManual === true || r.spkNotMe === true) {
+    if (skipProfile(r)) {
       continue;
     }
     updates.push({
@@ -67,7 +71,7 @@ export function applySpeakers(ctx: common.Context, batch: SpeakerBatch): Applied
     }
     seen.add(row.id);
     const item: SpeakerUpdate | undefined = changes.get(row.id);
-    if (!item || row.spkManual || row.spkNotMe || row.at !== item.at || row.startMs !== item.startMs ||
+    if (!item || skipProfile(row) || row.at !== item.at || row.startMs !== item.startMs ||
       row.durMs !== item.durMs || row.spkTag !== item.spkTag) {
       continue;
     }

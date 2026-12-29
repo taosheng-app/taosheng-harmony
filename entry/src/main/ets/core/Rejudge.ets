@@ -16,7 +16,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Voiceprint } from './Voiceprint';
 import { SpeakerProfile, ProfileAssign, ProfileName, ProfileRow } from './SpeakerProfile';
 import { TranscriptRow } from './SegmentStore';
-import { SpeakerBatch, speakerBatch } from './SpeakerUpdates';
+import { SpeakerBatch, speakerBatch, skipProfile } from './SpeakerUpdates';
 import { Attribution } from './Attribution';
 import { MediaRange } from './MediaGuard';
 import { dumpChunked } from './HilogDump';
@@ -179,9 +179,24 @@ export class Rejudge {
     return out;
   }
 
-  /** 人工标注（spkManual=true）的行是 ground truth，重算时原样保留，不参与判人、不被清名。 */
-  private static manualOf(r: TranscriptRow): boolean {
-    return r.spkManual === true || r.spkNotMe === true;
+  /** 重建时档案编号可能复用，未覆盖的行必须解除旧关联。只有快速重评才沿用原编号。 */
+  private static applyProfiles(rows: TranscriptRow[], names: Map<string, ProfileName>,
+    rebuilt?: Map<string, string>): number {
+    let named = 0;
+    for (const row of rows) {
+      if (skipProfile(row)) {
+        continue;
+      }
+      const id = (rebuilt ? rebuilt.get(row.id) : row.spkProfile) ?? '';
+      const profile = names.get(id);
+      row.spkProfile = profile?.mergeInto || id;
+      row.spkName = profile?.name ?? '';
+      row.spkScore = profile?.score ?? 0;
+      if (row.spkName) {
+        named++;
+      }
+    }
+    return named;
   }
 
   private static runDay(ctx: Context, day: string, emit: (result: SpeakerBatch) => void): RejudgeStat {
@@ -290,7 +305,6 @@ export class Rejudge {
     }
     log('rejudge_media', `${media.length}blocks:${mediaRows}rows`);
 
-    let named: number = 0;
     // 先只记「这一组属于哪个档案」，名字等全部算完再统一裁决定一次（见 SpeakerProfile.resolve）。
     const owner: Map<string, string> = new Map<string, string>();
     Rejudge.prog.groupCount = groups.length;
@@ -332,7 +346,7 @@ export class Rejudge {
       const tagRows: TranscriptRow[][] = [];
       for (let i = 0; i < g.rows.length; i++) {
         const r: TranscriptRow = g.rows[i];
-        if (Rejudge.manualOf(r)) {
+        if (skipProfile(r)) {
           // 人工标注是 ground truth：不进判人档案，收尾也原样保留。
           continue;
         }
@@ -393,43 +407,7 @@ export class Rejudge {
     // 收尾：同一天同名档案只留 peak 最高的一条，再把最终名字落到行上。
     Rejudge.prog.stage = 'resolve';
     Rejudge.flushProgress(ctx);
-    const names: Map<string, ProfileName> = SpeakerProfile.resolve(day);
-    let uncovered: number = 0;
-    let cleared: number = 0;
-    for (let i = 0; i < rows.length; i++) {
-      if (Rejudge.manualOf(rows[i])) {
-        // 人工标注原样保留：不参与收尾裁决，也不被清名。
-        continue;
-      }
-      const id: string | undefined = owner.get(rows[i].id);
-      if (id === undefined) {
-        // 没覆盖到（音频缺失/过短）：档案已重建，旧行引用的结论一律作废，
-        // 否则会留下“档案早就没名字了、行里还写着老婆”的脏数据。
-        uncovered++;
-        let pid: string = '';
-        const rawPid: string | undefined = rows[i].spkProfile;
-        if (rawPid !== undefined && rawPid !== null) {
-          pid = rawPid;
-        }
-        const old: ProfileName | undefined = pid === '' ? undefined : names.get(pid);
-        if (old === undefined || old.name === '') {
-          if (rows[i].spkName !== '' || rows[i].spkScore !== 0) {
-            cleared++;
-          }
-          rows[i].spkName = '';
-          rows[i].spkScore = 0;
-        }
-        continue;
-      }
-      const pn: ProfileName | undefined = names.get(id);
-      rows[i].spkProfile = id;
-      rows[i].spkName = pn === undefined ? '' : pn.name;
-      rows[i].spkScore = pn === undefined ? 0 : pn.score;
-      if (rows[i].spkName !== '') {
-        named++;
-      }
-    }
-    log('rejudge_cover', `${rows.length}:${uncovered}:${cleared}`);
+    const named = Rejudge.applyProfiles(rows, SpeakerProfile.resolve(day), owner);
 
     // 分日提交到主线程，避免后台计算期间的新增转写和人工标注丢失。
     Rejudge.prog.stage = 'write';
@@ -458,33 +436,7 @@ export class Rejudge {
     try {
       Rejudge.prog.stage = 'resolve';
       Rejudge.flushProgress(ctx);
-      const names: Map<string, ProfileName> = SpeakerProfile.resolve(day);
-      let named: number = 0;
-      for (let i = 0; i < rows.length; i++) {
-        const r: TranscriptRow = rows[i];
-        const rawPid: string | undefined = r.spkProfile;
-        const pid: string = rawPid === undefined ? '' : rawPid;
-        const pn: ProfileName | undefined = pid === '' ? undefined : names.get(pid);
-        if (Rejudge.manualOf(r)) {
-          if (pn !== undefined && pn.mergeInto !== undefined && pn.mergeInto !== '') {
-            r.spkProfile = pn.mergeInto;
-          }
-          continue;
-        }
-        if (pn === undefined) {
-          r.spkName = '';
-          r.spkScore = 0;
-          continue;
-        }
-        if (pn.mergeInto !== undefined && pn.mergeInto !== '') {
-          r.spkProfile = pn.mergeInto;
-        }
-        r.spkName = pn.name;
-        r.spkScore = pn.score;
-        if (r.spkName !== '') {
-          named++;
-        }
-      }
+      const named = Rejudge.applyProfiles(rows, SpeakerProfile.resolve(day));
       Rejudge.prog.stage = 'write';
       Rejudge.flushProgress(ctx);
       if (!SpeakerProfile.save(ctx)) {

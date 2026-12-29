@@ -150,7 +150,7 @@ test('a later interruption preserves the task identifiers of earlier batches, ne
     if (req.path !== '/v1/chat/completions') return
     const payload=JSON.parse(Buffer.from(req.data))
     seen.push(payload)
-    return chatReply(payload,JSON.stringify({events:[{title:'test',from:1,to:1}],items:[]}))
+    return chatReply(payload,JSON.stringify({events:[{title:'test',summary:'test',evidence:{title:[1],summary:[1]},from:1,to:1}],items:[]}))
   })
   const {Digest,run}=modelHarness(()=>assert.fail('must not use a custom provider'),false,g)
   account.choose('digest',true)

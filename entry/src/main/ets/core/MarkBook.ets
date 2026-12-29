@@ -66,6 +66,18 @@ export class MarkBook {
     return m.topicId ? Topic.changeMark(ctx, m.topicId, m.at, m.id, text) : Marks.setLabel(ctx, m.id, text);
   }
 
+  /** 先按完整时间线固定归属，避免删掉首日原话后把跨夜的标记重新匹配到另一句。 */
+  static forRows(ctx: common.Context, day: string, rows: TranscriptRow[], mask: boolean[]): MarkRec[] {
+    const index = MarkBook.index(ctx, day, rows, true);
+    const selected: MarkRec[] = [];
+    rows.forEach((row: TranscriptRow, i: number) => {
+      if (mask[i]) {
+        for (const m of index.byRow.get(row.id) ?? []) selected.push(m);
+      }
+    });
+    return selected;
+  }
+
   static forget(ctx: common.Context, from: number, until: number): number {
     let n = 0;
     for (const m of MarkBook.all(ctx)) {

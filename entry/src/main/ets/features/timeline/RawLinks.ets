@@ -1,3 +1,4 @@
+import { EventRows } from '../../core/EventRows';
 import { DigestEvent } from '../../core/Digest';
 import { TranscriptRow } from '../../core/SegmentStore';
 
@@ -25,13 +26,7 @@ export function eventIndex(events: DigestEvent[], from: number, to: number, orig
   return same >= 0 ? same : events.findIndex(e => e.from === from);
 }
 
-export function eventLines(event: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
-  if (event.sourceEventId && rows.some(r => r.sourceEventId !== undefined)) {
-    return rows.filter(r => r.sourceEventId === event.sourceEventId);
-  }
-  if (event.from > 0 && event.to >= event.from && event.to <= rows.length) return rows.slice(event.from - 1, event.to);
-  return [];
-}
+export { eventLines } from '../../core/EventRows';
 
 export class RawLinks {
   private byRow: Map<string, RawLink> = new Map();
@@ -42,7 +37,9 @@ export class RawLinks {
     eligible: TranscriptRow[], read: (day: string) => DigestEvent[]) {
     this.index(day, events);
     for (const item of eligible) {
-      if (!item.sourceEventId && !item.digestedAt && !item.importId) this.pending.add(item.id);
+      if (!item.sourceEventId && !item.digestedAt && !item.importId && item.playbackDigest !== 1) {
+        this.pending.add(item.id);
+      }
     }
     for (const row of rows) {
       const id = row.sourceEventId;
@@ -59,15 +56,20 @@ export class RawLinks {
       }
       if (event) this.byRow.set(row.id, { day: owner, event: event });
     }
+    const index = new EventRows(rows);
     for (const e of events) {
-      for (let n = Math.max(0, e.from - 1); n < Math.min(rows.length, e.to); n++) {
-        const row = rows[n];
+      for (const row of index.lines(e)) {
         if (this.byRow.has(row.id) || (e.sourceEventId && row.sourceEventId !== undefined)) continue;
         if (e.startMs && e.startMs > row.startMs + row.durMs) continue;
         if (e.endMs && e.endMs < row.startMs) continue;
         this.byRow.set(row.id, { day: day, event: e });
+        this.pending.delete(row.id);
       }
     }
+  }
+
+  waiting(): number {
+    return this.pending.size;
   }
 
   private index(day: string, events: DigestEvent[]): void {
@@ -88,7 +90,7 @@ export class RawLinks {
         const e = link.event;
         seen.add(e.sourceEventId ? 'source-' + e.sourceEventId : link.day + '-' + e.from + '-' + e.to);
       } else if (row.sourceEventId) seen.add('source-' + row.sourceEventId);
-      else if (row.playbackDigest !== 1 && this.pending.has(row.id)) result.waiting++;
+      else if (this.pending.has(row.id)) result.waiting++;
     }
     result.count = seen.size;
     return result;
@@ -130,6 +132,6 @@ export function unchangedIndex(events: DigestEvent[], original: DigestEvent): nu
   if (!next || next.sourceEventId !== original.sourceEventId || next.from !== original.from || next.to !== original.to ||
     next.title !== original.title || next.summary !== original.summary || next.editedAt !== original.editedAt ||
     next.topicId !== original.topicId || next.startMs !== original.startMs || next.endMs !== original.endMs ||
-    JSON.stringify(next.points) !== JSON.stringify(original.points)) return -1;
+    JSON.stringify(next.rowIds) !== JSON.stringify(original.rowIds) || JSON.stringify(next.points) !== JSON.stringify(original.points)) return -1;
   return idx;
 }

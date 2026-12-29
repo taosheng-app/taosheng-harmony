@@ -250,11 +250,9 @@ export class Stars {
     const mine: StarRec[] = Stars.listOf(recs, day);
     for (let i = 0; i < mine.length; i++) {
       const r: StarRec = mine[i];
-      let a: number = r.from - 1;
-      let b: number = r.to - 1;
-      if (a < 0) {
-        a = 0;
-      }
+      if (r.from <= 0) continue;
+      const a = r.from - 1;
+      let b = r.to - 1;
       if (b < a) {
         b = a;
       }
@@ -309,7 +307,8 @@ export class Stars {
    */
   static progressOf(rec: StarRec, todos: StarTodo[], rowNos: number[]): StarProgress {
     const out: StarProgress = { total: 0, done: 0, after: 0, lines: [] };
-    const from: number = rec.from > 0 ? rec.from : 1;
+    if (rec.from <= 0) return out;
+    const from = rec.from;
     const to: number = rec.to >= from ? rec.to : from;
     const starDay: string = Stars.dayOfMs(rec.at > 0 ? rec.at : 0);
     const n: number = todos.length < rowNos.length ? todos.length : rowNos.length;

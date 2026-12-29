@@ -167,6 +167,7 @@ export class RedoPositions {
   private first: number[] = [0];
   private last: number[] = [0];
   private closest: Map<string, string> = new Map<string, string>();
+  private replacements: Map<string, string[]> = new Map<string, string[]>();
 
   constructor(before: TranscriptRow[], after: TranscriptRow[], fresh: TranscriptRow[]) {
     const indices = new Map<string, number[]>();
@@ -228,6 +229,10 @@ export class RedoPositions {
       this.first.push(i === range[0] ? lines[0] : (lo || best));
       this.last.push(i === range[1] ? lines[lines.length - 1] : (hi || best));
       this.closest.set(old.id, after[best - 1].id);
+      const from = this.first[i + 1];
+      const to = this.last[i + 1];
+      this.replacements.set(old.id, lines.filter((n: number) => n >= from && n <= to)
+        .map((n: number) => after[n - 1].id));
     }
   }
 
@@ -237,6 +242,14 @@ export class RedoPositions {
 
   end(n: number): number {
     return this.last[n] ?? n;
+  }
+
+  members(ids: string[]): string[] {
+    const next = new Set<string>();
+    for (const old of ids) {
+      for (const id of this.replacements.get(old) ?? [old]) next.add(id);
+    }
+    return Array.from(next);
   }
 
   id(previous: string): string {

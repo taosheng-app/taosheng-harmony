@@ -695,6 +695,10 @@ export class Topic {
   }
 
   /** 某个时刻是否落在这场的时段里（左闭右开）。 */
+  static includesRow(t: TopicRec, row: TranscriptRow): boolean {
+    return !row.importId && row.playbackDigest !== 1 && row.startMs > 0 && !!row.text && Topic.covers(t, row.startMs);
+  }
+
   static covers(t: TopicRec, at: number): boolean {
     for (let i = 0; i < t.spans.length; i++) {
       const s: TopicSpan = t.spans[i];
@@ -821,7 +825,7 @@ export class Topic {
     for (let i = 0; i < rows.length; i++) {
       let inside: boolean = false;
       for (let k = 0; k < spans.length; k++) {
-        if (Topic.covers(spans[k], rows[i].startMs)) {
+        if (!rows[i].importId && Topic.covers(spans[k], rows[i].startMs)) {
           inside = true;
           break;
         }

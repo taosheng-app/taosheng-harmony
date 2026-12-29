@@ -32,7 +32,7 @@ export function modelHarness(request, deep = false, overrides = {}) {
   const { Providers, acceptsModelResponse } = arkts('core/Providers', ['Providers', 'acceptsModelResponse'], core)
   const locale = promptHarness()
   const { Digest, DigestSession } = arkts('core/Digest', ['Digest', 'DigestSession'], {
-    ...core, ...locale, Providers, OfficialChat: { handles: () => false }, ...overrides,
+    ...core, ...locale, ...arkts('core/DigestReply', ['parseDigestReply']), Providers, OfficialChat: { handles: () => false }, ...overrides,
     AppFlags: { digestDeepThinking: deep, includeSituation: false, digestFailover: true },
     Attribution: { inBackground: () => false },
     Marks: { load: () => [], regionsFor: () => [], promptBlock: () => '' },

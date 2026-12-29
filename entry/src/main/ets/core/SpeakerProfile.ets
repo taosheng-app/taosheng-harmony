@@ -45,8 +45,9 @@ export interface ProfileRow {
   simSum?: number;
   /** 历史最高命名分。互斥裁决用它，避免“清空成 0 又被抢回来”的来回擦。 */
   peak?: number;
-  /** 满额后新建的溢出档案：只做归类，永远不许命名（防止“垃圾桶”被叫成某个家人）。 */
+  /** 溢出档案禁止流式命名和回灌。出现低相似度强并时，结算也不认人。 */
   locked?: boolean;
+  mixed?: boolean;
   t0: number;
   t1: number;
 }
@@ -132,8 +133,7 @@ export class SpeakerProfile {
         r.secondScore = 0;
       }
     }
-    // 可命名档案先正常评估；冻结档案（U 桶）也允许在结算时用强门槛匹配身份，
-    // 但只用于并入已有同名档案，绝不单独变成名字，也不参与流式命名。
+    // 常规档案优先。溢出档案仅在最后结算时考虑。
     for (let i = 0; i < SpeakerProfile.rows.length; i++) {
       const r: ProfileRow = SpeakerProfile.rows[i];
       if (r.day === day && r.locked !== true) {
@@ -169,35 +169,30 @@ export class SpeakerProfile {
     });
     // 冻结档案结算：匹配到已有同名可命名档案且满足强门槛时，合并质心并把行指向保留档案。
     const aliases: Map<string, string> = new Map<string, string>();
-    const removed: string[] = [];
+    const fallback = new Map<string, ProfileRow>();
     for (let i = 0; i < SpeakerProfile.rows.length; i++) {
       const r: ProfileRow = SpeakerProfile.rows[i];
       if (r.day !== day || r.locked !== true) {
         continue;
       }
-      SpeakerProfile.tryName(r, true, false);
-      let keep: ProfileRow | undefined = undefined;
-      if (r.name !== '') {
-        const owners: ProfileRow[] | undefined = byName.get(r.name);
-        if (owners !== undefined && owners.length > 0) {
-          keep = owners[0];
-        }
+      // 老档案没有记录是否强并过，不能由平均分倒推每个窗口都可信。
+      if (r.mixed !== false || r.simSum === undefined || SpeakerProfile.tight(r) < SpeakerProfile.PURE_SIM) {
+        continue;
       }
-      if (keep !== undefined && keep.name === r.name) {
+      SpeakerProfile.tryName(r, true, false);
+      const keep = byName.get(r.name)?.[0];
+      if (keep && keep.name === r.name) {
         SpeakerProfile.mergeProfile(keep, r);
         aliases.set(r.id, keep.id);
-        removed.push(r.id);
-        log('spk_profile_merge',
-          `${day}:${r.id}->${keep.id}:${r.score.toFixed(3)}`);
-      } else {
-        r.name = '';
-        r.score = 0;
-        r.second = '';
-        r.secondScore = 0;
+      } else if (r.name && r.n >= SpeakerProfile.SEED_MIN_N && SpeakerProfile.tight(r) >= 0.65) {
+        const best = fallback.get(r.name);
+        if (!best || best.score < r.score) {
+          fallback.set(r.name, r);
+        }
       }
     }
-    if (removed.length > 0) {
-      SpeakerProfile.rows = SpeakerProfile.rows.filter((r: ProfileRow) => removed.indexOf(r.id) < 0);
+    if (aliases.size > 0) {
+      SpeakerProfile.rows = SpeakerProfile.rows.filter((r: ProfileRow) => r.day !== day || !aliases.has(r.id));
     }
     const out: Map<string, ProfileName> = new Map<string, ProfileName>();
     for (let i = 0; i < SpeakerProfile.rows.length; i++) {
@@ -205,7 +200,16 @@ export class SpeakerProfile {
       if (r.day !== day || dropped.indexOf(r.id) >= 0) {
         continue;
       }
-      out.set(r.id, { name: r.name, score: r.score });
+      // 溢出档案只向本次重认返回结论，不把名字带回后续实时识别。
+      if (!r.locked || fallback.get(r.name) === r) {
+        out.set(r.id, { name: r.name, score: r.score });
+      } else {
+        out.set(r.id, { name: '', score: 0 });
+      }
+      if (r.locked) {
+        r.name = '';
+        r.score = 0;
+      }
     }
     aliases.forEach((keepId: string, oldId: string) => {
       const keep: ProfileRow | undefined = SpeakerProfile.rows.find((r: ProfileRow) =>
@@ -358,7 +362,7 @@ export class SpeakerProfile {
         const lib: number = Voiceprint.scoreName(v, best.name);
         merge = bestSim >= SpeakerProfile.MERGE_NAMED && lib >= SpeakerProfile.NAMED_LIB_MIN;
       } else {
-        // 未命名/冻结档案：普通门槛并入，只是它永远不会有名字。
+        // 未命名档案使用普通合并门槛。
         merge = bestSim >= SpeakerProfile.MERGE_STRONG ||
           (bestSim >= SpeakerProfile.MERGE_SOFT && (bestSim - secondSim) >= SpeakerProfile.MERGE_MARGIN);
       }
@@ -368,8 +372,7 @@ export class SpeakerProfile {
       SpeakerProfile.merge(best, v, ms, bestSim);
       row = best;
     } else {
-      // 满额也不再硬塞进已命名档案：改塞进「冻结档案」（只归类、永不命名）。
-      // 冻结档案之间的归并不设门槛——它们叫不出名字，收敛错也不会污染记忆。
+      // 满额时收纳到溢出档案。低相似度合并会永久取消该档案的命名资格。
       let frozen: ProfileRow | undefined = undefined;
       let frozenSim: number = -1;
       for (let i = 0; i < SpeakerProfile.rows.length; i++) {
@@ -403,13 +406,17 @@ export class SpeakerProfile {
 
   private static create(day: string, v: Float32Array, ms: number, count: number): ProfileRow {
     const now: number = Date.now();
-    // 超过可命名额的新档案一律冻结命名：它是“未知音源堆”，绝不能变成某个家人的名字。
-    const locked: boolean = count >= SpeakerProfile.MAX_PER_DAY;
+    const locked = count >= SpeakerProfile.MAX_PER_DAY;
+    const prefix = locked ? 'U' : 'P';
+    let number = count + 1;
+    while (SpeakerProfile.rows.some((r: ProfileRow) => r.day === day && r.id === prefix + number)) {
+      number++;
+    }
     const row: ProfileRow = {
-      id: locked ? `U${count + 1}` : `P${count + 1}`,
+      id: prefix + number,
       day: day, cen: Array.from(Voiceprint.norm(v)),
       n: 1, ms: ms, name: '', score: 0, second: '', secondScore: 0,
-      simSum: 1, locked: locked, t0: now, t1: now,
+      simSum: 1, locked: locked, mixed: false, t0: now, t1: now,
     };
     SpeakerProfile.rows.push(row);
     if (locked) {
@@ -430,6 +437,9 @@ export class SpeakerProfile {
       acc[i] += v[i];
     }
     row.cen = Array.from(Voiceprint.norm(acc));
+    if (row.locked && sim < SpeakerProfile.PURE_SIM) {
+      row.mixed = true;
+    }
     row.n += 1;
     row.ms += ms;
     row.simSum = (row.simSum === undefined ? row.n - 1 : row.simSum) + (sim > 0 ? sim : 0);

@@ -25,7 +25,7 @@ const MEDIA: string = '媒体';
 const SELF: string = '我';
 
 function lineCount(e: DigestEvent): number {
-  return Math.max(1, e.to - e.from + 1);
+  return e.rowIds?.length ?? Math.max(1, e.to - e.from + 1);
 }
 
 function isFragment(e: DigestEvent): boolean {
@@ -141,7 +141,12 @@ function mechanical(parts: DigestEvent[]): DigestEvent {
       endMs = e;
     }
   }
+  const ids = new Set<string>();
+  for (const part of parts) {
+    for (const id of part.rowIds ?? []) ids.add(id);
+  }
   return {
+    rowIds: parts.every((part: DigestEvent) => part.rowIds !== undefined) ? Array.from(ids) : undefined,
     from: from,
     to: to,
     scene: main.scene,

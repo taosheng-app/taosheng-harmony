@@ -95,7 +95,7 @@ import { Sched } from '../core/Sched';
 import { NightWindow, SleepWindow } from '../core/NightWindow';
 import { NightAuto } from '../core/NightAuto';
 import { NightSchedule } from '../core/NightSchedule';
-import { SleepTracker } from '../core/SleepTracker';
+import { SleepTracker, MAX_NIGHT_MS } from '../core/SleepTracker';
 import { MotionStill, MotionReport } from '../core/MotionStill';
 import { SleepSession, SleepStore } from '../core/SleepStore';
 import { NightTrend, NightPoint, NightHomeSpan, NightHomeHour } from '../core/NightTrend';
@@ -161,10 +161,6 @@ const AUTO_AWAKE_FINISH_MS: number = 30 * 60 * 1000;
 const AUTO_RETRY_AFTER_CANCEL_MS: number = 30 * 60 * 1000;
 /** 确认后正常结束（起床/出窗口）后，多久内不再自动开始。 */
 const AUTO_SUPPRESS_AFTER_DONE_MS: number = 6 * 3600 * 1000;
-/** 已确认整夜记录的超长保护上限（对齐原版 SleepWindows 时长钳制 1080 分钟 = 18 小时）。
- *  这只是失控兜底，不是起床判定：正常起床由 WakeRules 证据（亮屏簇/拔电/拿起/醒满 30 分）收口，
- *  不再到点硬切——12-19 夜就是 6:00 窗口边界把已睡会话杀掉，误判成起床。 */
-const MAX_NIGHT_MS: number = 18 * 3600 * 1000;
 /** "22:30" -> 1350；非法值返回 -1。 */
 function clockMinute(s: string): number {
   const p: string[] = s.trim().split(':');
@@ -912,6 +908,9 @@ export struct RecordView {
         }
       }
       log('sleep_self_talk', `${this.selfTalkMs}:${d}`);
+    };
+    this.sleepTracker.onTimeout = (): void => {
+      this.stopSleep(false, '超长保护结束');
     };
     this.sleepTracker.onSnore = (at: number): void => {
       // 重新打鼾 = 又睡着了：把“醒来”状态撤掉，这一夜继续。
@@ -2310,9 +2309,7 @@ export struct RecordView {
           const r: TranscriptRow = rows[e.from - 1];
           if (r.startMs > 0) {
             e.startMs = r.startMs;
-            if (!(e.endMs !== undefined && e.endMs > 0)) {
-              e.endMs = r.startMs + Math.max(0, r.durMs);
-            }
+            // 旧事件可能包含多句。这里只补排序用的起点，不把首句末尾当成整件事的终点。
           }
         }
       }
@@ -2407,15 +2404,11 @@ export struct RecordView {
       if (this.dayOffset !== 0) {
         rowsToday = MemoryStore.transcripts(ctx, today);
       }
-      let outside: number = rowsToday.length;
-      try {
-        outside = Topic.outside(ctx, rowsToday).length;
-      } catch (e) {
-        log('hero_outside_error', `${e}`);
-      }
-      DigestRun.seedFromDigestFile(ctx, today, outside);
+      const links = this.dayOffset === 0 ? this.currentLinks() :
+        this.linksForDay(ctx, 0, rowsToday, MemoryStore.loadDay(ctx, today).events);
+      this.heroPendingLines = links.waiting();
+      DigestRun.seedFromDigestFile(ctx, today, rowsToday.length - this.heroPendingLines);
       this.heroHasKey = Digest.load(ctx);
-      this.heroPendingLines = DigestRun.pendingLines(today, outside);
       this.heroNextDigest = this.nextDigestLabel(Date.now());
     } catch (e) {
       log('hero_digest_init_error', `${e}`);
@@ -2754,7 +2747,7 @@ export struct RecordView {
     if (this.homePendingShown()) {
       rows.push(newHomeLazyRow('pending', `pending_${day}`, day));
     }
-    rows.push(newHomeLazyRow('tlhead', `tlhead_${day}`, day));
+    rows.push(newHomeLazyRow('tlhead', `tlhead_${day}_${this.timelineRev}_${this.timelineFilter}_${this.rawMode}`, day));
     if (this.rawMode) {
       const raw: HomeRawItem[] = this.rawItems();
       for (let i = 0; i < raw.length; i++) {
@@ -2964,15 +2957,24 @@ export struct RecordView {
     };
   }
 
-  /** 原版 SegmentDigestRules.spans：按时间升序，前后相隔 ≤5 分钟的原话并成一段对话。 */
-  private rawSpans(): HomeRawSpan[] {
+  private linksForDay(ctx: common.UIAbilityContext, offset: number, rows: TranscriptRow[],
+    events: DigestEvent[]): RawLinks {
+    // 文件卡有自己的处理状态，不叠加现场原话的待整理计数。
+    const eligible = MemoryStore.digestCandidates(ctx, rows.filter((r: TranscriptRow) => !r.importId));
+    return new RawLinks(this.dayKeyAt(offset), this.dayKeyAt(offset + 1), rows, events,
+      Attribution.ofDay(eligible).filed, (d: string) => MemoryStore.loadDay(ctx, d).events);
+  }
+
+  private currentLinks(): RawLinks {
     if (!this.rawLinkIndex) {
-      const ctx = getContext(this) as common.UIAbilityContext;
-      const eligible = Topic.outside(ctx, this.todayRows.filter(r => !r.importId));
-      this.rawLinkIndex = new RawLinks(this.homeDay(), this.dayKeyAt(this.dayOffset + 1), this.todayRows,
-        this.todayEvents, Attribution.admit(eligible).filed, (d: string) => MemoryStore.loadDay(ctx, d).events);
+      this.rawLinkIndex = this.linksForDay(getContext(this) as common.UIAbilityContext,
+        this.dayOffset, this.todayRows, this.todayEvents);
     }
-    const links = this.rawLinkIndex;
+    return this.rawLinkIndex;
+  }
+
+  private rawSpans(): HomeRawSpan[] {
+    const links = this.currentLinks();
     return speechSpans(this.todayRows).map((span: SpeechSpan): HomeRawSpan =>
       this.makeRawSpan(span.rows, span.start, span.end, links));
   }

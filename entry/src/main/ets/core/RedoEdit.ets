@@ -236,6 +236,7 @@ export class RedoEdit {
 
   private remap(map: RedoPositions): void {
     for (const event of this.digest?.events ?? []) {
+      if (event.rowIds) event.rowIds = map.members(event.rowIds);
       event.from = map.start(event.from);
       event.to = Math.max(event.from, map.end(event.to));
     }

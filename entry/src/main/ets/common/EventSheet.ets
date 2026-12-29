@@ -1,3 +1,5 @@
+import { skipProfile } from '../core/SpeakerUpdates';
+import { eventItemsOf } from '../core/HomeBatch';
 /**
  * 全局事件详情抽屉：对齐原版 TodayScreen.EventSheet（ModalBottomSheet）。
  *
@@ -288,7 +290,6 @@ export struct EventSheetHost {
   private playTimer: number = -1;
   private playToken: number = 0;
   private segPaths: Map<string, string> = new Map<string, string>();
-  private rowOrder: Map<string, number> = new Map<string, number>();
 
   @State editTitle: string = '';
   @State editSummary: string = '';
@@ -417,10 +418,6 @@ export struct EventSheetHost {
     }
     this.allRows = rows;
     this.dayItems = dg.items;
-    this.rowOrder = new Map<string, number>();
-    for (let i = 0; i < rows.length; i++) {
-      this.rowOrder.set(rows[i].id, i);
-    }
     const request = EventSheetStore.peek();
     const idx = eventIndex(dg.events, this.from, this.to, request?.day === this.day ? request.origin : undefined);
     if (idx < 0) {
@@ -500,7 +497,7 @@ export struct EventSheetHost {
     if (nm !== '') {
       return nm;
     }
-    if (r.spkProfile !== undefined && r.spkProfile !== '') {
+    if (!skipProfile(r) && r.spkProfile) {
       return SpeakerProfile.profileName(r.day, r.spkProfile);
     }
     return '';
@@ -641,7 +638,7 @@ export struct EventSheetHost {
 
   private collectRows(e: DigestEvent, rows: TranscriptRow[]): TranscriptRow[] {
     const linked = eventLines(e, rows);
-    if (linked.length || e.sourceEventId) return linked;
+    if (linked.length || e.sourceEventId || e.rowIds !== undefined) return linked;
     const st: number = this.startMsOf(e);
     const en: number = this.endMsOf(e);
     const out: TranscriptRow[] = [];
@@ -697,38 +694,8 @@ export struct EventSheetHost {
     return this.speakerColorOf(r);
   }
 
-  /** 属于这件事的提取项：按 rowId 落在事件行区间；老数据无 rowId 时用 Origin 兜底。 */
   private eventItems(): DigestItem[] {
-    const out: DigestItem[] = [];
-    const e: DigestEvent = this.ev;
-    for (let i = 0; i < this.dayItems.length; i++) {
-      const it: DigestItem = this.dayItems[i];
-      const rowId: string = it.rowId !== undefined ? it.rowId : '';
-      if (rowId !== '') {
-        const at: number | undefined = this.rowOrder.get(rowId);
-        const n: number = at !== undefined ? at + 1 : -1;
-        if (n >= e.from && n <= e.to) {
-          out.push(it);
-        }
-        continue;
-      }
-      // 老数据兜底：在事件原话里找最像的一句，命中就归到这件事
-      const probe: string = it.content.trim();
-      if (probe.length >= 4) {
-        let hit: boolean = false;
-        for (let k = 0; k < this.rows.length; k++) {
-          const tx: string = this.rows[k].text ? this.rows[k].text : '';
-          if (tx.indexOf(probe.substring(0, Math.min(6, probe.length))) >= 0) {
-            hit = true;
-            break;
-          }
-        }
-        if (hit) {
-          out.push(it);
-        }
-      }
-    }
-    return out;
+    return eventItemsOf(this.ev, this.dayItems, this.allRows);
   }
 
   /** 返回键关抽屉：走下滑淡出后再卸载（子面板返回仍由 MainShell 直接回主视图）。 */
@@ -874,19 +841,7 @@ export struct EventSheetHost {
     }
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
     const old: DigestEvent = this.ev;
-    const next: DigestEvent = {
-      sourceEventId: old.sourceEventId, important: old.important, createdAt: old.createdAt,
-      emotion: old.emotion, intensity: old.intensity, model: old.model, strategy: old.strategy,
-      from: old.from, to: old.to, scene: old.scene, title: title, summary: summary, points: pts,
-      people: old.people, place: old.place ? old.place : '',
-      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, editedAt: Date.now(),
-      origTitle: old.origTitle !== undefined ? old.origTitle : old.title,
-      origSummary: old.origSummary !== undefined ? old.origSummary : old.summary,
-      origPoints: old.origPoints !== undefined ? old.origPoints : old.points.slice(),
-      // 改标题/摘要不动「原话已改」标记和人名改法
-      transcriptEditedAt: old.transcriptEditedAt,
-      peopleEdits: old.peopleEdits,
-    };
+    const next = MemoryStore.editEvent(old, title, summary, pts);
     const dg: DigestResult = MemoryStore.loadDay(ctx, this.day);
     const index = unchangedIndex(dg.events, old);
     if (index < 0) {
@@ -909,17 +864,7 @@ export struct EventSheetHost {
       return;
     }
     const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
-    const next: DigestEvent = {
-      sourceEventId: old.sourceEventId, important: old.important, createdAt: old.createdAt,
-      emotion: old.emotion, intensity: old.intensity, model: old.model, strategy: old.strategy,
-      from: old.from, to: old.to, scene: old.scene, title: old.origTitle,
-      summary: old.origSummary !== undefined ? old.origSummary : '',
-      points: old.origPoints !== undefined ? old.origPoints.slice() : [],
-      people: old.people, place: old.place ? old.place : '',
-      topicId: old.topicId, startMs: old.startMs, endMs: old.endMs, editedAt: 0,
-      transcriptEditedAt: old.transcriptEditedAt,
-      peopleEdits: old.peopleEdits,
-    };
+    const next = MemoryStore.editEvent(old, old.origTitle, old.origSummary ?? '', old.origPoints?.slice() ?? [], true);
     const dg: DigestResult = MemoryStore.loadDay(ctx, this.day);
     const index = unchangedIndex(dg.events, old);
     if (index < 0) {

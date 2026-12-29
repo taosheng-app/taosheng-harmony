@@ -8,21 +8,16 @@
  * calendarManager 只有数据接口，没有"打开某条日程"的公开入口，所以这里的"查看"
  * 做成在待办里显示已加的时间 + 可撤销，不跳外部 App。
  *
- * 手动「加入日历」不设提醒：涛声自己有强提醒/开始前提醒，两边一起响会烦（原版同此取舍）。
- *
- * #206：鸿蒙对第三方应用的代理提醒（reminderAgentManager）做云侧 reminder_capability
- * 校验，调试签名/未开通能力时永远报 1700002（对外文案像"数量超限"，实际系统日志是
- * VerifyCloudCapability failed → notification not allowed）。强提醒因此改用系统日历兜底：
- * 在独立的本地日历「涛声待办」里建普通日程，reminderTime=[0] 表示到点由系统日历弹提醒；
- * 独立日历不污染用户的默认日历，也不走云同步，待办完成/删除/改时间/关强提醒时自动删改。
+ * 强提醒兜底优先复用手动加入的日程，只管理本应用添加的到点提醒。
+ * 没有对应日程时才使用独立的本地日历。两条路径共用写入队列。
  */
 import { calendarManager } from '@kit.CalendarKit';
 import { abilityAccessCtrl, bundleManager, common, Permissions } from '@kit.AbilityKit';
-import { fileIo } from '@kit.CoreFileKit';
+import { AtomicFile } from './AtomicFile';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { parseDueMs, hasClock } from './Reminders';
-import { TodoItem } from './MemoryStore';
+import { parseDueMs, hasClock, Reminders } from './Reminders';
+import { MemoryStore, TodoItem } from './MemoryStore';
 
 const FILE: string = 'calendar_links.json';
 const STRONG_FILE: string = 'strong_calendar.json';
@@ -43,8 +38,8 @@ interface Links {
 }
 
 interface StrongLink {
-  /** 独立本地日历里的日程 id */
   id: number;
+  addedZero?: boolean;
   due: string;
   content: string;
   who: string;
@@ -53,6 +48,8 @@ interface StrongLink {
 interface StrongBook {
   /** 待办 id -> 强提醒日程 */
   events: Record<string, StrongLink>;
+  /** 默认日历中的到点提醒，与独立日程分别记录，迁移中断后仍能清理旧项。 */
+  inline: Record<string, StrongLink>;
 }
 
 interface StrongPlan {
@@ -75,15 +72,30 @@ export interface StrongCalendarSync {
 }
 
 function emptyStrongBook(): StrongBook {
-  return { events: {} };
+  return { events: {}, inline: {} };
 }
 
 function resultOf(active: boolean): StrongCalendarSync {
   return { active: active, wanted: 0, linked: 0, added: 0, removed: 0, permission: false, error: '' };
 }
 
+function withoutKey<T>(source: Record<string, T>, key: string): Record<string, T> {
+  const rest: Record<string, T> = {};
+  for (const current of Object.keys(source)) {
+    if (current !== key) rest[current] = source[current];
+  }
+  return rest;
+}
+
 export class PhoneCalendar {
-  private static strongBusy: boolean = false;
+  private static writes: Promise<void> = Promise.resolve();
+
+  private static enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const next = PhoneCalendar.writes.then(work);
+    PhoneCalendar.writes = next.then((): void => {}, (): void => {});
+    return next;
+  }
+
   /** 日历权限弹窗同一时刻只允许一个：同时加手机日历 + 强提醒兜底时不会并发弹两次/记两次 granted。 */
   private static permPending: Promise<boolean> | null = null;
 
@@ -96,67 +108,54 @@ export class PhoneCalendar {
   }
 
   private static load(ctx: common.Context): Links {
-    try {
-      const p: string = PhoneCalendar.path(ctx);
-      if (!fileIo.accessSync(p)) {
-        return { events: {} };
-      }
-      const l: Links = JSON.parse(fileIo.readTextSync(p)) as Links;
-      return { events: l.events !== undefined && l.events !== null ? l.events : {} };
-    } catch (e) {
-      log('calendar_links_error', `${e}`);
-      return { events: {} };
+    const raw = AtomicFile.readText(PhoneCalendar.path(ctx));
+    const links: Links = raw ? JSON.parse(raw) as Links : { events: {} };
+    if (!links.events || typeof links.events !== 'object' || Array.isArray(links.events)) {
+      throw new Error('calendar_links_invalid');
     }
+    return links;
   }
 
-  private static save(ctx: common.Context, l: Links): void {
-    try {
-      const f: fileIo.File = fileIo.openSync(PhoneCalendar.path(ctx),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, JSON.stringify(l));
-      fileIo.closeSync(f);
-    } catch (e) {
-      log('calendar_links_save_error', `${e}`);
-    }
+  private static save(ctx: common.Context, links: Links): void {
+    AtomicFile.writeText(PhoneCalendar.path(ctx), JSON.stringify(links));
   }
 
   private static loadStrong(ctx: common.Context): StrongBook {
-    try {
-      const p: string = PhoneCalendar.strongPath(ctx);
-      if (!fileIo.accessSync(p)) {
-        return emptyStrongBook();
-      }
-      const b: StrongBook = JSON.parse(fileIo.readTextSync(p)) as StrongBook;
-      return { events: b.events !== undefined && b.events !== null ? b.events : {} };
-    } catch (e) {
-      log('strong_calendar_book_error', `${e}`);
-      return emptyStrongBook();
+    const raw = AtomicFile.readText(PhoneCalendar.strongPath(ctx));
+    const book: StrongBook = raw ? JSON.parse(raw) as StrongBook : emptyStrongBook();
+    if (!book.events || typeof book.events !== 'object' || Array.isArray(book.events)) {
+      throw new Error('calendar_book_invalid');
     }
+    if (book.inline === undefined) book.inline = {};
+    if (!book.inline || typeof book.inline !== 'object' || Array.isArray(book.inline)) {
+      throw new Error('calendar_inline_invalid');
+    }
+    return book;
   }
 
-  private static saveStrong(ctx: common.Context, b: StrongBook): void {
-    try {
-      const f: fileIo.File = fileIo.openSync(PhoneCalendar.strongPath(ctx),
-        fileIo.OpenMode.CREATE | fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(f.fd, JSON.stringify(b));
-      fileIo.closeSync(f);
-    } catch (e) {
-      log('strong_calendar_book_save_error', `${e}`);
-    }
+  private static saveStrong(ctx: common.Context, book: StrongBook): void {
+    AtomicFile.writeText(PhoneCalendar.strongPath(ctx), JSON.stringify(book));
   }
 
   /** 这条待办是否已经加过日历（返回日程 id，没加过返回 0）。 */
   static eventOf(ctx: common.Context, itemId: string): number {
-    const l: Links = PhoneCalendar.load(ctx);
-    const v: number | undefined = l.events[itemId];
-    return v !== undefined ? v : 0;
+    try {
+      return PhoneCalendar.load(ctx).events[itemId] ?? 0;
+    } catch (e) {
+      log('calendar_links_error', String(e));
+      return 0;
+    }
   }
 
   /** 这条待办的强提醒兜底日程 id（没有返回 0）。 */
   static strongEventOf(ctx: common.Context, itemId: string): number {
-    const b: StrongBook = PhoneCalendar.loadStrong(ctx);
-    const v: StrongLink | undefined = b.events[itemId];
-    return v !== undefined ? v.id : 0;
+    try {
+      const book = PhoneCalendar.loadStrong(ctx);
+      return book.inline[itemId]?.id ?? book.events[itemId]?.id ?? 0;
+    } catch (e) {
+      log('calendar_book_error', String(e));
+      return 0;
+    }
   }
 
   /** 当前是否已经拿到日历读写权限（不弹窗，用于后台同步判断）。 */
@@ -214,9 +213,35 @@ export class PhoneCalendar {
 
   /** 把一条待办写进默认日历，成功返回日程 id（同时记下对应关系）。 */
   static async add(ctx: common.UIAbilityContext, itemId: string, content: string, due: string, who: string): Promise<number> {
+    return PhoneCalendar.enqueue(async (): Promise<number> => {
+      try {
+        const links = PhoneCalendar.load(ctx);
+        if (links.events[itemId]) return links.events[itemId];
+        const id = await PhoneCalendar.addDefault(ctx, content, due, who);
+        if (!id) return 0;
+        links.events[itemId] = id;
+        try {
+          PhoneCalendar.save(ctx, links);
+        } catch (e) {
+          const cal = await calendarManager.getCalendarManager(ctx).getCalendar();
+          await cal.deleteEvent(id);
+          throw new Error(String(e));
+        }
+        if (PhoneCalendar.strongEventOf(ctx, itemId)) {
+          await PhoneCalendar.syncStrongInner(ctx, false, Reminders.cooling(ctx));
+        }
+        return id;
+      } catch (e) {
+        log('calendar_add_error', String(e));
+        return 0;
+      }
+    });
+  }
+
+  private static async addDefault(ctx: common.UIAbilityContext, content: string, due: string,
+    who: string): Promise<number> {
     const at: number = parseDueMs(due);
     if (at === 0) {
-      log('calendar_add_no_due', itemId);
       return 0;
     }
     if (!(await PhoneCalendar.ensurePerm(ctx))) {
@@ -227,58 +252,38 @@ export class PhoneCalendar {
     const start: number = allDay ? new Date(new Date(at).getFullYear(), new Date(at).getMonth(),
       new Date(at).getDate(), 0, 0, 0).getTime() : at;
     const end: number = allDay ? start + 24 * 3600 * 1000 : at + BLOCK_MS;
-    try {
-      const mgr: calendarManager.CalendarManager = calendarManager.getCalendarManager(ctx);
-      // 不传 account 就是用户默认日历——原版也是这个策略（省掉选日历这一步）。
-      const cal: calendarManager.Calendar = await mgr.getCalendar();
-      const ev: calendarManager.Event = {
-        type: calendarManager.EventType.NORMAL,
-        title: content,
-        description: who !== '' ? `涛声待办（${who}）` : '涛声待办',
-        startTime: start,
-        endTime: end,
-        isAllDay: allDay,
-      };
-      const id: number = await cal.addEvent(ev);
-      const l: Links = PhoneCalendar.load(ctx);
-      l.events[itemId] = id;
-      PhoneCalendar.save(ctx, l);
-      log('calendar_added', `${itemId}=${id}`);
-      return id;
-    } catch (e) {
-      const err = e as BusinessError;
-      log('calendar_add_error', `${itemId}:${err.code}:${err.message}`);
-      return 0;
-    }
+    const cal = await calendarManager.getCalendarManager(ctx).getCalendar();
+    return cal.addEvent({
+      type: calendarManager.EventType.NORMAL, title: content,
+      description: who ? '涛声待办（' + who + '）' : '涛声待办',
+      startTime: start, endTime: end, isAllDay: allDay
+    });
   }
 
-  /** 撤销：只删自己加的那条日程，并把对应关系去掉。 */
-  static async remove(ctx: common.UIAbilityContext, itemId: string): Promise<boolean> {
-    const id: number = PhoneCalendar.eventOf(ctx, itemId);
-    if (id === 0) {
-      return true;
-    }
-    try {
-      const mgr: calendarManager.CalendarManager = calendarManager.getCalendarManager(ctx);
-      const cal: calendarManager.Calendar = await mgr.getCalendar();
-      await cal.deleteEvent(id);
-    } catch (e) {
-      const err = e as BusinessError;
-      // 用户可能在日历里自己删了：删不到也算撤销成功，别把人卡住。
-      log('calendar_delete_error', `${itemId}:${err.code}`);
-    }
-    const l: Links = PhoneCalendar.load(ctx);
-    const nextEvents: Record<string, number> = {};
-    const keys: string[] = Object.keys(l.events);
-    for (let i = 0; i < keys.length; i++) {
-      if (keys[i] !== itemId) {
-        nextEvents[keys[i]] = l.events[keys[i]];
+  static remove(ctx: common.UIAbilityContext, itemId: string): Promise<boolean> {
+    return PhoneCalendar.enqueue(async (): Promise<boolean> => {
+      try {
+        const links = PhoneCalendar.load(ctx);
+        const id = links.events[itemId];
+        // 先把仍需保留的提醒迁出。无法确认新提醒已登记时，不删除原日程。
+        const book = PhoneCalendar.loadStrong(ctx);
+        if (book.inline[itemId] || book.events[itemId]) {
+          const result = await PhoneCalendar.syncStrongInner(ctx, false, Reminders.cooling(ctx), itemId);
+          if (result.error || !result.permission) return false;
+        }
+        if (id) {
+          const cal = await calendarManager.getCalendarManager(ctx).getCalendar();
+          const found = await cal.getEvents(calendarManager.EventFilter.filterById([id]));
+          if (found.some((e: calendarManager.Event) => e.id === id)) await cal.deleteEvent(id);
+          links.events = withoutKey(links.events, itemId);
+          PhoneCalendar.save(ctx, links);
+        }
+        return true;
+      } catch (e) {
+        log('calendar_delete_error', String(e));
+        return false;
       }
-    }
-    l.events = nextEvents;
-    PhoneCalendar.save(ctx, l);
-    log('calendar_removed', itemId);
-    return true;
+    });
   }
 
   /** 找独立强提醒日历；没有返回 undefined（不创建）。 */
@@ -327,32 +332,97 @@ export class PhoneCalendar {
     return cal;
   }
 
-  /**
-   * 强提醒系统日历兜底：只同步「未完成 + strong + 有具体时刻 + 大于 1 分钟后」的待办。
-   * active=false（系统代理提醒已放行）时清掉旧兜底日程，避免两边一起响。
-   * 允许多次调用排队（strongBusy），防止同一个待办并发创建两条日程。
-   */
-  static async syncStrong(ctx: common.UIAbilityContext, todos: TodoItem[],
-    allowPrompt: boolean, active: boolean): Promise<StrongCalendarSync> {
-    while (PhoneCalendar.strongBusy) {
-      await new Promise<void>((resolve: () => void) => {
-        setTimeout(() => {
-          resolve();
-        }, 40);
-      });
-    }
-    PhoneCalendar.strongBusy = true;
-    try {
-      return await PhoneCalendar.syncStrongInner(ctx, todos, allowPrompt, active);
-    } finally {
-      PhoneCalendar.strongBusy = false;
-    }
+  static syncStrong(ctx: common.UIAbilityContext, allowPrompt: boolean, active: boolean): Promise<StrongCalendarSync> {
+    return PhoneCalendar.enqueue(() => PhoneCalendar.syncStrongInner(ctx, allowPrompt, active));
   }
 
-  private static async syncStrongInner(ctx: common.UIAbilityContext, todos: TodoItem[],
-    allowPrompt: boolean, active: boolean): Promise<StrongCalendarSync> {
-    const st: StrongCalendarSync = resultOf(active);
-    const now: number = Date.now();
+  /** 在队列内读取最新待办。先预约替代提醒，再撤旧项，每次写系统日历后单独记账。 */
+  private static async syncStrongInner(ctx: common.UIAbilityContext, allowPrompt: boolean,
+    active: boolean, removing?: string): Promise<StrongCalendarSync> {
+    const st = resultOf(active);
+    try {
+      const links = PhoneCalendar.load(ctx);
+      const book = PhoneCalendar.loadStrong(ctx);
+      const todos = MemoryStore.listTodos(ctx, false, true);
+      const desired = PhoneCalendar.plans(todos, active, book);
+      st.wanted = Object.keys(desired).length;
+      st.permission = PhoneCalendar.hasPerm();
+      if (!st.wanted && !Object.keys(book.events).length && !Object.keys(book.inline).length) return st;
+      if (!st.permission) {
+        if (!allowPrompt || !await PhoneCalendar.ensurePerm(ctx)) return st;
+        st.permission = true;
+      }
+      const mgr = calendarManager.getCalendarManager(ctx);
+      const inline = new Set<string>();
+      const keys = Object.keys(links.events).filter((key: string) => !!desired[key] || !!book.inline[key]);
+      const defaults = keys.length ? await mgr.getCalendar() : undefined;
+      const events = new Map<number, calendarManager.Event>();
+      if (defaults) {
+        const ids = keys.map((k: string) => links.events[k]);
+        const list = await defaults.getEvents(calendarManager.EventFilter.filterById(ids));
+        for (const event of list) {
+          if (event.id) events.set(event.id, event);
+        }
+        if (defaults.getConfig().enableReminder === true) {
+          for (const key of keys) {
+            const want = desired[key];
+            const event = events.get(links.events[key]);
+            if (key === removing || !want || !event || event.isAllDay || event.startTime !== want.at) continue;
+            await PhoneCalendar.attach(ctx, defaults, book, want, event, st);
+            inline.add(key);
+            st.linked++;
+          }
+        }
+      }
+      await PhoneCalendar.syncLocal(ctx, mgr, book, desired, inline, st);
+      for (const key of Object.keys(book.inline)) {
+        if (inline.has(key)) continue;
+        const old = book.inline[key];
+        const event = events.get(old.id);
+        if (defaults && old.id === links.events[key] && old.addedZero && event?.reminderTime?.includes(0)) {
+          event.reminderTime = event.reminderTime.filter((m: number) => m !== 0);
+          await defaults.updateEvent(event);
+          st.removed++;
+        }
+        book.inline = withoutKey(book.inline, key);
+        PhoneCalendar.saveStrong(ctx, book);
+      }
+    } catch (e) {
+      st.error = String(e);
+      log('strong_calendar_sync_error', st.error);
+    }
+    return st;
+  }
+
+  /** 原有到点提醒归用户所有。只撤回自己添加的 0 分钟，保留其他提醒。 */
+  private static async attach(ctx: common.Context, cal: calendarManager.Calendar, book: StrongBook,
+    want: StrongPlan, event: calendarManager.Event, st: StrongCalendarSync): Promise<void> {
+    if (!event.id) throw new Error('calendar_missing_id');
+    const old = book.inline[want.id];
+    const reminders = event.reminderTime ?? [];
+    const add = !reminders.includes(0);
+    if (add) {
+      event.reminderTime = reminders.concat(0);
+      await cal.updateEvent(event);
+    } else if (old?.id === event.id && old.due === want.due) {
+      return;
+    }
+    book.inline[want.id] = { id: event.id, due: want.due, content: want.content, who: want.who,
+      addedZero: add || (old?.id === event.id && old.addedZero === true) };
+    try {
+      PhoneCalendar.saveStrong(ctx, book);
+    } catch (e) {
+      if (add) {
+        event.reminderTime = reminders;
+        await cal.updateEvent(event);
+      }
+      throw new Error(String(e));
+    }
+    if (add) st.added++;
+  }
+
+  private static plans(todos: TodoItem[], active: boolean, book: StrongBook): Record<string, StrongPlan> {
+    const now = Date.now();
     const desired: Record<string, StrongPlan> = {};
     if (active) {
       for (let i = 0; i < todos.length; i++) {
@@ -365,101 +435,75 @@ export class PhoneCalendar {
           continue;
         }
         const at: number = parseDueMs(due);
-        if (at - now < MIN_STRONG_LEAD_MS) {
+        // 已排上的提醒进入最后一分钟时也要保留，避免临近到点被后台同步取消。
+        if (at <= now || (at - now < MIN_STRONG_LEAD_MS && (book.inline[it.id] ?? book.events[it.id])?.due !== due)) {
           continue;
         }
         desired[it.id] = { id: it.id, at: at, due: due, content: it.content, who: it.who };
       }
     }
-    const wantKeys: string[] = Object.keys(desired);
-    st.wanted = wantKeys.length;
-    const book: StrongBook = PhoneCalendar.loadStrong(ctx);
-    const oldKeys: string[] = Object.keys(book.events);
-    st.permission = PhoneCalendar.hasPerm();
-    if (wantKeys.length === 0 && oldKeys.length === 0) {
-      return st;
+    return desired;
+  }
+
+  private static async syncLocal(ctx: common.Context, mgr: calendarManager.CalendarManager,
+    book: StrongBook, desired: Record<string, StrongPlan>, inline: Set<string>, st: StrongCalendarSync): Promise<void> {
+    const local = Object.keys(desired).filter((key: string) => !inline.has(key));
+    const existing = Object.keys(book.events);
+    if (!local.length && !existing.length) return;
+    const cal = local.length ? await PhoneCalendar.ensureStrongCalendar(mgr) :
+      await PhoneCalendar.findStrongCalendar(mgr);
+    if (!cal) {
+      book.events = {};
+      PhoneCalendar.saveStrong(ctx, book);
+      return;
     }
-    if (!st.permission) {
-      if (!allowPrompt || !(await PhoneCalendar.ensurePerm(ctx))) {
-        log('strong_calendar_need_perm', `want=${wantKeys.length}:old=${oldKeys.length}`);
-        return st;
+    const ids = existing.map((key: string) => book.events[key].id);
+    const present = new Set<number>();
+    if (ids.length) {
+      const events = await cal.getEvents(calendarManager.EventFilter.filterById(ids));
+      for (const ev of events) {
+        if (ev.id) present.add(ev.id);
       }
-      st.permission = true;
     }
-    try {
-      const mgr: calendarManager.CalendarManager = calendarManager.getCalendarManager(ctx);
-      const found: calendarManager.Calendar | undefined = await PhoneCalendar.findStrongCalendar(mgr);
-      let cal: calendarManager.Calendar;
-      if (found === undefined) {
-        if (!active) {
-          PhoneCalendar.saveStrong(ctx, emptyStrongBook());
-          st.linked = 0;
-          return st;
-        }
-        cal = await PhoneCalendar.ensureStrongCalendar(mgr);
+    for (const key of existing) {
+      const old = book.events[key];
+      if (desired[key] && !inline.has(key) && present.has(old.id)) continue;
+      if (present.has(old.id)) {
+        await cal.deleteEvent(old.id);
+        st.removed++;
+      }
+      book.events = withoutKey(book.events, key);
+      PhoneCalendar.saveStrong(ctx, book);
+    }
+    for (const key of local) {
+      const want = desired[key];
+      const old = book.events[key];
+      if (old && old.due === want.due && old.content === want.content && old.who === want.who) {
+        st.linked++;
+        continue;
+      }
+      const event: calendarManager.Event = {
+        type: calendarManager.EventType.NORMAL, title: want.content,
+        description: want.who ? '涛声强提醒（' + want.who + '）' : '涛声强提醒',
+        startTime: want.at, endTime: want.at + BLOCK_MS, isAllDay: false, reminderTime: [0]
+      };
+      let id: number;
+      if (old) {
+        id = old.id;
+        event.id = id;
+        await cal.updateEvent(event);
       } else {
-        cal = found;
+        id = await cal.addEvent(event);
+        st.added++;
       }
-      const next: Record<string, StrongLink> = {};
-      for (let i = 0; i < oldKeys.length; i++) {
-        const key: string = oldKeys[i];
-        const old: StrongLink = book.events[key];
-        const want: StrongPlan | undefined = desired[key];
-        const same: boolean = active && want !== undefined && old.due === want.due &&
-          old.content === want.content && old.who === want.who;
-        if (same) {
-          next[key] = old;
-          continue;
-        }
-        try {
-          await cal.deleteEvent(old.id);
-          st.removed++;
-          log('strong_calendar_removed', `${key}=${old.id}`);
-        } catch (e) {
-          const err = e as BusinessError;
-          log('strong_calendar_delete_error', `${key}:${err.code}`);
-        }
+      book.events[key] = { id, due: want.due, content: want.content, who: want.who };
+      try {
+        PhoneCalendar.saveStrong(ctx, book);
+      } catch (e) {
+        if (!old) await cal.deleteEvent(id);
+        throw new Error(String(e));
       }
-      if (active) {
-        for (let i = 0; i < wantKeys.length; i++) {
-          const key: string = wantKeys[i];
-          if (next[key] !== undefined) {
-            continue;
-          }
-          const want: StrongPlan = desired[key];
-          const ev: calendarManager.Event = {
-            type: calendarManager.EventType.NORMAL,
-            title: want.content,
-            description: want.who !== '' ? `涛声强提醒（${want.who}）` : '涛声强提醒',
-            startTime: want.at,
-            endTime: want.at + BLOCK_MS,
-            isAllDay: false,
-            reminderTime: [0],
-          };
-          try {
-            const id: number = await cal.addEvent(ev);
-            next[key] = { id: id, due: want.due, content: want.content, who: want.who };
-            st.added++;
-            log('strong_calendar_added', `${key}=${id}`);
-          } catch (e) {
-            const err = e as BusinessError;
-            st.error = `${err.code}:${err.message}`;
-            log('strong_calendar_add_error', `${key}:${err.code}:${err.message}`);
-          }
-        }
-      }
-      PhoneCalendar.saveStrong(ctx, { events: next });
-      st.linked = Object.keys(next).length;
-      if (st.added > 0 || st.removed > 0 || st.wanted !== st.linked) {
-        log('strong_calendar_sync', `active=${active ? 1 : 0}:want=${st.wanted}:linked=${st.linked}` +
-          `:add=${st.added}:del=${st.removed}:err=${st.error}`);
-      }
-      return st;
-    } catch (e) {
-      const err = e as BusinessError;
-      st.error = `${err.code}:${err.message}`;
-      log('strong_calendar_sync_error', st.error);
-      return st;
+      st.linked++;
     }
   }
 }

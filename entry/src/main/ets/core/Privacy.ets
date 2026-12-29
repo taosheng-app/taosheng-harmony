@@ -1,3 +1,6 @@
+import { Topic } from './Topic';
+import { MarkRec } from './Marks';
+import { EventRows } from './EventRows';
 /**
  * 隐私删除（对齐原版「这段别记」/ PrivacyContract）：
  * 按时间范围、最近 N 分钟、或一件事，把录音段、原话、由它们整理出的事件和条目一起彻底删掉。
@@ -70,7 +73,22 @@ function emptyPreview(): PrivacyPreview {
   return { lines: 0, audioMs: 0, events: 0, items: 0 };
 }
 
+interface DayRemoval {
+  day: string;
+  rows: TranscriptRow[];
+  mask: boolean[];
+  marks: MarkRec[];
+}
+
 export class Privacy {
+  private static index(ctx: common.Context, rows: TranscriptRow[]): EventRows {
+    return new EventRows(rows, (id: number, range: TranscriptRow[]): TranscriptRow[] => {
+      const topic = Topic.byId(ctx, id);
+      return topic ? range.filter((r: TranscriptRow) => Topic.includesRow(topic, r)) : [];
+    });
+  }
+
+
   /** 原版 PrivacyRules.recentStart：最近 N 分钟从哪一刻算起。 */
   static recentStart(minutes: number, until: number): number {
     return until - minutes * 60000;
@@ -102,48 +120,27 @@ export class Privacy {
       if (rows.length === 0) {
         continue;
       }
-      const del: boolean[] = [];
-      const delIds: string[] = [];
-      let any: boolean = false;
-      for (let i = 0; i < rows.length; i++) {
-        const h: boolean = Privacy.hit(rows[i], a, b);
-        del.push(h);
-        if (h) {
-          any = true;
-          out.lines++;
-          out.audioMs += rows[i].durMs > 0 ? rows[i].durMs : 0;
-          delIds.push(rows[i].id);
-        }
+      const removed = new Set<string>();
+      for (const row of rows) {
+        if (!Privacy.hit(row, a, b)) continue;
+        out.lines++;
+        out.audioMs += Math.max(0, row.durMs || 0);
+        removed.add(row.id);
       }
-      if (!any) {
-        continue;
-      }
+      if (!removed.size) continue;
       const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
       if (dg === undefined) {
         continue;
       }
-      const evs: DigestEvent[] = dg.events !== undefined ? dg.events : [];
-      for (let i = 0; i < evs.length; i++) {
-        const e: DigestEvent = evs[i];
-        if (!(e.from > 0 && e.to >= e.from)) {
-          continue;
-        }
-        const ea: number = e.from - 1;
-        const eb: number = Math.min(e.to - 1, rows.length - 1);
-        let surv: number = 0;
-        for (let k = ea; k <= eb; k++) {
-          if (!del[k]) {
-            surv++;
-          }
-        }
-        if (surv === 0) {
-          out.events++;
-        }
+      const index = Privacy.index(ctx, rows);
+      for (const e of dg.events ?? []) {
+        const members = index.lines(e);
+        if (members.length && members.every((r: TranscriptRow) => removed.has(r.id))) out.events++;
       }
       const its: DigestItem[] = dg.items !== undefined ? dg.items : [];
       for (let i = 0; i < its.length; i++) {
         const rid: string = its[i].rowId !== undefined ? its[i].rowId as string : '';
-        if (rid !== '' && delIds.indexOf(rid) >= 0) {
+        if (rid !== '' && removed.has(rid)) {
           out.items++;
         }
       }
@@ -181,7 +178,7 @@ export class Privacy {
       if (!any) {
         continue;
       }
-      const removed = Privacy.eraseRows(ctx, day, rows, del, -1, 0, 0);
+      const removed = Privacy.eraseRows(ctx, day, rows, del, -1);
       if (!removed.lines) originalsSaved = false;
       Privacy.addInto(total, removed);
     }
@@ -214,7 +211,8 @@ export class Privacy {
       out.error = '先选要删的录音';
       return out;
     }
-    const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
+    const rows = SegmentStore.loadTranscripts(ctx, day, true);
+    const dg = Privacy.readDigest(ctx, day, true);
     const del: boolean[] = [];
     const delIds: string[] = [];
     const delBases: string[] = [];
@@ -266,24 +264,33 @@ export class Privacy {
     for (let i = 0; i < rows.length; i++) {
       pref.push(pref[i] + (del[i] ? 0 : 1));
     }
-    const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
-    if (dg !== undefined && dg.events !== undefined) {
-      let changed: boolean = false;
-      for (let i = 0; i < dg.events.length; i++) {
-        const e: DigestEvent = dg.events[i];
-        if (e.from <= 0 || e.to < e.from) {
-          continue;
+    const index = Privacy.index(ctx, rows);
+    const remaining = new Map<string, number>();
+    rows.forEach((row: TranscriptRow, i: number) => {
+      if (!del[i]) remaining.set(row.id, pref[i + 1]);
+    });
+    const mapped = new Map<string, number[]>();
+    if (dg?.events) {
+      // 没有原话的旧事件仍保留摘要。使用独立的非行号键，避免星标和邻句共用坐标。
+      let detached = 0;
+      for (const e of dg.events) detached = Math.min(detached, e.from);
+      for (const e of dg.events) {
+        const members = index.lines(e);
+        if (!members.length) continue;
+        const key = e.from + '-' + e.to;
+        const ids = members.map((r: TranscriptRow) => r.id).filter((id: string) => remaining.has(id));
+        if (ids.length !== members.length) e.rowIds = ids;
+        if (ids.length) {
+          e.from = remaining.get(ids[0]) ?? e.from;
+          e.to = remaining.get(ids[ids.length - 1]) ?? e.to;
+        } else {
+          detached--;
+          e.from = detached;
+          e.to = detached;
         }
-        const m: number[] = Privacy.remapDeletedRange(rows, del, pref, e.from, e.to);
-        if (m[0] !== e.from || m[1] !== e.to) {
-          e.from = m[0];
-          e.to = m[1];
-          changed = true;
-        }
+        mapped.set(key, [e.from, e.to]);
       }
-      if (changed) {
-        Privacy.writeDigest(ctx, day, dg);
-      }
+      Privacy.writeDigest(ctx, day, dg);
     }
     const recs: StarRec[] = Stars.load(ctx);
     let starChanged: boolean = false;
@@ -292,7 +299,8 @@ export class Privacy {
       if (s.day !== day || s.from <= 0 || s.to < s.from) {
         continue;
       }
-      const m: number[] = Privacy.remapDeletedRange(rows, del, pref, s.from, s.to);
+      const m = mapped.get(s.from + '-' + s.to);
+      if (!m) continue;
       if (m[0] !== s.from || m[1] !== s.to) {
         StarWatch.forget(ctx, day, s.from, s.to);
         s.from = m[0];
@@ -308,50 +316,6 @@ export class Privacy {
     return out;
   }
 
-  /** 删行后把旧行号区间映射到剩余行：区间里还有行就覆盖剩余首尾，没有就落到最近的一行。 */
-  private static remapDeletedRange(rows: TranscriptRow[], del: boolean[], pref: number[],
-    from: number, to: number): number[] {
-    const n: number = rows.length;
-    let ea: number = from - 1;
-    if (ea < 0) {
-      ea = 0;
-    }
-    if (ea >= n) {
-      return [from, to];
-    }
-    let eb: number = to >= from ? to - 1 : ea;
-    if (eb >= n) {
-      eb = n - 1;
-    }
-    if (eb < ea) {
-      eb = ea;
-    }
-    let first: number = -1;
-    let last: number = -1;
-    for (let k = ea; k <= eb; k++) {
-      if (!del[k]) {
-        if (first < 0) {
-          first = k;
-        }
-        last = k;
-      }
-    }
-    if (first >= 0) {
-      return [pref[first] + 1, pref[last] + 1];
-    }
-    for (let k = ea - 1; k >= 0; k--) {
-      if (!del[k]) {
-        return [pref[k] + 1, pref[k] + 1];
-      }
-    }
-    for (let k = eb + 1; k < n; k++) {
-      if (!del[k]) {
-        return [pref[k] + 1, pref[k] + 1];
-      }
-    }
-    return [from, to];
-  }
-
   /** 删一件事（原版 forgetEvent）：这件事的原话、录音段、事件本身、依据原话的条目一起删。 */
   static forgetEvent(ctx: common.Context, day: string, eventIdx: number): PrivacyResult {
     const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
@@ -361,51 +325,40 @@ export class Privacy {
       return emptyResult();
     }
     const e: DigestEvent = evs[eventIdx];
-    const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, day);
-    const del: boolean[] = [];
-    if (e.sourceEventId) {
-      for (const row of rows) del.push(row.sourceEventId === e.sourceEventId);
-    } else if (e.from > 0 && e.to >= e.from) {
-      const ra: number = e.from - 1;
-      const rb: number = Math.min(e.to - 1, rows.length - 1);
-      for (let i = 0; i < rows.length; i++) {
-        del.push(i >= ra && i <= rb);
-      }
-    } else {
-      for (let i = 0; i < rows.length; i++) {
-        del.push(false);
-      }
-    }
-    // 手动标记按这件事的时间段清（原版 forgetEvent 也把事件区间一起清掉）
-    let markFrom: number = e.startMs !== undefined && e.startMs > 0 ? e.startMs as number : 0;
-    let markUntil: number = e.endMs !== undefined && e.endMs > 0 ? e.endMs as number : 0;
-    if (markFrom <= 0 || markUntil <= 0) {
-      for (let i = 0; i < rows.length; i++) {
-        if (!del[i]) {
-          continue;
-        }
-        if (markFrom <= 0 || rows[i].startMs < markFrom) {
-          markFrom = rows[i].startMs;
-        }
-        const end: number = rows[i].startMs + (rows[i].durMs > 0 ? rows[i].durMs : 0);
-        if (end > markUntil) {
-          markUntil = end;
-        }
-      }
-    }
-    const r: PrivacyResult = Privacy.eraseRows(ctx, day, rows, del, eventIdx, markFrom, markUntil);
-    if (r.events > 0 && e.sourceEventId && markFrom > 0 && markUntil > markFrom) {
-      const begin = SegmentStore.dayOf(markFrom);
-      const last = SegmentStore.dayOf(markUntil);
+    const rows = SegmentStore.loadTranscripts(ctx, day, true);
+    const index = Privacy.index(ctx, rows);
+    const selected = index.ids([e]);
+    const shared = index.ids(evs.filter((other: DigestEvent) => other !== e &&
+      (!!other.sourceEventId || other.rowIds !== undefined)));
+    const del = rows.map((row: TranscriptRow) =>
+      selected.has(row.id) && !shared.has(row.id) && (e.rowIds !== undefined || !!e.sourceEventId || row.playbackDigest !== 1));
+    // 跨日来源事件需要用时间窗找到其他日期，具体删除仍按原话身份。
+    const plan: DayRemoval[] = [{ day: day, rows: rows, mask: del, marks: MarkBook.forRows(ctx, day, rows, del) }];
+    if (e.sourceEventId && e.startMs && e.endMs) {
+      const begin = SegmentStore.dayOf(e.startMs);
+      const last = SegmentStore.dayOf(e.endMs);
       if (last !== begin) {
         for (const date of MemoryStore.transcriptDays(ctx)) {
           if (date === day || date < begin || date > last) continue;
           const other = SegmentStore.loadTranscripts(ctx, date, true);
-          const mask = other.map((row: TranscriptRow): boolean => row.sourceEventId === e.sourceEventId &&
+          const mask = other.map((row: TranscriptRow) => row.sourceEventId === e.sourceEventId &&
             (!row.sourceEventDay || row.sourceEventDay === day));
-          if (mask.includes(true)) Privacy.addInto(r, Privacy.eraseRows(ctx, date, other, mask, -1, markFrom, markUntil));
+          if (!mask.includes(true)) continue;
+          Privacy.readDigest(ctx, date, true);
+          plan.push({ day: date, rows: other, mask: mask, marks: MarkBook.forRows(ctx, date, other, mask) });
         }
       }
+    }
+    const r = emptyResult();
+    for (const part of plan) {
+      const result = Privacy.eraseRows(ctx, part.day, part.rows, part.mask, part.day === day ? eventIdx : -1);
+      if (part.day === day && !result.events) return result;
+      if (result.lines) {
+        for (const mark of part.marks) {
+          if (MarkBook.remove(ctx, mark)) result.marks++;
+        }
+      }
+      Privacy.addInto(r, result);
     }
     log('privacy_forget_event', `${day}:${eventIdx}:${r.parts}p/${r.lines}l/${r.events}e/${r.items}i/${r.marks}m/${r.stars}s`);
     return r;
@@ -416,15 +369,19 @@ export class Privacy {
    * dropEventIdx >= 0 时那件事强制整件删掉（forgetEvent）；del[i] 为 true 的第 i 行被删。
    */
   private static eraseRows(ctx: common.Context, day: string, rows: TranscriptRow[], del: boolean[],
-    dropEventIdx: number, markFrom: number, markUntil: number): PrivacyResult {
+    dropEventIdx: number): PrivacyResult {
     const out: PrivacyResult = emptyResult();
+    const dg = Privacy.readDigest(ctx, day, true);
     const delIds: string[] = [];
     const delBase: string[] = [];
+    const keptBases = new Set<string>();
     for (let i = 0; i < rows.length; i++) {
       if (del[i]) {
         delIds.push(rows[i].id);
         delBase.push(Privacy.baseId(rows[i].id));
         out.lines++;
+      } else {
+        keptBases.add(Privacy.baseId(rows[i].id));
       }
     }
     if (rows.some((row: TranscriptRow): boolean => !!row.importId)) {
@@ -457,7 +414,7 @@ export class Privacy {
       if (!SegmentStore.spliceRows(ctx, day, delIds, [])) {
         return emptyResult();
       }
-      SegmentStore.markPrivacyDeleted(ctx, delBase);
+      SegmentStore.markPrivacyDeleted(ctx, delBase.filter((base: string) => !keptBases.has(base)));
     }
     delPaths.forEach((p: string) => {
       try {
@@ -469,44 +426,32 @@ export class Privacy {
         log('privacy_unlink_error', 1);
       }
     });
+    const byEvent = Privacy.index(ctx, rows);
+    const keptNo = new Map<string, number>();
+    const remap = new Map<string, number[]>();
+    rows.forEach((row: TranscriptRow, i: number) => {
+      if (!del[i]) keptNo.set(row.id, keptNo.size + 1);
+    });
     // 3) 当天整理文件：事件整件命中删；跨区间的保留并按新行号重新编号；条目按 rowId 删
-    const dg: DigestFile | undefined = Privacy.readDigest(ctx, day);
     if (dg !== undefined) {
       const evs: DigestEvent[] = dg.events !== undefined ? dg.events : [];
       const keptEvs: DigestEvent[] = [];
       for (let i = 0; i < evs.length; i++) {
         const e: DigestEvent = evs[i];
-        if (i === dropEventIdx) {
+        const key = e.from + '-' + e.to;
+        const members = byEvent.lines(e);
+        const remaining = members.filter((row: TranscriptRow) => keptNo.has(row.id));
+        if (i === dropEventIdx || (members.length > 0 && !remaining.length)) {
+          remap.set(key, []);
           out.events++;
           continue;
         }
-        if (e.sourceEventId && !rows.some(row => row.sourceEventId === e.sourceEventId)) {
-          // 此事的原话可以全在其他日期，本日缺少原话不能据此删除事件。
-          keptEvs.push(e);
-          continue;
+        if (remaining.length > 0) {
+          e.from = keptNo.get(remaining[0].id) ?? e.from;
+          e.to = keptNo.get(remaining[remaining.length - 1].id) ?? e.to;
+          if (e.rowIds) e.rowIds = remaining.map((row: TranscriptRow) => row.id);
+          remap.set(key, [e.from, e.to]);
         }
-        if (!(e.from > 0 && e.to >= e.from)) {
-          keptEvs.push(e);
-          continue;
-        }
-        const ea: number = e.from - 1;
-        const eb: number = Math.min(e.to - 1, rows.length - 1);
-        if (eb < ea) {
-          out.events++;
-          continue;
-        }
-        let surv: number = 0;
-        for (let k = ea; k <= eb; k++) {
-          if (!del[k]) {
-            surv++;
-          }
-        }
-        if (surv === 0) {
-          out.events++;
-          continue;
-        }
-        e.from = Privacy.keptBefore(del, ea) + 1;
-        e.to = Privacy.keptBefore(del, eb + 1);
         keptEvs.push(e);
       }
       const its: DigestItem[] = dg.items !== undefined ? dg.items : [];
@@ -538,23 +483,16 @@ export class Privacy {
         nextStars.push(s);
         continue;
       }
-      if (s.from > 0 && s.to >= s.from && s.to <= rows.length) {
-        const sa: number = s.from - 1;
-        const sb: number = s.to - 1;
-        let surv: number = 0;
-        for (let k = sa; k <= sb; k++) {
-          if (!del[k]) {
-            surv++;
-          }
-        }
-        if (surv === 0) {
+      const at = remap.get(s.from + '-' + s.to);
+      if (at || (s.from > 0 && s.to >= s.from && s.to <= rows.length)) {
+        const nf = at ? at[0] : Privacy.keptBefore(del, s.from - 1) + 1;
+        const nt = at ? at[1] : Privacy.keptBefore(del, s.to);
+        if (at?.length === 0 || nt < nf) {
           out.stars++;
           starChanged = true;
           StarWatch.forget(ctx, day, s.from, s.to);
           continue;
         }
-        const nf: number = Privacy.keptBefore(del, sa) + 1;
-        const nt: number = Privacy.keptBefore(del, sb + 1);
         if (nf !== s.from || nt !== s.to) {
           StarWatch.forget(ctx, day, s.from, s.to);
           s.from = nf;
@@ -568,10 +506,6 @@ export class Privacy {
     }
     if (starChanged) {
       Stars.saveAll(ctx, nextStars);
-    }
-    // 只处理实际落在删除区间的标记，不用整理范围误删相邻标记。
-    if (markFrom > 0 && markUntil >= markFrom) {
-      out.marks += MarkBook.forget(ctx, markFrom, Math.max(markFrom + 1, markUntil));
     }
     return out;
   }
@@ -634,14 +568,19 @@ export class Privacy {
     total.stars += one.stars;
   }
 
-  private static readDigest(ctx: common.Context, day: string): DigestFile | undefined {
+  private static readDigest(ctx: common.Context, day: string, strict: boolean = false): DigestFile | undefined {
     const path: string = `${ctx.filesDir}/digest/${day}.json`;
     if (!fileIo.accessSync(path)) {
       return undefined;
     }
     try {
-      return JSON.parse(AtomicFile.readText(path)) as DigestFile;
+      const data = JSON.parse(AtomicFile.readText(path)) as DigestFile;
+      if (!data || !Array.isArray(data.events) || (data.items !== undefined && !Array.isArray(data.items))) {
+        throw new Error('invalid_digest');
+      }
+      return data;
     } catch (e) {
+      if (strict) throw new Error('unreadable_digest');
       log('privacy_digest_read_error', `${day}:${e}`);
       return undefined;
     }
@@ -652,7 +591,7 @@ export class Privacy {
     try {
       AtomicFile.writeText(path, JSON.stringify(dg));
     } catch (e) {
-      log('privacy_digest_write_error', `${day}:${e}`);
+      throw new Error('digest_write_failed');
     }
   }
 }

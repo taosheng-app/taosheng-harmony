@@ -290,6 +290,7 @@ test('记忆页保留本机合并且不加载模型，陈旧撤销按钮不能�
   h.model.load = () => assert.fail('local merge cannot read model settings')
   h.model.ask = () => assert.fail('no remote calls')
   const r = await h.Redo.run(h.ctx, day, h.events.slice(0, 2), 'merge', stage, { localMerge: true })
+  assert.deepEqual(h.get(digest).events[0].rowIds,h.rows.slice(0,2).map(r=>r.id))
   assert.equal(r.ok, true)
   assert.equal(h.get(digest).events[0].summary, 'Summary 0；Summary 1')
   assert.equal(h.Redo.undo(h.ctx, r.undoAt - 1).ok, false)
@@ -354,4 +355,21 @@ test('文件重转保留来源标记，培训类型传到单次转写，不套�
     assert.equal(line.importId,'1798387200001')
     assert.equal(line.importKind,'training')
   }
+})
+
+test('重做只送选中成员，撤销不吞掉夹在中间的其他原话',async()=>{
+  const h=fixture()
+  const e={...h.events[0],rowIds:[h.rows[0].id,h.rows[2].id],to:3,endMs:h.events[2].endMs}
+  h.put(digest,{events:[e],items:[]})
+  const seen=[]
+  h.model.run=async(_,rows)=>{
+    seen.push(...rows.map(r=>r.id))
+    return {events:[{...e,title:'新事件'}],items:[]}
+  }
+  const r=await h.Redo.run(h.ctx,day,[e],'digest',stage)
+  assert.equal(r.ok,true,r.error)
+  assert.deepEqual(seen,e.rowIds)
+  assert.deepEqual(h.get(digest).events[0].rowIds,e.rowIds)
+  assert.equal(h.Redo.undo(h.ctx).ok,true)
+  assert.deepEqual(h.get(digest).events[0].rowIds,e.rowIds)
 })
