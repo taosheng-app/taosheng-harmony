@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 from check_i18n import check_languages
+from prepare_tiny import ASSETS as TINY_ASSETS
 from fetch_models import CHUNK, GROUPS, KIRIN, REPO_ROOT
 
 DEFAULT_HAP = REPO_ROOT / "entry/build/default/outputs/default/entry-default-unsigned.hap"
@@ -41,7 +42,22 @@ def check_npu(hap: zipfile.ZipFile) -> None:
         raise ValueError("麒麟加速文件大小不符或无法直接读取")
 
 
-def check_hap(path: Path) -> None:
+def check_tiny(hap: zipfile.ZipFile, audio: bytes, required: bool) -> None:
+    folder = RAW + 'taosheng-tiny/'
+    digest = TINY_ASSETS['taosheng-scene.onnx'].encode()
+    names = hap.namelist()
+    if not required and digest not in audio and not any(n.startswith(folder) for n in names):
+        print('环境音使用 Zipformer Small')
+        return
+    if digest not in audio or b'tinyInfer' not in audio:
+        raise ValueError('缺少匹配的 Audio Tiny 原生引擎')
+    for name, expected in TINY_ASSETS.items():
+        if names.count(folder + name) != 1 or hashlib.sha256(hap.read(folder + name)).hexdigest() != expected:
+            raise ValueError(f'Audio Tiny 文件缺失、重复或校验失败 {name}')
+    print('OK  TaoSheng Audio Tiny 原生引擎、模型与声明')
+
+
+def check_hap(path: Path, require_tiny: bool = False) -> None:
     with zipfile.ZipFile(path) as hap:
         manifest = json.loads(hap.read("module.json"))
         app = manifest["app"]
@@ -52,6 +68,7 @@ def check_hap(path: Path) -> None:
             if hap.getinfo(name).file_size == 0:
                 raise ValueError(f"{name} 为空")
         audio = hap.read("libs/arm64-v8a/libtaoaac.so")
+        check_tiny(hap, audio, require_tiny)
         for optional in (b"libhiai_foundation.so", b"libneural_network_core.so", b"libmindspore_lite_ndk.so"):
             if optional + b"\0" in audio:
                 raise ValueError(f"通用音频库依赖可选硬件 {optional.decode()}")
@@ -91,9 +108,10 @@ def check_hap(path: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hap", type=Path, nargs="?", default=DEFAULT_HAP)
+    parser.add_argument("--require-tiny", action="store_true", help="缺少 Audio Tiny 时校验失败")
     args = parser.parse_args()
     try:
-        check_hap(args.hap)
+        check_hap(args.hap, args.require_tiny)
     except (OSError, KeyError, ValueError, zipfile.BadZipFile) as error:
         print(f"HAP 检查失败，{error}", file=sys.stderr)
         return 1

@@ -1,7 +1,7 @@
 /**
  * 环境声音识别 worker（对齐原版 EnvSoundAnalysis / EnvSoundGaps / EnvSoundModel）：
- *  - prepare：把随包 env-tagging 模型注入沙箱，校验大小与 SHA-256，写会话配置；
- *  - analyze：读 WAV → 整段 AudioTagging（>30s 头/中/尾 10s 窗逐标签取最大）→
+ *  - prepare：直接打开随包 Tiny，失败时准备旧模型；
+ *  - analyze：读 WAV → Tiny 分块识别或旧模型 AudioTagging→
  *    仅当最严格设置下判定非 Keep 时核对本人声纹 → VAD 取说话间隙 → 间隙推理；
  *  - 全程本地，不上传；间隙失败不猜标签、不改变原判断。
  *
@@ -12,7 +12,7 @@ import { ErrorEvent, MessageEvents, ThreadWorkerGlobalScope, worker } from '@kit
 import {
   readWaveFromBinary,
 } from 'sherpa_onnx';
-import { VadNative, VadSegmentView } from '../core/VadNative';
+import { VadNative } from '../core/VadNative';
 import {
   audioTaggingAcceptWaveform,
   audioTaggingCompute,
@@ -27,10 +27,10 @@ import { Voiceprint } from '../core/Voiceprint';
 import { Context } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
+import { TinySound, TinyResult, sha256OfBytes } from '../core/TinySound';
 import {
-  ENV_MEDIA_KEEP, ENV_RATE, ENV_VERDICT_KEEP, EnvDecision, EnvGapResult, EnvSoundRules,
-  EnvSoundSettings, EnvWindow,
+  ENV_MEDIA_KEEP, ENV_RATE, ENV_VERDICT_KEEP, EnvGapResult, EnvSoundRules,
+  EnvSoundSettings, EnvWindow, TinyScene,
 } from '../core/EnvSoundRules';
 
 const workerPort: ThreadWorkerGlobalScope = worker.workerPort;
@@ -91,10 +91,17 @@ interface AnalyzeMsg {
   context: Context;
   path: string;
   modelDir: string;
-  meRef: number[];
+  needGaps: boolean;
+}
+
+interface SpeakerFile {
+  names: string[];
+  vectors: number[][][];
+  seconds?: number[];
 }
 
 interface Evidence {
+  tiny?: TinyScene;
   whole: Record<string, number>;
   gaps: Record<string, number>;
   availableGapSamples: number;
@@ -102,6 +109,7 @@ interface Evidence {
   gapFailed: boolean;
 }
 
+const tiny = new TinySound();
 let tagger: object | undefined = undefined;
 let taggerDir: string = '';
 let embedderReady: boolean = false;
@@ -114,30 +122,6 @@ function ensureDir(path: string): void {
   if (!fileIo.accessSync(path)) {
     fileIo.mkdirSync(path, true);
   }
-}
-
-function bytesToHex(data: Uint8Array): string {
-  let s: string = '';
-  for (let i = 0; i < data.length; i++) {
-    const h: string = data[i].toString(16);
-    s += h.length === 1 ? `0${h}` : h;
-  }
-  return s;
-}
-
-function sha256OfBytes(data: Uint8Array): string {
-  const md = cryptoFramework.createMd('SHA256');
-  // 1MB 分块，避免复制整份 27MB 再进摘要。
-  const chunk: number = 1024 * 1024;
-  let off: number = 0;
-  while (off < data.length) {
-    const end: number = Math.min(data.length, off + chunk);
-    const part: Uint8Array = data.subarray(off, end);
-    md.updateSync({ data: part });
-    off = end;
-  }
-  const out: cryptoFramework.DataBlob = md.digestSync();
-  return bytesToHex(new Uint8Array(out.data));
 }
 
 function writeBytes(path: string, data: Uint8Array): void {
@@ -174,78 +158,82 @@ function progress(p: number): void {
   workerPort.postMessage({ msgType: 'prepare-progress', progress: p });
 }
 
-async function onPrepare(msg: PrepareMsg): Promise<void> {
+function stageLegacy(ctx: Context, dir: string): void {
+  ensureDir(dir);
+  const mp: string = `${dir}/${MODEL_FILE}`;
+  const lp: string = `${dir}/${LABELS_FILE}`;
+  const cp: string = `${dir}/${SESSION_FILE}`;
+
+  progress(0.02);
+  const modelData: Uint8Array = ctx.resourceManager.getRawFileContentSync(`env-tagging/${MODEL_FILE}`);
+  progress(0.35);
+  if (modelData.length !== MODEL_SIZE) {
+    throw new Error(`模型大小不符:${modelData.length}`);
+  }
+  let needModel: boolean = true;
   try {
-    const dir: string = msg.modelDir;
-    ensureDir(dir);
-    const mp: string = `${dir}/${MODEL_FILE}`;
-    const lp: string = `${dir}/${LABELS_FILE}`;
-    const cp: string = `${dir}/${SESSION_FILE}`;
-
-    progress(0.02);
-    const modelData: Uint8Array = await msg.context.resourceManager.getRawFileContent(`env-tagging/${MODEL_FILE}`);
-    progress(0.35);
-    if (modelData.length !== MODEL_SIZE) {
-      throw new Error(`模型大小不符:${modelData.length}`);
+    if (fileIo.accessSync(mp) && fileIo.statSync(mp).size === MODEL_SIZE) {
+      needModel = false;
     }
-    let needModel: boolean = true;
+  } catch (e) {
+    needModel = true;
+  }
+  if (needModel) {
+    writeBytes(mp, modelData);
+  }
+  progress(0.62);
+  const modelSha: string = sha256OfBytes(modelData);
+  log('env_model_sha_check', `${needModel ? 'write' : 'reuse'}:${modelSha === MODEL_SHA ? 'ok' : 'bad'}`);
+  if (modelSha !== MODEL_SHA) {
     try {
-      if (fileIo.accessSync(mp) && fileIo.statSync(mp).size === MODEL_SIZE) {
-        needModel = false;
+      if (fileIo.accessSync(mp)) {
+        fileIo.unlinkSync(mp);
       }
     } catch (e) {
-      needModel = true;
     }
-    if (needModel) {
-      writeBytes(mp, modelData);
-    }
-    progress(0.62);
-    const modelSha: string = sha256OfBytes(modelData);
-    log('env_model_sha_check', `${needModel ? 'write' : 'reuse'}:${modelSha === MODEL_SHA ? 'ok' : 'bad'}`);
-    if (modelSha !== MODEL_SHA) {
-      try {
-        if (fileIo.accessSync(mp)) {
-          fileIo.unlinkSync(mp);
-        }
-      } catch (e) {
-      }
-      throw new Error('模型校验失败');
-    }
+    throw new Error('模型校验失败');
+  }
 
-    progress(0.7);
-    const labelsData: Uint8Array = await msg.context.resourceManager.getRawFileContent(`env-tagging/${LABELS_FILE}`);
-    if (labelsData.length !== LABELS_SIZE) {
-      throw new Error(`标签大小不符:${labelsData.length}`);
+  progress(0.7);
+  const labelsData: Uint8Array = ctx.resourceManager.getRawFileContentSync(`env-tagging/${LABELS_FILE}`);
+  if (labelsData.length !== LABELS_SIZE) {
+    throw new Error(`标签大小不符:${labelsData.length}`);
+  }
+  let needLabels: boolean = true;
+  try {
+    if (fileIo.accessSync(lp) && fileIo.statSync(lp).size === LABELS_SIZE) {
+      needLabels = false;
     }
-    let needLabels: boolean = true;
+  } catch (e) {
+    needLabels = true;
+  }
+  if (needLabels) {
+    writeBytes(lp, labelsData);
+  }
+  progress(0.86);
+  const labelsSha: string = sha256OfBytes(labelsData);
+  log('env_labels_sha_check', `${needLabels ? 'write' : 'reuse'}:${labelsSha === LABELS_SHA ? 'ok' : 'bad'}`);
+  if (labelsSha !== LABELS_SHA) {
     try {
-      if (fileIo.accessSync(lp) && fileIo.statSync(lp).size === LABELS_SIZE) {
-        needLabels = false;
+      if (fileIo.accessSync(lp)) {
+        fileIo.unlinkSync(lp);
       }
     } catch (e) {
-      needLabels = true;
     }
-    if (needLabels) {
-      writeBytes(lp, labelsData);
-    }
-    progress(0.86);
-    const labelsSha: string = sha256OfBytes(labelsData);
-    log('env_labels_sha_check', `${needLabels ? 'write' : 'reuse'}:${labelsSha === LABELS_SHA ? 'ok' : 'bad'}`);
-    if (labelsSha !== LABELS_SHA) {
-      try {
-        if (fileIo.accessSync(lp)) {
-          fileIo.unlinkSync(lp);
-        }
-      } catch (e) {
-      }
-      throw new Error('标签校验失败');
-    }
-    // 对齐原版会话配置：关闭内存池复用，推理后尽快归还内存。
-    writeSmallText(cp, 'EnableMemPattern=0\n');
-    taggerDir = '';
-    progress(1);
-    log('env_prepare_done', `ok:model=${MODEL_SIZE}:labels=${LABELS_SIZE}`);
-    workerPort.postMessage({ msgType: 'prepare-done', ok: true, err: '' });
+    throw new Error('标签校验失败');
+  }
+  // 对齐原版会话配置：关闭内存池复用，推理后尽快归还内存。
+  writeSmallText(cp, 'EnableMemPattern=0\n');
+  taggerDir = '';
+  progress(1);
+  log('env_prepare_done', `ok:model=${MODEL_SIZE}:labels=${LABELS_SIZE}`);
+}
+
+function onPrepare(msg: PrepareMsg): void {
+  try {
+    const ready = tiny.open(msg.context);
+    if (!ready) stageLegacy(msg.context, msg.modelDir);
+    workerPort.postMessage({ msgType: 'prepare-done', ok: true, tinyReady: ready, err: '' });
   } catch (e) {
     const err: string = `${e}`;
     log('env_prepare_error', err);
@@ -428,12 +416,88 @@ function trimSilence(pcm: Float32Array): Float32Array {
 }
 
 /** 分 10s 块、5s 步长，任一窗与「我」质心余弦 ≥0.65 即认定疑似本人声音。 */
+/** 从声纹库取「我」的质心（未满 3 条或不足 30 秒时返回空；保护本人声音，避免被当影视/环境音）。 */
+function meReference(ctx: Context): number[] {
+  const path = `${ctx.filesDir}/voiceprint/speakers.json`;
+  if (!fileIo.accessSync(path)) {
+    if (fileIo.accessSync(path + '.bak')) throw new Error('声纹库正在更新');
+    return [];
+  }
+  const raw = fileIo.readTextSync(path);
+  const sf: SpeakerFile = JSON.parse(raw) as SpeakerFile;
+  if (sf === null || sf.names === undefined || sf.vectors === undefined) {
+    return [];
+  }
+  let idx: number = -1;
+  for (let i = 0; i < sf.names.length; i++) {
+    if (sf.names[i] === '我') {
+      idx = i;
+      break;
+    }
+  }
+  if (idx < 0 || idx >= sf.vectors.length) {
+    return [];
+  }
+  const rows: number[][] = sf.vectors[idx];
+  const sec: number = sf.seconds !== undefined && idx < sf.seconds.length ? Number(sf.seconds[idx]) : 0;
+  if (rows.length < 3 || sec < 30) {
+    return [];
+  }
+  let dim: number = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i].length > dim) {
+      dim = rows[i].length;
+    }
+  }
+  if (dim <= 0) {
+    return [];
+  }
+  const acc: number[] = [];
+  for (let k = 0; k < dim; k++) {
+    acc.push(0);
+  }
+  let used: number = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const r: number[] = rows[i];
+    if (r.length !== dim) {
+      continue;
+    }
+    let norm: number = 0;
+    for (let k = 0; k < dim; k++) {
+      norm += r[k] * r[k];
+    }
+    norm = Math.sqrt(norm);
+    if (norm <= 1e-6) {
+      continue;
+    }
+    for (let k = 0; k < dim; k++) {
+      acc[k] += r[k] / norm;
+    }
+    used++;
+  }
+  if (used === 0) {
+    return [];
+  }
+  let norm: number = 0;
+  for (let k = 0; k < dim; k++) {
+    norm += acc[k] * acc[k];
+  }
+  norm = Math.sqrt(norm);
+  if (norm <= 1e-6) {
+    return [];
+  }
+  for (let k = 0; k < dim; k++) {
+    acc[k] = acc[k] / norm;
+  }
+  return acc;
+}
+
 function recognizesMe(pcm: Float32Array, meRef: number[], ctx: Context): boolean {
   if (meRef.length === 0) {
     return false;
   }
   if (!ensureEmbedder(ctx)) {
-    return false;
+    throw new Error('声纹模型不可用');
   }
   const block: number = ENV_RATE * 10;
   const step: number = ENV_RATE * 5;
@@ -446,7 +510,8 @@ function recognizesMe(pcm: Float32Array, meRef: number[], ctx: Context): boolean
         continue;
       }
       const v: Float32Array = embedOne(trimmed);
-      if (v.length > 0 && cosine(v, meRef) >= ME_SURE) {
+      if (v.length !== meRef.length) throw new Error('声纹维度不符');
+      if (cosine(v, meRef) >= ME_SURE) {
         any = true;
       }
     }
@@ -463,7 +528,8 @@ function recognizesMe(pcm: Float32Array, meRef: number[], ctx: Context): boolean
       continue;
     }
     const v: Float32Array = embedOne(trimmed);
-    if (v.length > 0 && cosine(v, meRef) >= ME_SURE) {
+    if (v.length !== meRef.length) throw new Error('声纹维度不符');
+    if (cosine(v, meRef) >= ME_SURE) {
       any = true;
       break;
     }
@@ -479,56 +545,27 @@ function embedOne(samples: Float32Array): Float32Array {
     return speakerEmbedSamples(samples);
   } catch (e) {
     log('env_embed_error', `${e}`);
-    return new Float32Array(0);
+    throw new Error('声纹计算失败');
   }
 }
 
+let gapVad: VadNative | undefined = undefined;
+let releaseTimer: number = -1;
+
+function releaseGapVad(): void {
+  if (gapVad) gapVad.release();
+  gapVad = undefined;
+  releaseTimer = -1;
+}
+
 function nonSpeechByVad(ctx: Context, samples: Float32Array): number[][] {
-  // #253：每次环境分析都会新建 VAD，上游 new Vad 无 destroy，60s 环形缓冲约 3.84MB 会逐次泄漏；
-  // 改用 libtaoaac 的显式封装，并在 finally 里 release。
-  const vad: VadNative = new VadNative(ctx, 0.5, 0.25, 0.5, 512, 60);
+  if (releaseTimer >= 0) clearTimeout(releaseTimer);
   try {
-    const windowSize: number = vad.windowSize;
+    if (!gapVad) gapVad = new VadNative(ctx, 0.5, 0.25, 0.5, 512, 60);
+    const bounds = gapVad.speechRanges(samples);
     const speech: number[][] = [];
-    let off: number = 0;
-    while (off + windowSize <= samples.length) {
-      const frame: Float32Array = samples.subarray(off, off + windowSize);
-      vad.acceptWaveform(frame);
-      off += windowSize;
-      while (!vad.isEmpty()) {
-        const seg: VadSegmentView = vad.front();
-        try {
-          const a: number = Math.max(0, Math.round(seg.start));
-          const b: number = Math.min(samples.length, a + seg.samples.length);
-          if (b > a) {
-            speech.push([a, b]);
-          }
-        } finally {
-          vad.pop();
-        }
-      }
-    }
-    if (off < samples.length) {
-      const tail: Float32Array = new Float32Array(windowSize);
-      tail.set(samples.subarray(off, samples.length), 0);
-      vad.acceptWaveform(tail);
-    }
-    try {
-      vad.flush();
-    } catch (e) {
-      log('env_vad_flush_error', `${e}`);
-    }
-    while (!vad.isEmpty()) {
-      const seg: VadSegmentView = vad.front();
-      try {
-        const a: number = Math.max(0, Math.round(seg.start));
-        const b: number = Math.min(samples.length, a + seg.samples.length);
-        if (b > a) {
-          speech.push([a, b]);
-        }
-      } finally {
-        vad.pop();
-      }
+    for (let i = 0; i + 1 < bounds.length; i += 2) {
+      speech.push([bounds[i], bounds[i + 1]]);
     }
     // 排序、合并重叠
     speech.sort((x: number[], y: number[]) => x[0] - y[0]);
@@ -541,9 +578,12 @@ function nonSpeechByVad(ctx: Context, samples: Float32Array): number[][] {
         merged.push([r[0], r[1]]);
       }
     }
-    return EnvSoundRules.nonSpeechRanges(samples.length, merged);
-  } finally {
-    vad.release();
+    const gaps = EnvSoundRules.nonSpeechRanges(samples.length, merged);
+    releaseTimer = setTimeout(releaseGapVad, 15000);
+    return gaps;
+  } catch (e) {
+    releaseGapVad();
+    throw new Error(`环境声分段失败 ${e}`);
   }
 }
 
@@ -570,12 +610,17 @@ function onAnalyze(msg: AnalyzeMsg): void {
     if (wave.sampleRate !== ENV_RATE) {
       throw new Error(`采样率不符:${wave.sampleRate}`);
     }
-    if (!ensureTagger(msg.modelDir)) {
-      throw new Error('模型未就绪');
-    }
     const pcm: Float32Array = wave.samples;
     const tWhole: number = Date.now();
-    const whole: Record<string, number> = inferPcm(pcm);
+    const result: TinyResult | undefined = tiny.open(msg.context) ? tiny.analyze(pcm, true) : undefined;
+    if (!result) {
+      if (!tagger && (!fileIo.accessSync(`${msg.modelDir}/${MODEL_FILE}`) ||
+        !fileIo.accessSync(`${msg.modelDir}/${LABELS_FILE}`) || !fileIo.accessSync(`${msg.modelDir}/${SESSION_FILE}`))) {
+        stageLegacy(msg.context, msg.modelDir);
+      }
+      if (!ensureTagger(msg.modelDir)) throw new Error('模型未就绪');
+    }
+    const whole: Record<string, number> = result ? result.scores : inferPcm(pcm);
     wholeMs = Date.now() - tWhole;
 
     // 最严格保护设置：即使当前只标记也保护疑似环境/影视里的本人声音。
@@ -587,15 +632,16 @@ function onAnalyze(msg: AnalyzeMsg): void {
       specialSounds: true,
       showInSummaries: true,
     };
-    const pre: EnvDecision = EnvSoundRules.decide(whole, protect, false, {} as Record<string, number>);
+    const checkMe: boolean = result ? result.scene.confirmed || result.scene.musicOnly :
+      EnvSoundRules.decide(whole, protect, false).verdict !== ENV_VERDICT_KEEP;
     let me: boolean = false;
-    if (pre.verdict !== ENV_VERDICT_KEEP) {
+    if (checkMe) {
       const tMe: number = Date.now();
       try {
-        me = recognizesMe(pcm, msg.meRef, msg.context);
+        me = recognizesMe(pcm, meReference(msg.context), msg.context);
       } catch (e) {
         log('env_me_error', `${e}`);
-        me = false;
+        me = true;
       }
       meMs = Date.now() - tMe;
     }
@@ -604,7 +650,7 @@ function onAnalyze(msg: AnalyzeMsg): void {
     let available: number = 0;
     let used: number = 0;
     let gapFailed: boolean = false;
-    if (EnvSoundRules.canAnalyzeGap(pcm.length)) {
+    if (msg.needGaps && EnvSoundRules.canAnalyzeGap(pcm.length)) {
       try {
         const tGap: number = Date.now();
         const nonSpeech: number[][] = nonSpeechByVad(msg.context, pcm);
@@ -614,7 +660,13 @@ function onAnalyze(msg: AnalyzeMsg): void {
         used = gaps.pcm.length;
         if (used >= 2 * ENV_RATE) {
           const tInfer: number = Date.now();
-          gapScores = inferPcm(gaps.pcm);
+          if (result) {
+            const gapResult = tiny.analyze(gaps.pcm, false);
+            if (!gapResult) throw new Error('间隙识别失败');
+            gapScores = gapResult.scores;
+          } else {
+            gapScores = inferPcm(gaps.pcm);
+          }
           gapInferMs = Date.now() - tInfer;
         }
       } catch (e) {
@@ -624,7 +676,7 @@ function onAnalyze(msg: AnalyzeMsg): void {
     }
 
     const totalMs: number = Date.now() - t0;
-    log('env_analyze_steps', `decode=${decodeMs}:whole=${wholeMs}:me=${meMs}:gapExtract=${gapExtractMs}:` +
+    log('env_analyze_steps', `tiny=${result ? 1 : 0}:decode=${decodeMs}:whole=${wholeMs}:me=${meMs}:gapExtract=${gapExtractMs}:` +
       `gapInfer=${gapInferMs}:avail=${available}:used=${used}:gapFail=${gapFailed ? 1 : 0}:meHit=${me ? 1 : 0}:` +
       `samples=${pcm.length}:total=${totalMs}`);
     workerPort.postMessage({
@@ -634,12 +686,14 @@ function onAnalyze(msg: AnalyzeMsg): void {
         ok: true,
         err: '',
         evidence: {
+          tiny: result?.scene,
           whole: whole,
           gaps: gapScores,
           availableGapSamples: available,
           usedGapSamples: used,
           gapFailed: gapFailed,
         } as Evidence,
+        durationMs: Math.round(pcm.length * 1000 / ENV_RATE),
         me: me,
         ms: totalMs,
         decodeMs: decodeMs,
@@ -677,10 +731,7 @@ workerPort.onmessage = (e: MessageEvents) => {
     return;
   }
   if (msg.msgType === 'prepare') {
-    onPrepare(msg as PrepareMsg).catch((err: Error) => {
-      log('env_prepare_unhandled', err.message);
-      workerPort.postMessage({ msgType: 'prepare-done', ok: false, err: err.message });
-    });
+    onPrepare(msg);
   } else if (msg.msgType === 'analyze') {
     onAnalyze(msg as AnalyzeMsg);
   }

@@ -12,13 +12,14 @@
 | [Opus 1.6.1](https://www.opus-codec.org/release/stable/2026/01/14/libopus-1_6_1.html) | `libtaoaac.so` 中的实时录音设备解码器 | Xiph.Org 等，BSD-3-Clause，[许可原文](entry/src/main/resources/rawfile/licenses/OPUS_LICENSE.txt)随包提供 |
 | Silero VAD 许可证原文 | `licenses/SILERO_LICENSE.txt` | MIT License，Copyright (c) 2020-present Silero Team |
 
-## 本地模型（由 `scripts/fetch_models.py` 下载，不直接入库）
+## 本地模型（由构建脚本准备，不直接入库）
 
 | 模型 | 来源 | 许可证 / 版权 |
 | --- | --- | --- |
 | SenseVoice / FunASR（`sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17`） | `k2-fsa/sherpa-onnx` Releases；`OpenRecode/TaoSheng-models` 镜像 | 遵循 FunASR 上游模型许可说明（见 <https://github.com/modelscope/FunASR>） |
 | Paraformer zh-small（`sherpa-onnx-paraformer-zh-small-2024-03-09`） | `csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09`；`k2-fsa/sherpa-onnx` Releases | 遵循 FunASR / Paraformer 上游模型许可 |
 | Pyannote segmentation 3.0（`sherpa-onnx-pyannote-segmentation-3-0`） | `k2-fsa/sherpa-onnx` Releases | MIT License，Copyright (c) 2022 CNRS |
+| TaoSheng Audio Tiny | 涛声自训，`scripts/prepare_tiny.py` 从对应的 Android 源码准备 | 随包保留 `taosheng-tiny/NOTICE.txt` 和 `taosheng-tiny/EfficientAT-LICENSE.txt`（EfficientAT 使用 MIT 许可） |
 | Zipformer audio tagging（`zipformer-small-2024-04-15`） | `OpenRecode/TaoSheng-models` 镜像；`k2-fsa/sherpa-onnx` Releases | 遵循上游音频标签模型卡许可（k2-fsa/sherpa-onnx） |
 | 3D-Speaker CAM++（`campplus.onnx`） | 上游 `0xCoach/TaoSheng` 仓库 `app/src/main/assets/voiceprint/campplus.onnx` | Apache License 2.0（3D-Speaker / 涛声上游随包） |
 | Silero VAD（`silero_vad.onnx`） | 上游 `0xCoach/TaoSheng` 仓库 `app/src/main/assets/silero_vad.onnx` | MIT License，Copyright (c) 2020-present Silero Team |

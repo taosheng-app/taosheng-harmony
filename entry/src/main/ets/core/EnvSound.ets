@@ -6,7 +6,7 @@ import { Access, Feature } from './access/Access';
  * EnvSoundStoreRepository / EnvSoundQueryRules / EnvSoundPresentation）。
  *
  * 边界：
- * - 只在手机本地跑；模型已随 rawfile 打包（env-tagging/*），开关打开时注入沙箱并校验大小/SHA-256；
+ * - 只在手机本地跑；Tiny 直接读取包内资源，旧模型在需要时写入沙箱；
  * - 只在转写前对已录下的人声段判断一次，不改变录音/VAD 逻辑；
  * - 跳过 / 暂不整理只作用于环境音判断，不改写转写正文、不把标签写进整理提示词；
  * - 手机外放为主的片段归「外放声音」管，这里只标不拦。
@@ -18,7 +18,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MessageEvents, ErrorEvent } from '@kit.ArkTS';
 import {
   ENV_MEDIA_KEEP, ENV_MEDIA_NODIGEST, ENV_MEDIA_SKIP, ENV_RATE, ENV_VERDICT_KEEP, ENV_VERDICT_MEDIA,
-  ENV_VERDICT_SKIPPABLE, EnvDecision, EnvSoundRules, EnvSoundSettings,
+  ENV_VERDICT_SKIPPABLE, ENV_BACKGROUND, TinyScene, EnvDecision, EnvSoundRules, EnvSoundSettings,
 } from './EnvSoundRules';
 import { PendingJob, SegmentStore, TranscriptRow } from './SegmentStore';
 import { PlaybackStore } from './PlaybackStore';
@@ -64,7 +64,8 @@ export const ENV_MODEL_READY: string = 'Ready';
 export const ENV_MODEL_FAILED: string = 'Failed';
 
 export interface EnvEvidence {
-  /** 整段全量分数（storedNames 全部有值，其余缺省按 0）。 */
+  tiny?: TinyScene;
+  /** Tiny 只包含实际计算过的类别，旧模型沿用完整分数。 */
   whole: Record<string, number>;
   /** 间隙分数；gapFailed 或样本不足时为空对象。 */
   gaps: Record<string, number>;
@@ -148,6 +149,7 @@ export interface EventLike {
 }
 
 interface WorkerAnalyzeResult {
+  durationMs?: number;
   ok: boolean;
   err: string;
   evidence: EnvEvidence;
@@ -161,18 +163,13 @@ interface WorkerAnalyzeResult {
 }
 
 interface WorkerReply {
+  tinyReady?: boolean;
   msgType: string;
   ok?: boolean;
   progress?: number;
   err?: string;
   id?: string;
   result?: WorkerAnalyzeResult;
-}
-
-interface SpeakerFile {
-  names: string[];
-  vectors: number[][][];
-  seconds?: number[];
 }
 
 export class EnvSound {
@@ -183,11 +180,14 @@ export class EnvSound {
   private static rowsLoaded: boolean = false;
   /** rows 的 endAt 前缀最大值：按 startAt 升序后二分定位第一个可能与区间相交的行，避免每件事扫全量 3 万+ 行。 */
   private static rowMaxEnd: number[] = [];
+  private static bySegment: Map<string, EnvRow> = new Map<string, EnvRow>();
+  private static duplicates: Map<string, EnvRow[]> = new Map<string, EnvRow[]>();
   private static modelState: string = ENV_MODEL_NOT_DOWNLOADED;
   private static modelProgress: number = 0;
   private static modelMsg: string = '';
   private static prepareWait: ((ok: boolean) => void) | undefined = undefined;
   private static prepareBusy: boolean = false;
+  private static tinyReady: boolean = false;
   private static w: worker.ThreadWorker | undefined = undefined;
   private static analyzeSeq: number = 0;
   private static analyzeWait: ((r: WorkerAnalyzeResult) => void) | undefined = undefined;
@@ -355,18 +355,59 @@ export class EnvSound {
     return EnvSound.rows;
   }
 
-  /** 重算 endAt 前缀最大值（loadRows 与追加新行后调用）。 */
-  private static rebuildRowIndex(): void {
-    const idx: number[] = [];
-    let mx: number = -1;
-    for (let i = 0; i < EnvSound.rows.length; i++) {
-      const e: number = EnvSound.rows[i].endAt;
-      if (e > mx) {
-        mx = e;
-      }
-      idx.push(mx);
+  // 老文件可能有重复段。原话取开始最早的一行，整理时保留任一行拦截即生效的语义。
+  private static indexSegment(row: EnvRow): void {
+    const first = EnvSound.bySegment.get(row.segmentId);
+    if (!first) {
+      EnvSound.bySegment.set(row.segmentId, row);
+      return;
     }
-    EnvSound.rowMaxEnd = idx;
+    const matches = EnvSound.duplicates.get(row.segmentId) ?? [first];
+    matches.push(row);
+    EnvSound.duplicates.set(row.segmentId, matches);
+    if (row.startAt < first.startAt) EnvSound.bySegment.set(row.segmentId, row);
+  }
+
+  private static rebuildRowIndex(): void {
+    EnvSound.bySegment.clear();
+    EnvSound.duplicates.clear();
+    EnvSound.rowMaxEnd = [];
+    let mx: number = -1;
+    for (const row of EnvSound.rows) {
+      if (row.endAt > mx) mx = row.endAt;
+      EnvSound.rowMaxEnd.push(mx);
+      EnvSound.indexSegment(row);
+    }
+  }
+
+  private static firstStartingAt(t: number, afterEqual: boolean = false): number {
+    let lo = 0;
+    let hi = EnvSound.rows.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const start = EnvSound.rows[mid].startAt;
+      if (start < t || (afterEqual && start === t)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  private static insertRow(row: EnvRow): void {
+    const rows = EnvSound.rows;
+    const ends = EnvSound.rowMaxEnd;
+    const n = rows.length;
+    EnvSound.indexSegment(row);
+    if (!n || row.startAt >= rows[n - 1].startAt) {
+      rows.push(row);
+      ends.push(Math.max(n ? ends[n - 1] : -1, row.endAt));
+      return;
+    }
+    // 补录按同起点的最后一行插入，后方前缀重新追平时即可停止。
+    const pos = EnvSound.firstStartingAt(row.startAt, true);
+    const mx = Math.max(pos ? ends[pos - 1] : -1, row.endAt);
+    rows.splice(pos, 0, row);
+    ends.splice(pos, 0, mx);
+    for (let i = pos + 1; i < ends.length && ends[i] < mx; i++) ends[i] = mx;
   }
 
   /** 第一行下标 i，使 rows[i].endAt > t 可能成立（之前所有行的 endAt 都 ≤ t）。 */
@@ -415,10 +456,12 @@ export class EnvSound {
       return;
     }
     EnvSound.ctx = ctx;
+    EnvSound.tinyReady = false;
     EnvSound.inited = true;
     EnvSound.loadSettingsDisk(ctx);
     EnvSound.rowsLoaded = false;
     EnvSound.rows = [];
+    EnvSound.rebuildRowIndex();
     EnvSound.loadRows(ctx);
     EnvSound.checkModelFiles(ctx);
     log('env_init', `enabled=${EnvSound.settings.enabled ? 1 : 0},media=${EnvSound.settings.media},` +
@@ -449,6 +492,7 @@ export class EnvSound {
   }
 
   private static checkModelFiles(ctx: common.Context): boolean {
+    if (EnvSound.tinyReady && EnvSound.w !== undefined) return true;
     const dir: string = EnvSound.modelDir(ctx);
     try {
       const mp: string = `${dir}/${ENV_MODEL_FILE}`;
@@ -593,10 +637,12 @@ export class EnvSound {
       return;
     }
     if (msg.msgType === 'prepare-progress') {
+      if (!EnvSound.prepareBusy) return;
       const p: number = typeof msg.progress === 'number' ? msg.progress : 0;
       EnvSound.modelProgress = Math.max(0, Math.min(1, p));
       EnvSound.notify(false);
     } else if (msg.msgType === 'prepare-done') {
+      EnvSound.tinyReady = msg.tinyReady === true;
       EnvSound.finishPrepare(msg.ok === true, msg.err !== undefined ? msg.err : '');
     } else if (msg.msgType === 'analyze-done') {
       if (msg.result !== undefined) {
@@ -611,7 +657,7 @@ export class EnvSound {
     }
   }
 
-  /** 把随包模型注入沙箱并校验；已就绪直接返回 true。 */
+  /** 优先在工作线程打开 Tiny。旧模型按需写入沙箱。 */
   static ensureModel(ctx: common.Context): Promise<boolean> {
     if (!Access.canUse(Feature.Environment)) return Promise.resolve(false);
     EnvSound.init(ctx);
@@ -655,94 +701,10 @@ export class EnvSound {
     });
   }
 
-  /** 从声纹库取「我」的质心（未满 3 条或不足 30 秒时返回空；保护本人声音，避免被当影视/环境音）。 */
-  static meReference(ctx: common.Context): number[] {
-    const raw: string = EnvSound.readText(`${ctx.filesDir}/voiceprint/speakers.json`);
-    if (raw === '') {
-      return [];
-    }
-    try {
-      const sf: SpeakerFile = JSON.parse(raw) as SpeakerFile;
-      if (sf === null || sf.names === undefined || sf.vectors === undefined) {
-        return [];
-      }
-      let idx: number = -1;
-      for (let i = 0; i < sf.names.length; i++) {
-        if (sf.names[i] === '我') {
-          idx = i;
-          break;
-        }
-      }
-      if (idx < 0 || idx >= sf.vectors.length) {
-        return [];
-      }
-      const rows: number[][] = sf.vectors[idx];
-      const sec: number = sf.seconds !== undefined && idx < sf.seconds.length ? Number(sf.seconds[idx]) : 0;
-      if (rows.length < 3 || sec < 30) {
-        return [];
-      }
-      let dim: number = 0;
-      for (let i = 0; i < rows.length; i++) {
-        if (rows[i].length > dim) {
-          dim = rows[i].length;
-        }
-      }
-      if (dim <= 0) {
-        return [];
-      }
-      const acc: number[] = [];
-      for (let k = 0; k < dim; k++) {
-        acc.push(0);
-      }
-      let used: number = 0;
-      for (let i = 0; i < rows.length; i++) {
-        const r: number[] = rows[i];
-        if (r.length !== dim) {
-          continue;
-        }
-        let norm: number = 0;
-        for (let k = 0; k < dim; k++) {
-          norm += r[k] * r[k];
-        }
-        norm = Math.sqrt(norm);
-        if (norm <= 1e-6) {
-          continue;
-        }
-        for (let k = 0; k < dim; k++) {
-          acc[k] += r[k] / norm;
-        }
-        used++;
-      }
-      if (used === 0) {
-        return [];
-      }
-      let norm: number = 0;
-      for (let k = 0; k < dim; k++) {
-        norm += acc[k] * acc[k];
-      }
-      norm = Math.sqrt(norm);
-      if (norm <= 1e-6) {
-        return [];
-      }
-      for (let k = 0; k < dim; k++) {
-        acc[k] = acc[k] / norm;
-      }
-      return acc;
-    } catch (e) {
-      log('env_me_ref_error', `${e}`);
-      return [];
-    }
-  }
-
   static findRow(ctx: common.Context, segmentId: string): EnvRow | undefined {
     EnvSound.init(ctx);
-    const rows: EnvRow[] = EnvSound.loadRows(ctx);
-    for (let i = 0; i < rows.length; i++) {
-      if (rows[i].segmentId === segmentId) {
-        return rows[i];
-      }
-    }
-    return undefined;
+    EnvSound.loadRows(ctx);
+    return EnvSound.rowsLoaded ? EnvSound.bySegment.get(segmentId) : undefined;
   }
 
   static audioAvailable(path: string): boolean {
@@ -753,46 +715,7 @@ export class EnvSound {
     }
   }
 
-  private static wavDurationMs(path: string): number {
-    let fd: number = -1;
-    try {
-      const st = fileIo.statSync(path);
-      if (st.size <= 44) {
-        return 0;
-      }
-      fd = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY).fd;
-      const head: ArrayBuffer = new ArrayBuffer(44);
-      const n: number = fileIo.readSync(fd, head);
-      fileIo.closeSync(fd);
-      if (n < 44) {
-        return 0;
-      }
-      const dv: DataView = new DataView(head);
-      const byteRate: number = dv.getUint32(28, true);
-      let dataBytes: number = st.size - 44;
-      for (let off = 12; off + 8 <= 44; off += 1) {
-        if (dv.getUint8(off) === 0x64 && dv.getUint8(off + 1) === 0x61 && dv.getUint8(off + 2) === 0x74 &&
-          dv.getUint8(off + 3) === 0x61) {
-          dataBytes = dv.getUint32(off + 4, true);
-          break;
-        }
-      }
-      if (byteRate <= 0) {
-        return 0;
-      }
-      return Math.round(dataBytes * 1000 / byteRate);
-    } catch (e) {
-      try {
-        if (fd >= 0) {
-          fileIo.closeSync(fd);
-        }
-      } catch (e2) {
-      }
-      return 0;
-    }
-  }
-
-  private static analyzeWav(ctx: common.Context, wavPath: string, meRef: number[]): Promise<WorkerAnalyzeResult> {
+  private static analyzeWav(ctx: common.Context, wavPath: string): Promise<WorkerAnalyzeResult> {
     const w: worker.ThreadWorker | undefined = EnvSound.ensureWorker();
     if (w === undefined) {
       const noWorker: WorkerAnalyzeResult = {
@@ -818,7 +741,7 @@ export class EnvSound {
             context: ctx,
             path: wavPath,
             modelDir: EnvSound.modelDir(ctx),
-            meRef: meRef,
+            needGaps: EnvSound.settings.tags || EnvSound.settings.specialSounds,
           });
         } catch (e) {
           const postFail: WorkerAnalyzeResult = {
@@ -903,8 +826,7 @@ export class EnvSound {
       return EnvSound.noopResult();
     }
     const t0: number = Date.now();
-    const meRef: number[] = EnvSound.meReference(ctx);
-    const res: WorkerAnalyzeResult = await EnvSound.analyzeWav(ctx, job.path, meRef);
+    const res: WorkerAnalyzeResult = await EnvSound.analyzeWav(ctx, job.path);
     if (!res.ok) {
       log('env_analyze_fail', `${job.id}:${res.err}`);
       return EnvSound.noopResult();
@@ -916,13 +838,12 @@ export class EnvSound {
       return EnvSound.noopResult();
     }
     const gapValid: boolean = !res.evidence.gapFailed && res.evidence.usedGapSamples >= 2 * ENV_RATE;
-    const dec: EnvDecision = EnvSoundRules.decide(res.evidence.whole, s1, res.me,
-      gapValid ? res.evidence.gaps : {} as Record<string, number>);
-    const durMs: number = Math.max(0, EnvSound.wavDurationMs(job.path));
-    const endAt: number = durMs > 0 ? job.startMs + durMs : job.startMs + Math.max(0, Math.round(durMs));
+    const endAt = job.startMs + Math.max(0, res.durationMs ?? 0);
     const playback: boolean = clipPolicy(job.path).digest > 0 ||
       PlaybackStore.mostlyPlaybackAt(job.startMs, Math.max(1, endAt - job.startMs));
-    const skip: boolean = dec.skip && !playback;
+    const dec: EnvDecision = EnvSoundRules.decide(res.evidence.whole, s1, res.me,
+      gapValid ? res.evidence.gaps : {} as Record<string, number>, res.evidence.tiny, !playback && !job.importId);
+    const skip: boolean = dec.skip;
     const hold: boolean = dec.hold;
     const row: EnvRow = {
       segmentId: job.id,
@@ -946,9 +867,7 @@ export class EnvSound {
       reportedWrong: false,
       elapsedMs: Date.now() - t0,
     };
-    EnvSound.rows.push(row);
-    EnvSound.rows.sort((a: EnvRow, b: EnvRow) => a.startAt - b.startAt);
-    EnvSound.rebuildRowIndex();
+    EnvSound.insertRow(row);
     EnvSound.appendRowDisk(ctx, row);
     EnvSound.notify(true);
     log('env_decided', `${job.id}:${dec.verdict}:${dec.reason === '' ? '-' : dec.reason}:` +
@@ -959,23 +878,21 @@ export class EnvSound {
     return { skip: skip, hold: hold, verdict: dec.verdict, reason: dec.reason, tags: dec.tags, sounds: dec.sounds };
   }
 
+  private static isHeld(r: EnvRow): boolean {
+    return !r.reportedWrong && (r.hold || (r.skipped && !r.restored));
+  }
+
+  private static segmentHeld(id: string): boolean {
+    const row = EnvSound.bySegment.get(id);
+    if (!row) return false;
+    const duplicates = EnvSound.duplicates.get(id);
+    return duplicates ? duplicates.some((r: EnvRow) => EnvSound.isHeld(r)) : EnvSound.isHeld(row);
+  }
+
   /** 整理前过滤：Skippable / NoDigest / 已跳过 的段不进事件与回顾（判断错了的已放行）。 */
   static filterForDigest(ctx: common.Context, rows: TranscriptRow[]): TranscriptRow[] {
     EnvSound.init(ctx);
     if (EnvSound.rows.length === 0) {
-      return rows;
-    }
-    const held: Map<string, boolean> = new Map<string, boolean>();
-    for (let i = 0; i < EnvSound.rows.length; i++) {
-      const r: EnvRow = EnvSound.rows[i];
-      if (r.reportedWrong) {
-        continue;
-      }
-      if (r.hold || (r.skipped && !r.restored)) {
-        held.set(r.segmentId, true);
-      }
-    }
-    if (held.size === 0) {
       return rows;
     }
     const out: TranscriptRow[] = [];
@@ -983,7 +900,7 @@ export class EnvSound {
       const id: string = rows[i].id;
       const hash: number = id.indexOf('#');
       const base: string = hash >= 0 ? id.substring(0, hash) : id;
-      if (!rows[i].importId && held.get(base) === true && rows[i].playbackDigest !== 2) {
+      if (!rows[i].importId && EnvSound.segmentHeld(base) && rows[i].playbackDigest !== 2) {
         continue;
       }
       out.push(rows[i]);
@@ -998,12 +915,10 @@ export class EnvSound {
     EnvSound.init(ctx);
     const b: number[] = dayBounds(day);
     const out: EnvFlagged[] = [];
-    for (let i = 0; i < EnvSound.rows.length; i++) {
+    for (let i = EnvSound.firstStartingAt(b[0]); i < EnvSound.rows.length; i++) {
       const r: EnvRow = EnvSound.rows[i];
+      if (r.startAt >= b[1]) break;
       if (r.verdict === ENV_VERDICT_KEEP) {
-        continue;
-      }
-      if (r.startAt < b[0] || r.startAt >= b[1]) {
         continue;
       }
       out.push({
@@ -1028,11 +943,10 @@ export class EnvSound {
     let wrong: number = 0;
     let savedMs: number = 0;
     const rows: EnvRow[] = EnvSound.rows;
-    for (let i = 0; i < rows.length; i++) {
+    const now = Date.now();
+    for (let i = EnvSound.firstStartingAt(from); i < rows.length; i++) {
       const r: EnvRow = rows[i];
-      if (r.startAt < from || r.startAt > Date.now()) {
-        continue;
-      }
+      if (r.startAt > now) break;
       if (r.verdict !== ENV_VERDICT_KEEP || r.reportedWrong) {
         marked++;
       }
@@ -1324,6 +1238,7 @@ export class EnvSound {
     if (r === undefined) {
       return '';
     }
+    if (r.reason === ENV_BACKGROUND) return ENV_BACKGROUND;
     if (r.verdict === ENV_VERDICT_MEDIA) {
       return '疑似影视外放';
     }

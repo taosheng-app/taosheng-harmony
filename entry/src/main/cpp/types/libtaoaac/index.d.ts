@@ -96,6 +96,7 @@ export const diarizeRelease: () => void;
 // #253 VAD 显式生命周期封装（vad_fix.cpp）
 export function vadCreate(modelPath: string, threshold: number, minSpeech: number, minSilence: number, windowSize: number, bufSec: number): object;
 export function vadAccept(handle: object, samples: Float32Array): void;
+export function vadRanges(handle: object, samples: Float32Array): number[];
 export function vadEmpty(handle: object): boolean;
 export function vadFront(handle: object): object;
 export function vadPop(handle: object): void;
@@ -117,3 +118,8 @@ export const readRecording: (fd: number, directory: string) => Promise<Recording
 /** Each input is one 20 ms packet. Calling with no argument closes the stream. */
 export type RecorderDecode = (packet?: ArrayBuffer) => Float32Array | undefined;
 export const newRecorderDecoder: () => RecorderDecode;
+
+export const tinyBundled: () => boolean;
+export const tinyOpen: (bytes: Uint8Array) => object | undefined;
+export const tinyInfer: (handle: object, samples: Float32Array, whole: boolean) => Float32Array | undefined;
+export const tinyClose: (handle: object) => void;

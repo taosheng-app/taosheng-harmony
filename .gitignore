@@ -67,3 +67,5 @@ entry/src/main/resources/rawfile/secrets.json
 *.p7s
 *.recording
 entry/src/main/cpp/generated/
+
+/entry/src/main/resources/rawfile/taosheng-tiny/

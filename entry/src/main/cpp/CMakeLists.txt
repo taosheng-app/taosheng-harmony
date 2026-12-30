@@ -60,3 +60,15 @@ file(DOWNLOAD "${ort_header_url}" "${ort_header_dir}/onnxruntime_c_api.h"
      TLS_VERIFY ON TIMEOUT 60)
 target_include_directories(taoaac PRIVATE "${ort_header_dir}")
 target_link_libraries(taoaac PRIVATE libohcrypto.so)
+
+target_sources(taoaac PRIVATE tiny_napi.cpp)
+set(tiny_dir "${CMAKE_CURRENT_SOURCE_DIR}/generated/tiny")
+set(tiny_model "${CMAKE_CURRENT_SOURCE_DIR}/../resources/rawfile/taosheng-tiny/taosheng-scene.onnx")
+if(EXISTS "${tiny_dir}/tiny_engine.hpp" AND EXISTS "${tiny_model}")
+    target_sources(taoaac PRIVATE generated/tiny/library.cpp)
+    target_include_directories(taoaac PRIVATE "${tiny_dir}")
+    set_source_files_properties(tiny_napi.cpp generated/tiny/library.cpp
+        PROPERTIES COMPILE_OPTIONS "-fexceptions;-O3" COMPILE_DEFINITIONS "TAO_TINY=1")
+elseif(EXISTS "${tiny_dir}" OR EXISTS "${tiny_model}")
+    message(FATAL_ERROR "Incomplete Audio Tiny assets. Run scripts/prepare_tiny.py.")
+endif()

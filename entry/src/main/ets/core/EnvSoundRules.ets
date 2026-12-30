@@ -41,6 +41,14 @@ export interface EnvSoundSettings {
   showInSummaries: boolean;
 }
 
+export interface TinyScene {
+  media: boolean;
+  confirmed: boolean;
+  musicOnly: boolean;
+}
+
+export const ENV_BACKGROUND: string = '疑似媒体背景';
+
 export interface EnvDecision {
   verdict: string;
   reason: string;
@@ -247,7 +255,23 @@ export class EnvSoundRules {
   }
 
   static decide(whole: Record<string, number>, settings: EnvSoundSettings, me: boolean,
-    gapScores: Record<string, number> = {} as Record<string, number>): EnvDecision {
+    gapScores: Record<string, number> = {} as Record<string, number>, scene?: TinyScene,
+    mayFilter: boolean = true): EnvDecision {
+    if (scene !== undefined) {
+      const enabled = settings.enabled && mayFilter && !me;
+      const filterMedia = enabled && scene.media && scene.confirmed && settings.media !== ENV_MEDIA_KEEP;
+      const musicOnly = enabled && !scene.media && scene.musicOnly;
+      const labels = EnvSoundRules.labels(gapScores, settings, filterMedia, true);
+      return {
+        verdict: filterMedia ? ENV_VERDICT_MEDIA : (musicOnly ? ENV_VERDICT_SKIPPABLE : ENV_VERDICT_KEEP),
+        reason: filterMedia ? '疑似影视' : (musicOnly ? '音乐' : (settings.enabled && scene.media ? ENV_BACKGROUND : '')),
+        tags: labels[0],
+        sounds: labels[1],
+        skip: filterMedia && settings.media === ENV_MEDIA_SKIP,
+        hold: musicOnly || (filterMedia && settings.media === ENV_MEDIA_NODIGEST),
+        media: filterMedia,
+      };
+    }
     const s: number = EnvSoundRules.maxOf(whole, EnvSoundRules.speech);
     const h: number = EnvSoundRules.maxOf(whole, EnvSoundRules.human);
     const music: number = EnvSoundRules.scoreOf(whole, 'Music');
@@ -280,20 +304,21 @@ export class EnvSoundRules {
       reason: reason,
       tags: labels[0],
       sounds: labels[1],
-      skip: media && settings.media === ENV_MEDIA_SKIP,
-      hold: verdict === ENV_VERDICT_SKIPPABLE || (media && settings.media === ENV_MEDIA_NODIGEST),
+      skip: mayFilter && media && settings.media === ENV_MEDIA_SKIP,
+      hold: mayFilter && (verdict === ENV_VERDICT_SKIPPABLE || (media && settings.media === ENV_MEDIA_NODIGEST)),
       media: media,
     };
   }
 
   /** 返回 [tags, sounds]；只有 settings.enabled 时才会出标签。 */
-  static labels(gaps: Record<string, number>, settings: EnvSoundSettings, media: boolean): string[][] {
+  static labels(gaps: Record<string, number>, settings: EnvSoundSettings, media: boolean,
+    calibrated: boolean = false): string[][] {
     const tagsOut: string[] = [];
     const soundsOut: string[] = [];
     if (settings.enabled && settings.tags) {
       for (let i = 0; i < EnvSoundRules.tags.length; i++) {
         const r: EnvTagRule = EnvSoundRules.tags[i];
-        if (EnvSoundRules.anyHit(gaps, r.threshold, r.labels)) {
+        if (EnvSoundRules.anyHit(gaps, calibrated ? 0 : r.threshold, r.labels)) {
           tagsOut.push(r.key);
         }
       }
@@ -301,7 +326,7 @@ export class EnvSoundRules {
     if (settings.enabled && settings.specialSounds && !media) {
       for (let i = 0; i < EnvSoundRules.sounds.length; i++) {
         const r: EnvSpecialRule = EnvSoundRules.sounds[i];
-        if (EnvSoundRules.anyHit(gaps, r.threshold, r.labels)) {
+        if (EnvSoundRules.anyHit(gaps, calibrated ? 0 : r.threshold, r.labels)) {
           soundsOut.push(r.key);
         }
       }
@@ -312,7 +337,7 @@ export class EnvSoundRules {
   private static anyHit(scores: Record<string, number>, min: number, names: string[]): boolean {
     for (let i = 0; i < names.length; i++) {
       const v: number = EnvSoundRules.scoreOf(scores, names[i]);
-      if (v >= min && v <= 1) {
+      if (v > 0 && v >= min && v <= 1) {
         return true;
       }
     }

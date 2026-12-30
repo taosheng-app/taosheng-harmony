@@ -1,3 +1,4 @@
+import { tinyBundled } from 'libtaoaac.so';
 import { Modules } from '../core/modules/Modules';
 import { NpuPacks } from '../core/NpuPacks';
 import { common } from '@kit.AbilityKit';
@@ -177,7 +178,7 @@ export struct StoragePanel {
         Text($r('app.string.ui_store_models')).fontSize(20).fontWeight(600).fontColor(AppColors.text).width('100%')
         this.modelRow($r('app.string.ui_st_asr'), 'SenseVoice · Paraformer')
         this.modelRow($r('app.string.ui_voiceprint'), 'CAMPPlus · pyannote')
-        this.modelRow($r('app.string.ui_env'), 'Zipformer Small')
+        this.modelRow($r('app.string.ui_env'), tinyBundled() ? 'TaoSheng Audio Tiny · Zipformer Small' : 'Zipformer Small')
         if (this.npuBytes > 0) {
           if (this.shortBytes > 0 && this.shortBytes < this.npuBytes) {
             Button(UiLanguage.text($r('app.string.ui_npu_remove_short')) + ' · ' + Storage.human(this.shortBytes))

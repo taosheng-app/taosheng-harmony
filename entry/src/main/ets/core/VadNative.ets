@@ -1,7 +1,7 @@
 /**
  * #253：Silero VAD 的显式生命周期封装（替代 sherpa_onnx 上游 new Vad 无 destroy 的实现）。
  * 每个实例用完必须 release()：内部 60s ring buffer 约 3.84MB，上游只能等 JS GC finalizer，
- * 睡眠监测每 2 秒喂 62 帧、环境声每次分析新建一个，native heap 会持续上涨触发系统强杀。
+ * 睡眠监测在结束时释放，环境声音只在连续任务间短时复用。
  */
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -14,6 +14,7 @@ import {
   vadFlush,
   vadFront,
   vadPop,
+  vadRanges,
 } from 'libtaoaac.so';
 
 export interface VadSegmentView {
@@ -88,6 +89,12 @@ export class VadNative {
     if (this.handle !== undefined) {
       vadAccept(this.handle, samples);
     }
+  }
+
+  /** 独立的 512 点分帧流。返回起止下标对，成功后已重置，失败时应释放实例。 */
+  speechRanges(samples: Float32Array): number[] {
+    if (!this.handle || this.windowSize !== 512) throw new Error('无效的环境声分帧参数');
+    return vadRanges(this.handle, samples);
   }
 
   isEmpty(): boolean {

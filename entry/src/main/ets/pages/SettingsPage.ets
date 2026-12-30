@@ -4225,9 +4225,9 @@ export struct SettingsView {
 
     if (this.envEnabled) {
       SectionCard({ title: '', hint: '' }) {
-        this.envSwitchRow('记下环境', '雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流', 'tags')
+        this.envSwitchRow('记下环境', '交通、流水、键盘声、宠物、音乐等背景声', 'tags')
         Divider().color(AppColors.line).margin({ top: 14, bottom: 14 })
-        this.envSwitchRow('记下对话中的特别声音', '婴儿哭声、敲门、狗叫、警笛；只记录，不提醒', 'sounds')
+        this.envSwitchRow('记下对话中的特别声音', '婴儿哭声、狗叫等，只记录，不提醒', 'sounds')
         Divider().color(AppColors.line).margin({ top: 14, bottom: 14 })
         this.envSwitchRow('在卡片和回顾里显示', '关掉后照常记录，只是不显示', 'show')
       }

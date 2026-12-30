@@ -10,7 +10,7 @@
 #include <napi/native_api.h>
 #include <hilog/log.h>
 
-#include "sherpa_c_api.h"
+#include "vad_ranges.h"
 
 #include <cstring>
 #include <string>
@@ -173,6 +173,30 @@ napi_value VadAcceptNapi(napi_env env, napi_callback_info info)
     return undef;
 }
 
+napi_value VadRangesNapi(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    VadHandle* h = argc == 2 ? UnwrapVad(env, args[0]) : nullptr;
+    const float* data = nullptr;
+    size_t n = 0;
+    std::vector<int32_t> bounds;
+    if (!h || !GetFloat32Array(env, args[1], &data, &n) || n > INT32_MAX ||
+        !DetectSpeechRanges(h->vad, data, static_cast<int32_t>(n), bounds)) {
+        napi_throw_error(env, "E_VAD", "Unable to detect speech ranges");
+        return nullptr;
+    }
+    napi_value array = nullptr;
+    if (napi_create_array_with_length(env, bounds.size(), &array) != napi_ok) return nullptr;
+    for (uint32_t i = 0; i < bounds.size(); ++i) {
+        napi_value value = nullptr;
+        if (napi_create_int32(env, bounds[i], &value) != napi_ok ||
+            napi_set_element(env, array, i, value) != napi_ok) return nullptr;
+    }
+    return array;
+}
+
 napi_value VadEmptyNapi(napi_env env, napi_callback_info info)
 {
     size_t argc = 1;
@@ -274,6 +298,7 @@ extern "C" void RegisterTaoVad(napi_env env, napi_value exports)
     napi_property_descriptor desc[] = {
         {"vadCreate", nullptr, VadCreateNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vadAccept", nullptr, VadAcceptNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"vadRanges", nullptr, VadRangesNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vadEmpty", nullptr, VadEmptyNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vadFront", nullptr, VadFrontNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"vadPop", nullptr, VadPopNapi, nullptr, nullptr, nullptr, napi_default, nullptr},

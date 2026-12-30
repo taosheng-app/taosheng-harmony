@@ -33,6 +33,7 @@ extern "C" void RegisterRecorderOpus(napi_env env, napi_value exports);
 extern "C" void RegisterTaoImport(napi_env env, napi_value exports);
 void RegisterTaoAccelerators(napi_env env, napi_value exports);
 extern "C" void RegisterTaoAudioTagging(napi_env env, napi_value exports);
+extern "C" void RegisterTaoTiny(napi_env env, napi_value exports);
 extern "C" void RegisterTaoSpeakerEmbed(napi_env env, napi_value exports);
 extern "C" void RegisterTaoDiarize(napi_env env, napi_value exports);
 extern "C" void RegisterTaoVad(napi_env env, napi_value exports);
@@ -549,6 +550,7 @@ napi_value Init(napi_env env, napi_value exports)
     RegisterRecorderOpus(env, exports);
     RegisterTaoAccelerators(env, exports);
     RegisterTaoAudioTagging(env, exports);
+    RegisterTaoTiny(env, exports);
     RegisterTaoSpeakerEmbed(env, exports);
     RegisterTaoDiarize(env, exports);
     RegisterTaoVad(env, exports);

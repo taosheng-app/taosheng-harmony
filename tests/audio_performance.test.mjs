@@ -45,3 +45,116 @@ test('单句的整段声纹只入档一次，共享音频不重读文件，分�
   assert.deepEqual([reads,assigns,groups,b.ok],[1,3,2,true])
   assert.notEqual(b.profile[0],b.profile[1])
 })
+
+function tinyReport(n) {
+  const rows=Math.ceil(n/48000)
+  const v=new Float32Array(18+63*rows)
+  v.set([1,n,rows,Math.floor(n/48000)*48000,0,1,1,0,-1])
+  v.set([-1,1,-1],15)
+  for(let i=0;i<rows;i++) v[18+i*63+14]=0.6
+  return v
+}
+
+test('Tiny 过滤要求完整复核，保留插话、本人、短片和外放，间隙按校准标签显示',()=>{
+  const offsets=[]
+  let protect=false
+  const {TinySound}=arkts('core/TinySound',['TinySound'],{
+    tinyInfer:(_,pcm,whole)=>{
+      offsets.push(pcm.byteOffset/4)
+      const v=tinyReport(pcm.length)
+      if (protect) v[17]=0
+      if (!whole) { v[9]=4; v[20]=0.08; v[19]=0.9 }
+      return v
+    }
+  })
+  const t=new TinySound()
+  t.session={}
+  const {EnvSoundRules:r}=arkts('core/EnvSoundRules',['EnvSoundRules'])
+  const settings={...r.defaultSettings(),enabled:true,media:'SkipTranscribe'}
+  const scene=t.analyze(new Float32Array(288001),true).scene
+  assert.deepEqual(offsets,[0,1])
+  assert.equal(r.decide({},settings,false,{},scene).skip,true)
+  assert.equal(r.decide({},settings,true,{},scene).skip,false)
+  assert.equal(r.decide({},settings,false,{},scene,false).skip,false)
+  settings.media='NoDigest'
+  assert.equal(r.decide({},settings,false,{},scene).hold,true)
+  assert.equal(r.decide({},settings,false,{},scene,false).hold,false)
+  assert.equal(t.analyze(new Float32Array(160000),true).scene.confirmed,false)
+  protect=true
+  assert.equal(t.analyze(new Float32Array(288000),true).scene.confirmed,false)
+  const gaps=t.analyze(new Float32Array(32000),false).scores
+  settings.media='Keep'
+  const decision=r.decide({},settings,false,gaps,scene)
+  assert.deepEqual([decision.verdict,decision.skip,decision.hold],['Keep',false,false])
+  assert.deepEqual([...decision.tags],['Pet'])
+  assert.deepEqual([...decision.sounds],[])
+})
+
+test('Tiny 原生结果截断时释放会话，不用残缺证据过滤也不重复加载',()=>{
+  let closed=0
+  const {TinySound}=arkts('core/TinySound',['TinySound'],{
+    tinyInfer:()=>new Float32Array(10),tinyClose:()=>closed++
+  })
+  const t=new TinySound()
+  t.session={}
+  assert.equal(t.analyze(new Float32Array(32000),true),undefined)
+  assert.equal(t.open({}),false)
+  assert.equal(closed,1)
+})
+
+test('环境音索引兼容跨天、相同起点、乱序补录、同段纠错与外放放行',()=>{
+  const {EnvSound:e}=arkts('core/EnvSound',['EnvSound'],{
+    EnvSoundRules:{defaultSettings:()=>({})},hilog:{info(){}},ENV_VERDICT_KEEP:'Keep'
+  })
+  const ctx={}
+  e.ctx=ctx
+  e.inited=e.rowsLoaded=true
+  const start=new Date(2026,11,30).getTime()
+  const add=(id,a,b,hold=false)=>e.insertRow({segmentId:id,startAt:start+a,endAt:start+b,hold,verdict:'Media'})
+  add('b',1,3)
+  add('z',10,20)
+  add('a',-1,8)
+  add('a',1,15,true)
+  add('next',86400000,86400001)
+  assert.equal(e.firstRowEndingAfter(start+8),2)
+  assert.equal(e.findRow(ctx,'a').startAt,start-1)
+  assert.deepEqual(Array.from(e.flagged(ctx,'2026-12-30'),x=>x.row.segmentId),['b','a','z'])
+  const rows=[{id:'a#1'},{id:'a#2',importId:'x'},{id:'a#3',playbackDigest:2},{id:'z'}]
+  assert.deepEqual(Array.from(e.filterForDigest(ctx,rows)),rows.slice(1))
+  e.rows[2].reportedWrong=true
+  e.rebuildRowIndex()
+  assert.deepEqual(Array.from(e.filterForDigest(ctx,rows)),rows)
+  assert.deepEqual(Array.from(e.rowMaxEnd,x=>x-start),[8,8,15,20,86400001])
+})
+
+test('普通录音不读声纹库，连续间隙分析复用检测器，空闲后释放',()=>{
+  const rules=arkts('core/EnvSoundRules',['EnvSoundRules','ENV_RATE','ENV_VERDICT_KEEP','ENV_MEDIA_KEEP'])
+  let reads=0, created=0, released=0, timer, result
+  const wave={sampleRate:16000,samples:new Float32Array(64000)}
+  const port={postMessage(msg){result=msg.result}}
+  const {onAnalyze}=arkts('workers/EnvSoundWorker',['onAnalyze'],{
+    ...rules,worker:{workerPort:port},hilog:{info(){}},readWaveFromBinary:()=>wave,
+    fileIo:{OpenMode:{READ_ONLY:0},openSync:()=>({fd:1}),statSync:()=>({size:44}),
+      readSync:()=>44,closeSync(){},accessSync(){reads++;return false}},
+    TinySound:class {
+      open(){return true}
+      analyze(){return {scene:{media:false,confirmed:false,musicOnly:false},scores:{}}}
+    },
+    VadNative:class {
+      constructor(){created++}
+      speechRanges(){return [0,8000]}
+      release(){released++}
+    },
+    setTimeout(fn){timer=fn;return 1},clearTimeout(){timer=undefined}
+  })
+  onAnalyze({context:{},needGaps:false})
+  assert.deepEqual([result.ok,reads,created,result.durationMs],[true,0,0,4000])
+  for(let i=0;i<2;i++) {
+    onAnalyze({context:{},needGaps:true})
+    assert.equal(result.evidence.gapFailed,false)
+    assert.ok(result.evidence.usedGapSamples>=32000)
+  }
+  assert.deepEqual([created,released,reads],[1,0,0])
+  timer()
+  assert.equal(released,1)
+})

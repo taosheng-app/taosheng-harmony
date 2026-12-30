@@ -1,8 +1,8 @@
 /**
  * 夜间声音检测 worker（对齐原版 NightSoundProcessor / NightDetector 的核心）：
  *  - 同一路 16k 单声道 PCM，2 秒一窗；
- *  - sherpa-onnx AudioTagging zipformer（AudioSet 527 类）逐窗打分；
- *  - Snoring>=0.10、Cough>=0.50；鼾声要求 28 秒内 >=3 个 positive 且 rhythm>=0.7、modulation>=0.3；
+ *  - 优先 TaoSheng Audio Tiny，异常后按需加载 Zipformer；
+ *  - Snoring>=0.10，咳嗽阈值按模型选择；鼾声要求 28 秒内 >=3 个 positive 且 rhythm>=0.7、modulation>=0.3；
  *  - 鼾声 30 秒无命中结束，咳嗽 3 秒无命中结束；
  *  - 只保存事件片段 WAV（不保存整夜 PCM）；VAD 人声段另存为“梦话/夜间人声”片段。
  *
@@ -20,6 +20,7 @@ import {
   audioTaggingDestroyTagger,
   createAudioTagging,
 } from 'libtaoaac.so';
+import { TinySound } from '../core/TinySound';
 import { Context } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
@@ -34,6 +35,7 @@ const SUB: number = 8000; // 500ms 包络
 const HISTORY_CAP: number = RATE * 60; // 60 秒回看，够鼾声/咳嗽取片段
 const SNORE: number = 0.10;
 const COUGH: number = 0.50;
+const TINY_COUGH: number = 0.34348452;
 const RHYTHM_MIN: number = 0.7;
 const MODULATION_MIN: number = 0.3;
 const SNORE_GAP_MS: number = 30000;
@@ -240,6 +242,8 @@ class Span {
   bestAbove: number = 0;
 }
 
+const tiny = new TinySound();
+let tinyContext: Context | undefined = undefined;
 let tagger: object | undefined = undefined;
 let vad: VadNative | undefined = undefined;
 let windowSize: number = 512;
@@ -508,11 +512,11 @@ function ensureDir(path: string): void {
 }
 
 /** rawfile 落沙箱：环境音工厂只收绝对路径（B8 真机已证）。 */
-async function stageToSandbox(context: Context, raw: string, outName: string): Promise<string> {
+function stageToSandbox(context: Context, raw: string, outName: string): string {
   const dir: string = `${context.filesDir}/sleep-model`;
   ensureDir(dir);
   const path: string = `${dir}/${outName}`;
-  const data: Uint8Array = await context.resourceManager.getRawFileContent(raw);
+  const data: Uint8Array = context.resourceManager.getRawFileContentSync(raw);
   if (fileIo.accessSync(path)) {
     const old = fileIo.statSync(path);
     if (old.size === data.length) {
@@ -530,7 +534,31 @@ async function stageToSandbox(context: Context, raw: string, outName: string): P
   return path;
 }
 
+function loadLegacy(context: Context): string {
+  const mp: string = stageToSandbox(context, MODEL_REL, 'night-model.int8.onnx');
+  const lp: string = stageToSandbox(context, LABELS_REL, 'night-labels.csv');
+  const zm: ZipModel = { model: mp };
+  const cm: CedModel = { model: '' };
+  const mc: TagModelConfig = { zipformer: zm, ced: cm, numThreads: 1, debug: false, provider: 'cpu' };
+  const cfg: TagConfig = { model: mc, labels: lp, topK: 527 };
+  const t1: number = Date.now();
+  tagger = createAudioTagging(cfg);
+  log('sleep_tagger_load_ms', Date.now() - t1);
+  return mp;
+}
+
 function infer(samples: Float32Array): Scores {
+  if (tinyContext) {
+    const v = tiny.night(samples);
+    if (v) {
+      const k = 18;
+      return { snore: v[k + 20], cough: v[k + 21], speech: v[k + 11], music: v[k + 13], media: v[k + 14] };
+    }
+    const ctx = tinyContext;
+    tinyContext = undefined;
+    log('sleep_tiny_fallback', 1);
+    loadLegacy(ctx);
+  }
   const out: Scores = { snore: 0, cough: 0, speech: 0, music: 0, media: 0 };
   if (tagger === undefined) {
     return out;
@@ -775,7 +803,7 @@ function acceptCough(at: number, scores: Scores): void {
     saveEvent('cough', cough);
     cough = undefined;
   }
-  if (scores.cough >= COUGH) {
+  if (scores.cough >= (tinyContext ? TINY_COUGH : COUGH)) {
     if (cough === undefined) {
       cough = new Span();
       cough.startMs = at;
@@ -944,7 +972,7 @@ function detectLoud(at: number, above: number, scores: Scores): void {
   if (above < LOUD_DB || scores.speech >= LOUD_SPEECH_MAX) {
     return;
   }
-  if (scores.snore >= SNORE || scores.cough >= COUGH) {
+  if (scores.snore >= SNORE || scores.cough >= (tinyContext ? TINY_COUGH : COUGH)) {
     return;
   }
   if (scores.media >= MEDIA_TV_MIN || scores.music >= MEDIA_MUSIC_MIN) {
@@ -1237,16 +1265,8 @@ async function onInit(msg: InitMsg): Promise<void> {
     ensureDir(sessionDir);
     ensureDir(`${sessionDir}/events`);
     ensureDir(`${sessionDir}/talk`);
-    const mp: string = await stageToSandbox(msg.context, MODEL_REL, 'night-model.int8.onnx');
-    const lp: string = await stageToSandbox(msg.context, LABELS_REL, 'night-labels.csv');
-    modelPath = mp;
-    const zm: ZipModel = { model: mp };
-    const cm: CedModel = { model: '' };
-    const mc: TagModelConfig = { zipformer: zm, ced: cm, numThreads: 1, debug: false, provider: 'cpu' };
-    const cfg: TagConfig = { model: mc, labels: lp, topK: 527 };
-    const t1: number = Date.now();
-    tagger = createAudioTagging(cfg);
-    log('sleep_tagger_load_ms', Date.now() - t1);
+    tinyContext = tiny.open(msg.context) ? msg.context : undefined;
+    modelPath = tinyContext ? 'TaoSheng Audio Tiny' : loadLegacy(msg.context);
     if (vad !== undefined) {
       try {
         vad.release();
@@ -1264,6 +1284,8 @@ async function onInit(msg: InitMsg): Promise<void> {
   } catch (e) {
     err = `${e}`;
     ready = false;
+    tiny.close();
+    tinyContext = undefined;
     if (tagger !== undefined) {
       try {
         audioTaggingDestroyTagger(tagger);
@@ -1275,7 +1297,7 @@ async function onInit(msg: InitMsg): Promise<void> {
     log('sleep_init_error', err);
   }
   const out: ReadyMsg = {
-    msgType: 'ready', ok: err === '' && tagger !== undefined && vad !== undefined,
+    msgType: 'ready', ok: err === '' && (tinyContext !== undefined || tagger !== undefined) && vad !== undefined,
     loadMs: Date.now() - t0, modelPath: modelPath, windowSize: windowSize, err: err,
   };
   workerPort.postMessage(out);
@@ -1337,6 +1359,8 @@ workerPort.onmessage = (e: MessageEvents) => {
     } else if (type === 'stop') {
       onStop();
     } else if (type === 'shutdown') {
+      tiny.close();
+      tinyContext = undefined;
       if (tagger !== undefined) {
         try {
           audioTaggingDestroyTagger(tagger);
