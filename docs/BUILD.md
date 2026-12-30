@@ -10,6 +10,8 @@
 
 录音卡实时解码使用 [Opus 1.6.1](https://www.opus-codec.org/release/stable/2026/01/14/libopus-1_6_1.html)。SDK 自带 CMake 3.28 可用。首次原生构建由 `entry/src/main/cpp/opus.cmake` 获取固定版本源码、核对 SHA-256 并静态链接。离线构建提前将环境变量 `TAOSHENG_OPUS_ARCHIVE` 设为本机 `opus-1.6.1.tar.gz` 的绝对路径，校验值相同。
 
+短句分人复用 sherpa_onnx 自带的 ONNX Runtime。CMake 首次配置时获取固定版本 1.16.3 的公开 C 头文件并校验 SHA-256，无需另装推理库。离线构建可将环境变量 `TAOSHENG_ORT_HEADER` 设为本机 [onnxruntime_c_api.h](https://github.com/microsoft/onnxruntime/blob/v1.16.3/include/onnxruntime/core/session/onnxruntime_c_api.h) 的绝对路径。缓存和下载文件不入库。
+
 ## 构建含本机模型的调试包
 
 ```sh
@@ -50,6 +52,8 @@ python3 -B scripts/check_hap.py
 | 定时整理 | `tests/test_digest_schedule.py` |
 | 标注和回听 | `tests/test_label_playback.py` |
 | 录音导入、目录和系统分享 | [导入检查与设备验证](IMPORTS.md) |
+| 短句分人、音频复用与夜间调度 | `node --test tests/audio_performance.test.mjs tests/npu_route.test.mjs` |
+| 时间线与原话 | `node --test tests/content_layout.test.mjs tests/raw_links.test.mjs` |
 | 转写自检 | `node --test tests/asr_check.test.mjs`（Node.js 24 或更新版本） |
 
 这些脚本主要检查源码约束和状态模拟。涉及麦克风、锁屏、系统卡片或硬件时，单列设备型号、系统版本、实际动作和结果。使用签名包和虚构样本，避免把私人录音、账号、备份和真实密钥带入共享设备。

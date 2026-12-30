@@ -13,7 +13,7 @@ import { TimelineSource } from '../features/timeline/TimelineSource';
 import { FilterChips } from '../features/timeline/FilterChips';
 import { eventPeople, filterOptions, TimelineScope, toggleFilter } from '../features/timeline/TimelineFilters';
 import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
-  eventSummary, eventCategories, hasEventCategory, groupEvents } from '../features/timeline/TimelineEvents';
+  eventSummary, TimelineCategories, groupEvents } from '../features/timeline/TimelineEvents';
 import { promptAction, router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -372,6 +372,7 @@ export struct MemoryView {
   @State diaryCloudSync: boolean = false;
   @State diarySyncMsg: string = '';
   /** 行 id → 1 起行号，按天事件筛「有待办/灵感」用。 */
+  private categories = new TimelineCategories([], new Map<string, number>());
   private rowNoById: Map<string, number> = new Map<string, number>();
   /** #242 技能卡：当天卡片区 / 按类卡片 / 全局串行打开同一详情浮层。 */
   @State cards: SkillCard[] = [];
@@ -2215,6 +2216,7 @@ export struct MemoryView {
     for (let i = 0; i < this.rows.length; i++) {
       this.rowNoById.set(this.rows[i].id, i + 1);
     }
+    this.categories = new TimelineCategories(this.items, this.rowNoById);
     // 重绘后待确认列表的位置全部重算，旧偏移作废。
     this.pdOffsets.clear();
     // #232 性能：相似待办只在点“合并”时才算（similarGroupsOf 是 O(N²) 比较，真机实测 46ms），
@@ -6335,7 +6337,7 @@ export struct MemoryView {
   }
 
   private dayFilterOptions(): TimelineFilter[] {
-    return filterOptions(TimelineScope.Diary, this.events, this.items, this.rowNoById,
+    return filterOptions(TimelineScope.Diary, this.events, this.categories,
       (e: DigestEvent): boolean => this.isStar(e));
   }
 
@@ -6347,9 +6349,9 @@ export struct MemoryView {
       if (this.dayFilter === 'star') {
         keep = this.isStar(e);
       } else if (this.dayFilter === 'items') {
-        keep = hasEventCategory(e, this.items, this.rowNoById, ['待办', '约定', '备忘']);
+        keep = this.categories.has(e, ['待办', '约定', '备忘']);
       } else if (this.dayFilter === 'idea') {
-        keep = hasEventCategory(e, this.items, this.rowNoById, ['灵感']);
+        keep = this.categories.has(e, ['灵感']);
       } else if (this.dayFilter === 'meeting') {
         keep = e.scene === '会议';
       } else if (this.dayFilter === 'media') {
@@ -6864,7 +6866,7 @@ export struct MemoryView {
           if (this.starKeys.indexOf(Stars.key(this.day, e.from, e.to)) >= 0) {
             Text('★').fontSize(11).fontColor(AppColors.primary)
           }
-          ForEach(eventCategories(e, this.items, this.rowNoById), (c: CategoryCount) => {
+          ForEach(this.categories.counts(e), (c: CategoryCount) => {
             Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
               .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
               .backgroundColor(categoryBackground(c.category))
@@ -7438,7 +7440,7 @@ export struct MemoryView {
             r.starred = this.starKeys.indexOf(Stars.key(day, e.from, e.to)) >= 0;
             r.edited = e.transcriptEditedAt !== undefined && e.transcriptEditedAt > 0;
             r.summary = eventSummary(e);
-            r.cats = eventCategories(e, this.items, this.rowNoById);
+            r.cats = this.categories.counts(e);
             const at = this.eventStartMs(e);
             if (at > 0) {
               entries.push({ hour: new Date(at).getHours(), index: rows.length, label: r.clockStr + '  ' + e.title });

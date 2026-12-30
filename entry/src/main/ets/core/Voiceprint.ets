@@ -630,7 +630,7 @@ export class Voiceprint {
     }
     let start: number = 0;
     while (start + win <= trimmed.length && out.length < maxWin) {
-      const part: Float32Array = Voiceprint.trimSilence(trimmed.slice(start, start + win));
+      const part: Float32Array = Voiceprint.trimSilence(trimmed.subarray(start, start + win));
       if (part.length >= SAMPLE_RATE * 0.6) {
         const v: Float32Array = Voiceprint.embed(part);
         if (v.length > 0) {
@@ -755,7 +755,7 @@ export class Voiceprint {
     let total: number = 0;
     for (let i = 0; i < merged.length; i++) {
       const part: Float32Array = Voiceprint.trimSilence(
-        pcm.slice(merged[i][0], merged[i][1]));
+        pcm.subarray(merged[i][0], merged[i][1]));
       if (part.length > 0) {
         parts.push(part);
         total += part.length;
@@ -793,7 +793,7 @@ export class Voiceprint {
         size += end - start;
       }
     }
-    return out.slice(0, size);
+    return out.subarray(0, size);
   }
 
   /**

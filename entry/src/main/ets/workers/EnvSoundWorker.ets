@@ -326,6 +326,7 @@ function inferPcm(samples: Float32Array): Record<string, number> {
     return out;
   }
   const ws: EnvWindow[] = EnvSoundRules.windows(samples.length);
+  if (ws.length === 1) return inferOnce(samples);
   for (let w = 0; w < ws.length; w++) {
     const win: EnvWindow = ws[w];
     if (win.start < 0 || win.end > samples.length || win.end <= win.start) {
@@ -491,7 +492,7 @@ function nonSpeechByVad(ctx: Context, samples: Float32Array): number[][] {
     const speech: number[][] = [];
     let off: number = 0;
     while (off + windowSize <= samples.length) {
-      const frame: Float32Array = samples.slice(off, off + windowSize);
+      const frame: Float32Array = samples.subarray(off, off + windowSize);
       vad.acceptWaveform(frame);
       off += windowSize;
       while (!vad.isEmpty()) {
@@ -603,21 +604,23 @@ function onAnalyze(msg: AnalyzeMsg): void {
     let available: number = 0;
     let used: number = 0;
     let gapFailed: boolean = false;
-    try {
-      const tGap: number = Date.now();
-      const nonSpeech: number[][] = nonSpeechByVad(msg.context, pcm);
-      const gaps: EnvGapResult = EnvSoundRules.extractGapPcm(pcm, nonSpeech);
-      gapExtractMs = Date.now() - tGap;
-      available = gaps.availableSamples;
-      used = gaps.pcm.length;
-      if (used >= 2 * ENV_RATE) {
-        const tInfer: number = Date.now();
-        gapScores = inferPcm(gaps.pcm);
-        gapInferMs = Date.now() - tInfer;
+    if (EnvSoundRules.canAnalyzeGap(pcm.length)) {
+      try {
+        const tGap: number = Date.now();
+        const nonSpeech: number[][] = nonSpeechByVad(msg.context, pcm);
+        const gaps: EnvGapResult = EnvSoundRules.extractGapPcm(pcm, nonSpeech);
+        gapExtractMs = Date.now() - tGap;
+        available = gaps.availableSamples;
+        used = gaps.pcm.length;
+        if (used >= 2 * ENV_RATE) {
+          const tInfer: number = Date.now();
+          gapScores = inferPcm(gaps.pcm);
+          gapInferMs = Date.now() - tInfer;
+        }
+      } catch (e) {
+        gapFailed = true;
+        log('env_gap_error', `${e}`);
       }
-    } catch (e) {
-      gapFailed = true;
-      log('env_gap_error', `${e}`);
     }
 
     const totalMs: number = Date.now() - t0;

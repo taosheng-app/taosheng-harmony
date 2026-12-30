@@ -93,35 +93,56 @@ export function groupEvents(events: DigestEvent[], start: (event: DigestEvent) =
   return groups;
 }
 
-function belongsTo(event: DigestEvent, item: DigestItem, rowNumbers: Map<string, number>): boolean {
-  if (item.rowId === undefined || item.rowId === '') {
+interface RowCategory {
+  row: number;
+  order: number;
+  category: string;
+}
+
+/** 以原话行号定位当天提取，沿用已有起止行语义。类别按提取首次出现的顺序展示。 */
+export class TimelineCategories {
+  private entries: RowCategory[] = [];
+
+  constructor(items: DigestItem[], rowNumbers: Map<string, number>) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!item.rowId) continue;
+      this.entries.push({ row: rowNumbers.get(item.rowId) ?? -1, order: i, category: item.category });
+    }
+    this.entries.sort((a: RowCategory, b: RowCategory) => a.row - b.row);
+  }
+
+  private first(row: number): number {
+    let low = 0;
+    let high = this.entries.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (this.entries[mid].row < row) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  has(event: DigestEvent, categories: string[]): boolean {
+    for (let i = this.first(event.from); i < this.entries.length && this.entries[i].row <= event.to; i++) {
+      if (categories.includes(this.entries[i].category)) return true;
+    }
     return false;
   }
-  const n: number = rowNumbers.get(item.rowId) ?? -1;
-  return n >= event.from && n <= event.to;
-}
 
-export function hasEventCategory(event: DigestEvent, items: DigestItem[],
-  rowNumbers: Map<string, number>, categories: string[]): boolean {
-  return items.some((item: DigestItem): boolean =>
-    categories.indexOf(item.category) >= 0 && belongsTo(event, item, rowNumbers));
-}
-
-/** 保持分类首次出现的顺序，展示数量由各页面决定。 */
-export function eventCategories(event: DigestEvent, items: DigestItem[], rowNumbers: Map<string, number>): CategoryCount[] {
-  const out: CategoryCount[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item: DigestItem = items[i];
-    if (!belongsTo(event, item, rowNumbers)) {
-      continue;
+  counts(event: DigestEvent): CategoryCount[] {
+    const selected: RowCategory[] = [];
+    for (let i = this.first(event.from); i < this.entries.length && this.entries[i].row <= event.to; i++) {
+      selected.push(this.entries[i]);
     }
-    const cat: string = item.category !== '' ? item.category : '其他';
-    const match = out.find((c: CategoryCount): boolean => c.category === cat);
-    if (match !== undefined) {
-      match.count++;
-    } else {
-      out.push({ category: cat, count: 1 });
+    selected.sort((a: RowCategory, b: RowCategory) => a.order - b.order);
+    const out: CategoryCount[] = [];
+    for (const item of selected) {
+      const cat = item.category !== '' ? item.category : '其他';
+      const match = out.find((c: CategoryCount): boolean => c.category === cat);
+      if (match) match.count++;
+      else out.push({ category: cat, count: 1 });
     }
+    return out;
   }
-  return out;
 }

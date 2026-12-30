@@ -3,10 +3,13 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ cache, deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
+function issue({ cache, shareAudio = false, rejectAudio = false, deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
   attempts = 1, bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
-  const port = { postMessage: m => sent.push(m) }
+  const port = { postMessage(m, transfer) {
+    if (transfer && rejectAudio) throw Error('cannot transfer')
+    sent.push(transfer ? structuredClone(m, {transfer}) : m)
+  } }
   const bytes = Buffer.alloc(44 + seconds * 32000)
   if (loud) bytes.fill(32, 44)
   let cursor = 0
@@ -86,7 +89,7 @@ function issue({ cache, deferShort = false, seconds = 0.1, failAt = 0, loud = fa
   if (cache) port.onmessage({ data: { msgType: 'trimShort', constrained: cache.warning } })
   for (let i = 0; i < attempts; ++i) {
     if (i === 3 || cache?.gap === i) now += 61000
-    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing,
+    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing, shareAudio,
       constrained: cache?.warningAt === i + 1 } })
     if (sent.at(-1).resumeShort) port.onmessage({ data: { msgType: 'resumeShort' } })
   }
@@ -289,5 +292,19 @@ test('低占用保留双图，内存告警优先，长句、静音、内存不�
   for (const condition of [{ free: 1024 }, { free: undefined }, { gap: 2 }, { ready: false },
     { warningAt: 2 }, { silenceAt: 2 }]) {
     assert.deepEqual(path(condition), ['trim'])
+  }
+})
+
+test('分人按需接收本段音频，超限或转移失败仍交付原转写', () => {
+  const opts = { seconds: 4, loud: true, shareAudio: true }
+  const {result,views} = issue(opts)
+  assert.equal(result.audio.byteLength, 4 * 16000 * 4)
+  assert.equal(new Float32Array(result.audio)[0], 0x2020 / 32768)
+  assert.equal(views[0].byteLength,0)
+  for (const extra of [{seconds:31},{shareAudio:false},{rejectAudio:true}]) {
+    const {result: r} = issue({...opts,...extra})
+    assert.equal(r.ok,true)
+    assert.equal(r.audio,undefined)
+    assert.ok(r.text)
   }
 })

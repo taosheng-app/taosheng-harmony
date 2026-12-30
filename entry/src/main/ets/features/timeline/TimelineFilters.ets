@@ -1,5 +1,5 @@
-import { DigestEvent, DigestItem } from '../../core/Digest';
-import { TimelineFilter, hasEventCategory } from './TimelineEvents';
+import { DigestEvent } from '../../core/Digest';
+import { TimelineFilter, TimelineCategories } from './TimelineEvents';
 
 export enum TimelineScope {
   Today = 'today',
@@ -25,8 +25,8 @@ export function eventPeople(event: DigestEvent): string[] {
 }
 
 /** 统计两页共有的筛选项。首页单独叠加环境声筛选，记忆页保留历史媒体条目中的灵感。 */
-export function filterOptions(scope: TimelineScope, events: DigestEvent[], items: DigestItem[],
-  rowNumbers: Map<string, number>, starred: (event: DigestEvent) => boolean): TimelineFilter[] {
+export function filterOptions(scope: TimelineScope, events: DigestEvent[], categories: TimelineCategories,
+  starred: (event: DigestEvent) => boolean): TimelineFilter[] {
   const out: TimelineFilter[] = [{ key: 'all', label: '全部', count: events.length }];
   const peopleLimit: number = 5;
   let starN: number = 0;
@@ -41,10 +41,10 @@ export function filterOptions(scope: TimelineScope, events: DigestEvent[], items
     if (starred(e)) {
       starN++;
     }
-    if (hasEventCategory(e, items, rowNumbers, ['待办', '约定', '备忘'])) {
+    if (categories.has(e, ['待办', '约定', '备忘'])) {
       itemsN++;
     }
-    if ((!media || scope === TimelineScope.Diary) && hasEventCategory(e, items, rowNumbers, ['灵感'])) {
+    if ((!media || scope === TimelineScope.Diary) && categories.has(e, ['灵感'])) {
       ideaN++;
     }
     if (media) {

@@ -109,7 +109,7 @@ export class AsrRecovery {
   }
 
   async run(ctx: common.Context, job: PendingJob, source: string, wifiBlocked: boolean, idle: boolean,
-    allowed: () => boolean): Promise<TranscribeOutcome> {
+    allowed: () => boolean, onAudio?: (audio: ArrayBuffer) => void): Promise<TranscribeOutcome> {
     const cloud = AsrRouter.isCloud(source);
     const automatic = automaticJob(job);
     const canSwitch = automatic && localPolicy(source);
@@ -117,7 +117,7 @@ export class AsrRecovery {
     let failure: AsrResult | undefined = undefined;
     if (!blocked) {
       if (source === 'local' && automatic && this.window.defer(Date.now(), idle)) return { waiting: UiLanguage.text($r('app.string.ui_ar_batch')) };
-      const result = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind, automatic, allowed);
+      const result = await AsrRouter.transcribe(ctx, job.path, source, job.startMs, job.importKind, automatic, allowed, onAudio);
       if (!cloud) return { result: result };
       if (result.unsent || result.hold) this.window.failed(source, Date.now());
       else this.window.recovered(source);
@@ -132,7 +132,7 @@ export class AsrRecovery {
     if (this.window.defer(Date.now(), idle)) return { waiting: UiLanguage.text($r('app.string.ui_ar_batch')) };
     try {
       if (!await LocalAsr.ensure(ctx) || !allowed() || !localPolicy(source) || AsrRouter.current() !== source) return held;
-      const local = await LocalAsr.transcribe(ctx, job.path);
+      const local = await LocalAsr.transcribe(ctx, job.path, { onAudio: onAudio });
       if (local.ok) return { result: local, fallback: true };
     } catch (_) {}
     return held;

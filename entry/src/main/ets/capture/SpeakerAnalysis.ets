@@ -1,6 +1,7 @@
 import { ErrorEvent, MessageEvents, worker } from '@kit.ArkTS';
 import { Context } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { MediaBudget } from '../core/MediaBudget';
 import { log } from './CaptureLog';
 import { SpeakerInitMsg, SpeakerJobMsg, SpeakerReady, SpeakerResult } from './SpeakerMessages';
 
@@ -63,7 +64,7 @@ export class SpeakerAnalysis {
     }
   }
 
-  analyze(path: string, day: string, starts: number[], ends: number[]): Promise<SpeakerResult> {
+  analyze(path: string, day: string, starts: number[], ends: number[], audio?: ArrayBuffer): Promise<SpeakerResult> {
     return new Promise<SpeakerResult>((resolve: (result: SpeakerResult) => void) => {
       const thread = this.thread;
       if (thread === undefined) {
@@ -71,9 +72,19 @@ export class SpeakerAnalysis {
         return;
       }
       const seq: number = ++this.sequence;
-      const job: SpeakerJobMsg = { msgType: 'job', seq: seq, path: path, day: day, starts: starts, ends: ends };
+      const job: SpeakerJobMsg = { msgType: 'job', seq: seq, path: path, day: day, starts: starts, ends: ends,
+        constrained: MediaBudget.constrained() };
       this.pending.set(seq, resolve);
       try {
+        if (audio && audio.byteLength > 0) {
+          try {
+            job.audio = audio;
+            thread.postMessage(job, [audio]);
+            return;
+          } catch (_) {
+            job.audio = undefined;
+          }
+        }
         thread.postMessage(job);
       } catch (e) {
         this.pending.delete(seq);

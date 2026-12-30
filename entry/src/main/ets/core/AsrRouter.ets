@@ -152,13 +152,13 @@ export class AsrRouter {
    */
   static async transcribe(ctx: common.Context, path: string, source?: string,
     at: number = Date.now(), recordingKind?: string, automatic: boolean = false,
-    allowed?: () => boolean): Promise<AsrResult> {
+    allowed?: () => boolean, onAudio?: (audio: ArrayBuffer) => void): Promise<AsrResult> {
     const src: string = AsrRouter.resolve(source);
     if (src === ASR_OFFICIAL) {
       return OfficialAudio.request(ctx, path, !automatic && source === ASR_OFFICIAL, at, allowed);
     }
     if (src === ASR_LOCAL) {
-      return await LocalAsr.transcribe(ctx, path);
+      return await LocalAsr.transcribe(ctx, path, { onAudio: onAudio });
     }
     if (src === '') {
       return { ok: false, text: '', segments: [], durationMs: 0, elapsedMs: 0, httpCode: 0, err: 'unsupported_asr_source' };

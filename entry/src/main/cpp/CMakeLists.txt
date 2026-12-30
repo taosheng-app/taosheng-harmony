@@ -47,3 +47,16 @@ target_link_libraries(taoaac PUBLIC
 )
 
 include(opus.cmake)
+
+# 只使用随 sherpa_onnx 链接的 ORT，构建时准备匹配的公开 C 接口。
+set(ort_header_dir "${CMAKE_CURRENT_BINARY_DIR}/ort-1.16.3")
+file(MAKE_DIRECTORY "${ort_header_dir}")
+set(ort_header_url "https://raw.githubusercontent.com/microsoft/onnxruntime/v1.16.3/include/onnxruntime/core/session/onnxruntime_c_api.h")
+if(DEFINED ENV{TAOSHENG_ORT_HEADER})
+  set(ort_header_url "file://$ENV{TAOSHENG_ORT_HEADER}")
+endif()
+file(DOWNLOAD "${ort_header_url}" "${ort_header_dir}/onnxruntime_c_api.h"
+     EXPECTED_HASH SHA256=3dec2d05c0fdddc02b131d207c30e8dc0dd9aa8a640f30249d32a52898c687c5
+     TLS_VERIFY ON TIMEOUT 60)
+target_include_directories(taoaac PRIVATE "${ort_header_dir}")
+target_link_libraries(taoaac PRIVATE libohcrypto.so)

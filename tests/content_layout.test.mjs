@@ -53,9 +53,10 @@ test('保留文件名中连续的下划线', () => {
   assert.equal(plainAnswer('__标题__'), '标题')
 })
 
+const { TimelineCategories } = arkts('features/timeline/TimelineEvents', ['TimelineCategories'])
 const { filterOptions, eventPeople, toggleFilter, TimelineScope } = arkts(
   'features/timeline/TimelineFilters', ['filterOptions', 'eventPeople', 'toggleFilter', 'TimelineScope'],
-  { hasEventCategory: () => false })
+  { TimelineCategories })
 
 test('今天和记忆按事件统计人物，忽略媒体、本人及重复姓名，再点选中项取消', () => {
   const events = [
@@ -64,7 +65,7 @@ test('今天和记忆按事件统计人物，忽略媒体、本人及重复姓�
     { scene: '媒体', people: ['小周'] }
   ]
   for (const scope of [TimelineScope.Today, TimelineScope.Diary]) {
-    const opts = filterOptions(scope, events, [], new Map(), () => false)
+    const opts = filterOptions(scope, events, new TimelineCategories([], new Map()), () => false)
     const names = opts.filter(o => o.key.startsWith('p:'))
     assert.equal(names.length, 5)
     assert.equal(names[0].key, 'p:小周')
@@ -74,4 +75,17 @@ test('今天和记忆按事件统计人物，忽略媒体、本人及重复姓�
     assert.equal(toggleFilter(names[0].key, names[0].key), 'all')
     assert.equal(toggleFilter('meeting', 'all'), 'all')
   }
+})
+
+test('跨行分类按原来的提取顺序和次数显示，切换日期不串行', () => {
+  const items = [{rowId:'z',category:'灵感'}, {rowId:'a',category:'备忘'},
+    {rowId:'a',category:'灵感'}, {rowId:'removed',category:'待办'}, {rowId:'a',category:''}]
+  const cats = new TimelineCategories(items, new Map([['a',1],['z',4]]))
+  const event = {from:1,to:4,scene:'媒体',people:[]}
+  assert.deepEqual(Array.from(cats.counts(event), v=>[v.category,v.count]), [['灵感',2],['备忘',1],['其他',1]])
+  assert.equal(cats.has(event,['待办']),false)
+  assert.equal(cats.has({from:2,to:3},['灵感']),false)
+  assert.equal(filterOptions(TimelineScope.Today,[event],cats,()=>false).some(x=>x.key==='idea'),false)
+  assert.equal(filterOptions(TimelineScope.Diary,[event],cats,()=>false).some(x=>x.key==='idea'),true)
+  assert.equal(new TimelineCategories(items, new Map()).counts(event).length,0)
 })

@@ -10,7 +10,7 @@ import { TimelineSource } from '../features/timeline/TimelineSource';
 import { FilterChips } from '../features/timeline/FilterChips';
 import { eventPeople, filterOptions, TimelineScope, toggleFilter } from '../features/timeline/TimelineFilters';
 import { TimelineFilter, TimelineGroup, CategoryCount, categoryColor, categoryBackground,
-  eventSummary, eventCategories, hasEventCategory, groupEvents, partOfDay, partForHour } from '../features/timeline/TimelineEvents';
+  eventSummary, TimelineCategories, groupEvents, partOfDay, partForHour } from '../features/timeline/TimelineEvents';
 import worker, { MessageEvents } from '@ohos.worker';
 import { router, promptAction, window } from '@kit.ArkUI';
 import { BusinessError, batteryInfo, power, pasteboard } from '@kit.BasicServicesKit';
@@ -706,6 +706,10 @@ export struct RecordView {
   private homeFilterCacheValid: boolean = false;
   /** 今日转写行号表（row.id → 1-based 行号），时间线筛选/分类计数用（#218）。 */
   private rawLinkIndex?: RawLinks;
+  private rawItemsCache?: HomeRawItem[];
+  private rawRowGroups?: Map<string, TranscriptRow[]>;
+  @State rawCount: number = 0;
+  private categories = new TimelineCategories([], new Map<string, number>());
   private rowNoById: Map<string, number> = new Map<string, number>();
   private thingTimer: number = -1;
   private topicTimer: number = -1;
@@ -2319,9 +2323,7 @@ export struct RecordView {
       const untimed: DigestEvent[] = dg.events.filter((e: DigestEvent): boolean => !(e.startMs !== undefined && e.startMs > 0));
       this.todayEvents = timed.concat(untimed);
       this.timelineRev++;
-      this.todayRows = rows;
-      if (this.rawMode) this.refreshMarks();
-      this.rawLinkIndex = undefined;
+      this.replaceTodayRows(rows);
       const asig: string = transcriptSig(rows);
       if (this.rawAudioDay !== day || this.rawAudioSig !== asig) {
         this.rawAudioSig = asig;
@@ -2330,6 +2332,7 @@ export struct RecordView {
         this.rawAudioNames = [];
       }
       this.todayItems = dg.items;
+      this.categories = new TimelineCategories(this.todayItems, this.rowNoById);
       this.rawSelRetain();
       const t1: number = Date.now();
       const stars: StarRec[] = Stars.listOf(Stars.load(ctx), day);
@@ -2379,7 +2382,7 @@ export struct RecordView {
       // 主卡真实整理状态（模型是否就绪 / 上次整理 / 待整理原话 / 下次定时 / 本轮进度）。
       this.initHeroDigest(ctx);
       const t4: number = Date.now();
-      this.rebuildHomeRows();
+      this.rebuildHomeRows(opts);
       // 换日/筛选/重做/删除后：已选里只保留今天仍存在的事件（删光了自动退出多选）。
       this.selRetain();
       log('home_refresh', `${day}:data=${t1 - t0}ms:stars=${t1a - t1}ms:rhythmCalc=${t1b - t1a}ms:env=${t2 - t1c}ms:rhythm=${t2 - t1}ms:pending=${t3 - t2}ms:hero=${t4 - t3}ms:rows=${Date.now() - t4}ms:total=${Date.now() - t0}ms`);
@@ -2640,7 +2643,7 @@ export struct RecordView {
 
   private computeFilterOpts(): TimelineFilter[] {
     const all: DigestEvent[] = this.todayEvents;
-    const out: TimelineFilter[] = filterOptions(TimelineScope.Today, all, this.todayItems, this.rowNoById,
+    const out: TimelineFilter[] = filterOptions(TimelineScope.Today, all, this.categories,
       (e: DigestEvent): boolean => this.isStarEvent(e));
     // 原版 TimelineFilter.Env：从节奏卡环境图标点进来的筛选放最后，选中状态看得见。
     if (this.timelineFilter.startsWith('env:')) {
@@ -2682,9 +2685,9 @@ export struct RecordView {
       if (f === 'star') {
         keep = this.isStarEvent(e);
       } else if (f === 'items') {
-        keep = hasEventCategory(e, this.todayItems, this.rowNoById, ['待办', '约定', '备忘']);
+        keep = this.categories.has(e, ['待办', '约定', '备忘']);
       } else if (f === 'idea') {
-        keep = !media && hasEventCategory(e, this.todayItems, this.rowNoById, ['灵感']);
+        keep = !media && this.categories.has(e, ['灵感']);
       } else if (f === 'meeting') {
         keep = !media && e.scene === '会议';
       } else if (f === 'media') {
@@ -2725,18 +2728,19 @@ export struct RecordView {
         placeLine: this.placeLineFor(e, this.todayRows),
         envLine: this.envLineFor(e, this.todayRows),
         starred: this.isStarEvent(e),
-        cats: eventCategories(e, this.todayItems, this.rowNoById).slice(0, 2)
+        cats: this.categories.counts(e).slice(0, 2)
       });
     }
     this.eventViews = views;
   }
 
   /** #286 重建首页扁平懒加载行：只预计算一次；List + LazyForEach 只创建可见行。 */
-  private rebuildHomeRows(): void {
+  private rebuildHomeRows(options?: TimelineFilter[]): void {
     const t0: number = Date.now();
     const day: string = this.homeDay();
-    this.buildEventViews();
-    this.homeFilterOptsCache = this.computeFilterOpts();
+    if (this.rawMode) this.eventViews = [];
+    else this.buildEventViews();
+    this.homeFilterOptsCache = options ?? this.computeFilterOpts();
     this.homeFilteredEventsCache = this.computeFilteredEvents();
     this.homeFilterCacheValid = true;
     const rows: HomeLazyRow[] = [];
@@ -2894,14 +2898,21 @@ export struct RecordView {
   // ===================== 事件 / 原话双模式（对齐原版 TimelineModeSwitch + RawTimeline） =====================
 
   /** 原话行数（只数有文字的行，对齐原版 rawLineCount）。 */
-  private rawLineCount(): number {
-    let n: number = 0;
-    for (let i = 0; i < this.todayRows.length; i++) {
-      if (this.todayRows[i].text.trim() !== '') {
-        n++;
-      }
+  private replaceTodayRows(rows: TranscriptRow[]): void {
+    this.rawLinkIndex = undefined;
+    this.rawItemsCache = undefined;
+    this.rawRowGroups = undefined;
+    let count = 0;
+    for (const row of rows) {
+      if (row.text.trim()) count++;
     }
-    return n;
+    this.rawCount = count;
+    this.todayRows = rows;
+    if (this.rawMode) this.refreshMarks();
+  }
+
+  private rawLineCount(): number {
+    return this.rawCount;
   }
 
   /** 时间线前导卡片数（节奏/待确认按是否显示计数，滚动定位用）。 */
@@ -2933,13 +2944,7 @@ export struct RecordView {
     const footer = links.footer(rows);
     const first = footer.first;
     const firstMs: number = startMs > 0 ? startMs : (rows.length > 0 ? rows[0].startMs : 0);
-    const bases: string[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const b: string = Redo.baseOf(rows[i].id);
-      if (bases.indexOf(b) < 0) {
-        bases.push(b);
-      }
-    }
+    const bases = Array.from(new Set<string>(rows.map((row: TranscriptRow) => Redo.baseOf(row.id))));
     return {
       key: `raw_${rows.length > 0 ? rows[0].id : firstMs}`,
       part: partOfDay(firstMs),
@@ -2991,6 +2996,7 @@ export struct RecordView {
 
   /** 原版 rawItems(day, newestFirst=true)：新对话在前，按时段分组，每组先出一个「时段 · N 段」标题。 */
   private rawItems(): HomeRawItem[] {
+    if (this.rawItemsCache) return this.rawItemsCache;
     const spans: HomeRawSpan[] = this.rawSpans().reverse();
     const parts: string[] = [];
     const groups: HomeRawSpan[][] = [];
@@ -3018,6 +3024,7 @@ export struct RecordView {
         out.push({ key: sp.key, isHeader: false, part: sp.part, count: 0, span: sp });
       }
     }
+    this.rawItemsCache = out;
     return out;
   }
 
@@ -3386,8 +3393,15 @@ export struct RecordView {
 
   // ---------- #316 首页原话多选 / 单段动作 ----------
 
+  private indexedSelection: number = -1;
+  private selectedBases: Set<string> = new Set<string>();
+
   private rawIsBaseSelected(base: string): boolean {
-    return this.rawSelBases.indexOf(base) >= 0;
+    if (this.indexedSelection !== this.rawSelVersion) {
+      this.selectedBases = new Set<string>(this.rawSelBases);
+      this.indexedSelection = this.rawSelVersion;
+    }
+    return this.selectedBases.has(base);
   }
 
   private rawSpanSelState(sp: HomeRawSpan): number {
@@ -3404,50 +3418,41 @@ export struct RecordView {
   }
 
   private rawToggleSpan(sp: HomeRawSpan): void {
-    let next: string[] = this.rawSelBases.slice();
-    const all: boolean = this.rawSpanSelState(sp) === 1;
-    for (let i = 0; i < sp.bases.length; i++) {
-      const b: string = sp.bases[i];
-      if (all) {
-        next = next.filter((x: string): boolean => x !== b);
-      } else if (next.indexOf(b) < 0) {
-        next.push(b);
-      }
+    const next = new Set<string>(this.rawSelBases);
+    const all = sp.bases.every((base: string) => next.has(base));
+    for (const base of sp.bases) {
+      if (all) next.delete(base);
+      else next.add(base);
     }
-    this.rawSelBases = next;
+    this.rawSelBases = Array.from(next);
     this.rawSelVersion++;
     this.rebuildHomeRows();
   }
 
-  private rawAllBases(): string[] {
-    const out: string[] = [];
-    for (let i = 0; i < this.todayRows.length; i++) {
-      const b: string = Redo.baseOf(this.todayRows[i].id);
-      if (out.indexOf(b) < 0) {
-        out.push(b);
-      }
+  private rawGroups(): Map<string, TranscriptRow[]> {
+    if (this.rawRowGroups) return this.rawRowGroups;
+    const groups = new Map<string, TranscriptRow[]>();
+    for (const row of this.todayRows) {
+      const key = Redo.baseOf(row.id);
+      const group = groups.get(key);
+      if (group) group.push(row);
+      else groups.set(key, [row]);
     }
-    return out;
+    this.rawRowGroups = groups;
+    return groups;
   }
 
   private rawSelAllSelected(): boolean {
-    const all: string[] = this.rawAllBases();
-    if (all.length === 0) {
-      return false;
-    }
-    for (let i = 0; i < all.length; i++) {
-      if (!this.rawIsBaseSelected(all[i])) {
-        return false;
-      }
-    }
-    return true;
+    const groups = this.rawGroups();
+    return groups.size > 0 && this.rawSelBases.length === groups.size &&
+      this.rawSelBases.every((base: string) => groups.has(base));
   }
 
   private rawSelToggleAll(): void {
     if (this.rawSelAllSelected()) {
       this.rawSelBases = [];
     } else {
-      this.rawSelBases = this.rawAllBases();
+      this.rawSelBases = Array.from(this.rawGroups().keys());
     }
     this.rawSelVersion++;
     this.rebuildHomeRows();
@@ -3479,8 +3484,8 @@ export struct RecordView {
     if (!this.rawSelActive) {
       return;
     }
-    const alive: string[] = this.rawAllBases();
-    const keep: string[] = this.rawSelBases.filter((b: string): boolean => alive.indexOf(b) >= 0);
+    const alive = this.rawGroups();
+    const keep: string[] = this.rawSelBases.filter((b: string): boolean => alive.has(b));
     if (keep.length !== this.rawSelBases.length) {
       this.rawSelBases = keep;
       this.rawSelVersion++;
@@ -3493,11 +3498,9 @@ export struct RecordView {
       const b: string = this.rawSelBases[i];
       let a: number = 0;
       let z: number = 0;
-      for (let j = 0; j < this.todayRows.length; j++) {
-        const r: TranscriptRow = this.todayRows[j];
-        if (Redo.baseOf(r.id) !== b) {
-          continue;
-        }
+      const rows = this.rawGroups().get(b);
+      if (!rows) continue;
+      for (const r of rows) {
         const s: number = r.startMs;
         const e: number = s + Math.max(0, r.durMs);
         if (s > 0 && (a === 0 || s < a)) {
@@ -3515,10 +3518,15 @@ export struct RecordView {
   }
 
   private rawRowsOfBases(bases: string[]): TranscriptRow[] {
+    if (bases.length === 1) {
+      const rows = this.rawGroups().get(bases[0]) ?? [];
+      return rows.slice().sort((a: TranscriptRow, b: TranscriptRow) => a.startMs - b.startMs);
+    }
+    const selected = new Set<string>(bases);
     const out: TranscriptRow[] = [];
     for (let i = 0; i < this.todayRows.length; i++) {
       const r: TranscriptRow = this.todayRows[i];
-      if (bases.indexOf(Redo.baseOf(r.id)) >= 0) {
+      if (selected.has(Redo.baseOf(r.id))) {
         out.push(r);
       }
     }
@@ -4824,8 +4832,12 @@ export struct RecordView {
     this.asrStatus = `转写中：${job.id}`;
     log('asr_upload_start', job.id);
     const idle = !manual && !ignoreIntervalWait && !power.isActive() && !this.isCharging();
+    // 只在本次队列任务内接力，不将音频放进转写结果或全局缓存。分人前仍重新检查设置。
+    let audio: ArrayBuffer | undefined = undefined;
+    const share = AppFlags.separateSpeakers && !clipPolicy(job.path).digest;
     const outcome = await this.recovery.run(ctx, job, source, gate === ASR_GATE_WIFI, idle,
-      (): boolean => this.pumpTimer !== -1 && SegmentStore.database?.has(ctx, job) === true);
+      (): boolean => this.pumpTimer !== -1 && SegmentStore.database?.has(ctx, job) === true,
+      share ? (data: ArrayBuffer): void => { audio = data; } : undefined);
     if (!outcome.result) {
       this.asrStatus = outcome.waiting ?? UiLanguage.text($r('app.string.ui_ar_deferred'));
       Runtime.asrRunning = false;
@@ -4848,7 +4860,7 @@ export struct RecordView {
     if (res.ok) {
       this.asrLastErr = '';
       Runtime.asrLastErr = '';
-      await this.writeSegmentResult(ctx, job, res, true, true);
+      await this.writeSegmentResult(ctx, job, res, true, true, audio);
       if (!SegmentStore.database?.has(ctx, job)) {
         this.reloadWindow(ctx);
         Runtime.asrRunning = false;
@@ -4927,7 +4939,7 @@ export struct RecordView {
    * 主线程现在只做「拿结论写一行」。persist=false 只算不落盘（供 diarfile 自测）。
    */
   private async writeSegmentResult(ctx: common.UIAbilityContext, job: PendingJob, res: AsrResult,
-    persist: boolean, queued: boolean = false): Promise<void> {
+    persist: boolean, queued: boolean = false, audio?: ArrayBuffer): Promise<void> {
     const n: number = res.segments.length;
     if (n === 0) {
       // #250 本地识别纯静音/环境声会成功返回空文字：直接结束，不启动说话人分析也不落空行。
@@ -4947,7 +4959,7 @@ export struct RecordView {
       // #247 关闭「区分说话人与认人」或课堂模式/临时不区分期间：不做本机分人（更快更省电），原话不标说话人。
       sr = SpeakerAnalysis.unavailable('');
     } else {
-      sr = await this.speakers.analyze(job.path, job.day, starts, ends);
+      sr = await this.speakers.analyze(job.path, job.day, starts, ends, audio);
       log('diar_wait', `${job.id}:${Date.now() - t0}ms:${sr.ok ? 1 : 0}`);
       if (!sr.ok) {
         // 分人线程不可用时也不能丢文字：整段写一行，说话人留空，事后可重判。
@@ -9364,9 +9376,7 @@ export struct RecordView {
     try {
       const ctx = getContext(this) as common.UIAbilityContext;
       const rows: TranscriptRow[] = SegmentStore.loadTranscripts(ctx, this.homeDay());
-      this.todayRows = rows;
-      if (this.rawMode) this.refreshMarks();
-      this.rawLinkIndex = undefined;
+      this.replaceTodayRows(rows);
     } catch (e) {
       promptAction.showToast({ message: '刷新原话失败，请下拉重试' });
     }
@@ -9799,7 +9809,7 @@ export struct RecordView {
           if (this.isStarEvent(e)) {
             Text('★').fontSize(11).fontColor(AppColors.primary)
           }
-          ForEach(eventCategories(e, this.todayItems, this.rowNoById).slice(0, 2), (c: CategoryCount) => {
+          ForEach(this.categories.counts(e).slice(0, 2), (c: CategoryCount) => {
             Text(c.count > 1 ? `${c.category} ${c.count}` : c.category)
               .fontSize(10).fontWeight(FontWeight.Medium).fontColor(categoryColor(c.category))
               .backgroundColor(categoryBackground(c.category))

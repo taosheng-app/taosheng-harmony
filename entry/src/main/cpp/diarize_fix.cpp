@@ -12,6 +12,9 @@
 #include <hilog/log.h>
 
 #include "sherpa_c_api.h"
+#include "single_window.h"
+#include <CryptoArchitectureKit/crypto_digest.h>
+#include <fstream>
 
 #include <cstring>
 #include <mutex>
@@ -29,6 +32,70 @@ std::mutex gDiarMu;
 const SherpaOnnxOfflineSpeakerDiarization *gDiar = nullptr;
 int32_t gDiarRate = 0;
 
+SingleWindow gShort;
+std::string gSegPath, gEmbPath;
+int32_t gThreads = 2;
+bool gShortReady = false;
+bool gShortFailed = false;
+
+// 同时校验长度和内容。只将刚校验过的这份内存交给 ORT，避免缓存文件被替换。
+bool OpenShort()
+{
+    constexpr uint8_t expected[] = {
+        0x22,0x0a,0xd6,0x7c,0xa9,0x23,0xbe,0xf2,0xfa,0x91,0xf2,0x39,0x0c,0x78,0x60,0x97,
+        0xbf,0x30,0x5b,0xce,0xb5,0xe2,0x61,0xd4,0xaf,0x67,0xb3,0x8e,0x93,0x8e,0x10,0x79
+    };
+    std::ifstream file(gSegPath, std::ios::binary | std::ios::ate);
+    if (!file || file.tellg() != 5992913) return false;
+    std::vector<uint8_t> bytes(5992913);
+    if (!file.seekg(0).read(reinterpret_cast<char *>(bytes.data()), bytes.size())) return false;
+    OH_CryptoDigest *ctx = nullptr;
+    if (OH_CryptoDigest_Create("SHA256", &ctx) != CRYPTO_SUCCESS) return false;
+    Crypto_DataBlob digest{};
+    bool ok = true;
+    for (size_t i = 0; i < bytes.size() && ok;) {
+        const size_t count = std::min<size_t>(1024 * 1024, bytes.size() - i);
+        Crypto_DataBlob part{bytes.data() + i, count};
+        ok = OH_CryptoDigest_Update(ctx, &part) == CRYPTO_SUCCESS;
+        i += count;
+    }
+    ok = ok && OH_CryptoDigest_Final(ctx, &digest) == CRYPTO_SUCCESS && digest.len == sizeof(expected) &&
+         digest.data && std::memcmp(digest.data, expected, sizeof(expected)) == 0;
+    if (digest.data) OH_Crypto_FreeDataBlob(&digest);
+    OH_DigestCrypto_Destroy(ctx);
+    return ok && gShort.Open(bytes.data(), bytes.size());
+}
+
+bool EnsureShort()
+{
+    if (gShortFailed) return false;
+    if (!gShortReady) {
+        gShortReady = OpenShort();
+        OH_LOG_INFO(LOG_APP, "[%{public}s] single_window=%{public}d", LOG_TAG, int(gShortReady));
+    }
+    gShortFailed = !gShortReady;
+    return gShortReady;
+}
+
+bool TryShort(const float *samples, size_t n, bool constrained, std::vector<float> &out)
+{
+    const bool eligible = n >= 2 * SingleWindow::kRate && n <= SingleWindow::kWindow;
+    // 内存告警期间，不为已有的完整引擎叠加短句会话，处理长段前也先释放短句会话。
+    if (constrained && (gDiar || !eligible)) {
+        gShort.Reset();
+        gShortReady = false;
+        return false;
+    }
+    if (!eligible || !EnsureShort()) return false;
+    if (gShort.Run(samples, n, out)) return true;
+    gShort.Reset();
+    gShortFailed = true;
+    gShortReady = false;
+    out.clear();
+    OH_LOG_WARN(LOG_APP, "[%{public}s] single_window_fallback", LOG_TAG);
+    return false;
+}
+
 std::string GetStrArg(napi_env env, napi_value v)
 {
     size_t len = 0;
@@ -43,19 +110,19 @@ std::string GetStrArg(napi_env env, napi_value v)
     return std::string(buf.data(), copied);
 }
 
-int32_t DiarInitLocked(const std::string &segPath, const std::string &embPath, int32_t threads)
+int32_t EnsureFull()
 {
     if (gDiar != nullptr && gDiarRate > 0) {
         return gDiarRate;
     }
     SherpaOnnxOfflineSpeakerDiarizationConfig cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.segmentation.pyannote.model = segPath.c_str();
-    cfg.segmentation.num_threads = threads > 0 ? threads : 2;
+    cfg.segmentation.pyannote.model = gSegPath.c_str();
+    cfg.segmentation.num_threads = gThreads;
     cfg.segmentation.debug = 0;
     cfg.segmentation.provider = "cpu";
-    cfg.embedding.model = embPath.c_str();
-    cfg.embedding.num_threads = threads > 0 ? threads : 2;
+    cfg.embedding.model = gEmbPath.c_str();
+    cfg.embedding.num_threads = gThreads;
     cfg.embedding.debug = 0;
     cfg.embedding.provider = "cpu";
     cfg.clustering.num_clusters = -1;
@@ -64,8 +131,8 @@ int32_t DiarInitLocked(const std::string &segPath, const std::string &embPath, i
     cfg.min_duration_off = 0.3f;
     gDiar = SherpaOnnxCreateOfflineSpeakerDiarization(&cfg);
     if (gDiar == nullptr) {
-        OH_LOG_INFO(LOG_APP, "[%{public}s] diar_init_fail seg=%{public}s emb=%{public}s", LOG_TAG, segPath.c_str(),
-                    embPath.c_str());
+        OH_LOG_INFO(LOG_APP, "[%{public}s] diar_init_fail seg=%{public}s emb=%{public}s", LOG_TAG, gSegPath.c_str(),
+                    gEmbPath.c_str());
         return -1;
     }
     gDiarRate = SherpaOnnxOfflineSpeakerDiarizationGetSampleRate(gDiar);
@@ -75,8 +142,8 @@ int32_t DiarInitLocked(const std::string &segPath, const std::string &embPath, i
 
 napi_value DiarInitNapi(napi_env env, napi_callback_info info)
 {
-    size_t argc = 3;
-    napi_value args[3] = {nullptr, nullptr, nullptr};
+    size_t argc = 4;
+    napi_value args[4] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     int32_t rate = -1;
     if (argc >= 2) {
@@ -88,7 +155,12 @@ napi_value DiarInitNapi(napi_env env, napi_callback_info info)
         }
         if (!segPath.empty() && !embPath.empty()) {
             std::lock_guard<std::mutex> lock(gDiarMu);
-            rate = DiarInitLocked(segPath, embPath, threads);
+            bool preferShort = false;
+            if (argc >= 4) napi_get_value_bool(env, args[3], &preferShort);
+            gSegPath = segPath;
+            gEmbPath = embPath;
+            gThreads = threads > 0 ? threads : 2;
+            rate = preferShort && !gDiar && EnsureShort() ? SingleWindow::kRate : EnsureFull();
         }
     }
     napi_value ret = nullptr;
@@ -98,8 +170,8 @@ napi_value DiarInitNapi(napi_env env, napi_callback_info info)
 
 napi_value DiarProcessNapi(napi_env env, napi_callback_info info)
 {
-    size_t argc = 1;
-    napi_value args[1] = {nullptr};
+    size_t argc = 2;
+    napi_value args[2] = {};
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     std::vector<float> out;
     if (argc >= 1 && args[0] != nullptr) {
@@ -125,8 +197,11 @@ napi_value DiarProcessNapi(napi_env env, napi_callback_info info)
                 }
             }
             if (length > 0) {
+                bool constrained = false;
+                if (argc >= 2) napi_get_value_bool(env, args[1], &constrained);
                 std::lock_guard<std::mutex> lock(gDiarMu);
-                if (gDiar != nullptr) {
+                if (!gSegPath.empty() && !TryShort(static_cast<const float *>(data), length, constrained, out) &&
+                    EnsureFull() > 0) {
                     const SherpaOnnxOfflineSpeakerDiarizationResult *r =
                         SherpaOnnxOfflineSpeakerDiarizationProcess(gDiar, static_cast<const float *>(data),
                                                                    static_cast<int32_t>(length));
@@ -174,6 +249,11 @@ napi_value DiarReleaseNapi(napi_env env, napi_callback_info info)
         SherpaOnnxDestroyOfflineSpeakerDiarization(gDiar);
         gDiar = nullptr;
     }
+    gShort.Reset();
+    gShortReady = false;
+    gShortFailed = false;
+    gSegPath.clear();
+    gEmbPath.clear();
     gDiarRate = 0;
     napi_value undef = nullptr;
     napi_get_undefined(env, &undef);

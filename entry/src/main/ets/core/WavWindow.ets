@@ -87,6 +87,12 @@ export class WavWindow {
     this.durMs = Math.round(this.frames * 1000 / this.rate);
   }
 
+  /** 已经解码的本机短录音。调用方仅在完成所有分块与回退后转移所有权。 */
+  speakerBuffer(): ArrayBuffer | undefined {
+    if (this.rate !== RATE || this.channels !== 1 || this.length > RATE * 30) return undefined;
+    return this.cached?.buffer as ArrayBuffer | undefined;
+  }
+
   private mono(frame: number): number {
     const at = this.at(this.data + frame * 2 * this.channels, 2 * this.channels);
     const left = this.view.getInt16(at, true);

@@ -13,6 +13,7 @@
 #include "sherpa_c_api.h"
 
 #include <cstdlib>
+#include "night_scores.h"
 #include <cstring>
 #include <limits>
 #include <string>
@@ -405,7 +406,7 @@ static_assert(AudioEventProbability(-0x1p-24f) == 0.0f);
 static_assert(AudioEventProbability(-0x1p-23f) < 0.0f);
 static_assert(AudioEventProbability(0x1p-24f) == 0x1p-24f);
 
-napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
+napi_value ComputeTags(napi_env env, napi_callback_info info, bool night)
 {
     size_t argc = 3;
     napi_value args[3] = {nullptr, nullptr, nullptr};
@@ -435,6 +436,24 @@ napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
         napi_throw_error(env, "E_COMPUTE", "SherpaOnnxAudioTaggingCompute failed");
         return nullptr;
     }
+    if (night) {
+        // 保留全部类别的推理，只将睡眠用到的五项传给 ArkTS。
+        NightScores scores;
+        for (auto p = events; *p; ++p) {
+            scores.Add((*p)->name, AudioEventProbability((*p)->prob));
+        }
+        SherpaOnnxAudioTaggingFreeResults(events);
+        napi_value result = nullptr;
+        if (napi_create_object(env, &result) != napi_ok) return nullptr;
+        auto set = [&](const char *name, double score) {
+            napi_value value = nullptr;
+            return napi_create_double(env, score, &value) == napi_ok &&
+                   napi_set_named_property(env, result, name, value) == napi_ok;
+        };
+        if (!set("snore", scores.snore) || !set("cough", scores.cough) || !set("speech", scores.speech) ||
+            !set("music", scores.music) || !set("media", scores.media)) return nullptr;
+        return result;
+    }
     int32_t count = 0;
     for (const SherpaOnnxAudioEvent *const *p = events; *p != nullptr; ++p) {
         ++count;
@@ -457,6 +476,16 @@ napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
     }
     SherpaOnnxAudioTaggingFreeResults(events);
     return arr;
+}
+
+napi_value AudioTaggingComputeNapi(napi_env env, napi_callback_info info)
+{
+    return ComputeTags(env, info, false);
+}
+
+napi_value NightScoresNapi(napi_env env, napi_callback_info info)
+{
+    return ComputeTags(env, info, true);
 }
 
 napi_value AudioTaggingDestroyOfflineStreamNapi(napi_env env, napi_callback_info info)
@@ -503,6 +532,7 @@ extern "C" void RegisterTaoAudioTagging(napi_env env, napi_value exports)
          napi_default, nullptr},
         {"audioTaggingAcceptWaveform", nullptr, AudioTaggingAcceptWaveformNapi, nullptr, nullptr, nullptr,
          napi_default, nullptr},
+        {"nightScores", nullptr, NightScoresNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"audioTaggingCompute", nullptr, AudioTaggingComputeNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"audioTaggingDestroyOfflineStream", nullptr, AudioTaggingDestroyOfflineStreamNapi, nullptr, nullptr,
          nullptr, napi_default, nullptr},

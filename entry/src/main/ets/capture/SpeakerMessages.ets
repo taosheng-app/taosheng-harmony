@@ -6,6 +6,8 @@ export interface SpeakerInitMsg {
 }
 
 export interface SpeakerJobMsg {
+  audio?: ArrayBuffer;
+  constrained?: boolean;
   msgType: string;
   seq: number;
   path: string;

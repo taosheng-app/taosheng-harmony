@@ -72,6 +72,14 @@ export interface TagAudio {
 export const createAudioTagging: (config: object, mgr?: object) => object;
 export const audioTaggingCreateOfflineStream: (handle: object) => object;
 export const audioTaggingAcceptWaveform: (stream: object, audio: TagAudio) => void;
+export interface NightScores {
+  snore: number;
+  cough: number;
+  speech: number;
+  music: number;
+  media: number;
+}
+export const nightScores: (handle: object, stream: object, topK: number) => NightScores;
 export const audioTaggingCompute: (handle: object, stream: object, topK: number) => TagEvent[];
 export const audioTaggingDestroyOfflineStream: (stream: object) => void;
 export const audioTaggingDestroyTagger: (handle: object) => void;
@@ -82,8 +90,8 @@ export const speakerEmbedSamples: (samples: Float32Array) => Float32Array;
 export const speakerEmbedRelease: () => void;
 
 /** 离线说话人分人（pyannote + campplus 聚类）；diarizeProcess 返回扁平 [start秒,end秒,speaker] 三元组。 */
-export const diarizeInit: (segModelPath: string, embedModelPath: string, threads: number) => number;
-export const diarizeProcess: (samples: Float32Array) => Float32Array;
+export const diarizeInit: (segModelPath: string, embedModelPath: string, threads: number, preferShort?: boolean) => number;
+export const diarizeProcess: (samples: Float32Array, constrained?: boolean) => Float32Array;
 export const diarizeRelease: () => void;
 // #253 VAD 显式生命周期封装（vad_fix.cpp）
 export function vadCreate(modelPath: string, threshold: number, minSpeech: number, minSilence: number, windowSize: number, bufSec: number): object;

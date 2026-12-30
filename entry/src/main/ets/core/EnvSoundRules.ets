@@ -342,6 +342,11 @@ export class EnvSoundRules {
    * 收边后不足 2s 不推理；>30s 时在拼接时间轴上均匀取 30 个连续 1s 窗拼接。
    * ranges 为闭区间 [first,last]（样本下标）。
    */
+  static canAnalyzeGap(samples: number): boolean {
+    // 即使全是间隙，也要裁掉左右边缘。比这更短的录音不会产生有效间隙。
+    return samples >= ENV_GAP_MIN_SAMPLES + 2 * ENV_GAP_TRIM;
+  }
+
   static extractGaps(pcmLen: number, nonSpeech: number[][]): EnvGapResult {
     const empty: EnvGapResult = {
       pcm: new Float32Array(0), availableSamples: 0, rawRanges: nonSpeech, trimmedRanges: [],

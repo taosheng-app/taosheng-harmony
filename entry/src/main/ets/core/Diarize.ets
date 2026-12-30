@@ -82,7 +82,7 @@ export class Diarize {
     return dst;
   }
 
-  static load(ctx: common.Context): boolean {
+  static load(ctx: common.Context, samples: number = 0): boolean {
     if (Diarize.ready) {
       return true;
     }
@@ -93,7 +93,7 @@ export class Diarize {
       // 在 SpeakerWorker 线程跑（不占主线程），每次结果立即 DestroySegment + DestroyResult。
       const segPath: string = Diarize.ensureSegModel(ctx);
       const embPath: string = Voiceprint.ensureModel(ctx);
-      const sr: number = diarizeInit(segPath, embPath, 2);
+      const sr: number = diarizeInit(segPath, embPath, 2, samples >= 2 * RATE && samples <= 10 * RATE);
       if (sr <= 0) {
         log('diar_error', 'native_init_failed');
         return false;
@@ -110,9 +110,9 @@ export class Diarize {
   }
 
   /** 原生同步分人（已用后即放）；把扁平三元组还原成 turns（样本下标）。 */
-  private static runNative(samples: Float32Array): DiarTurn[] {
+  private static runNative(samples: Float32Array, constrained: boolean = false): DiarTurn[] {
     const out: DiarTurn[] = [];
-    const flat: Float32Array = diarizeProcess(samples);
+    const flat: Float32Array = diarizeProcess(samples, constrained);
     for (let i = 0; i + 2 < flat.length; i += 3) {
       const a: number = Math.max(0, Math.round(flat[i] * RATE));
       const b: number = Math.min(samples.length, Math.round(flat[i + 1] * RATE));
@@ -128,13 +128,13 @@ export class Diarize {
    * 分人入口（供 SpeakerWorker 异步 job 调用）：现在由原生同步 process 完成，
    * 但运行在 SpeakerWorker 线程里，同样不阻塞 UI；保留 async 签名不改调用方。
    */
-  static async turnsAsync(ctx: common.Context, samples: Float32Array): Promise<DiarTurn[]> {
-    if (!Diarize.load(ctx)) {
+  static async turnsAsync(ctx: common.Context, samples: Float32Array, constrained: boolean = false): Promise<DiarTurn[]> {
+    if (!Diarize.load(ctx, samples.length)) {
       return [];
     }
     try {
       const t0: number = Date.now();
-      const out: DiarTurn[] = Diarize.runNative(samples);
+      const out: DiarTurn[] = Diarize.runNative(samples, constrained);
       log('diar_ok', `${(samples.length / RATE).toFixed(2)}s:${out.length}:${Date.now() - t0}ms:async`);
       return out;
     } catch (e) {
@@ -146,7 +146,7 @@ export class Diarize {
 
   /** 同步版；仅自测脚本使用。 */
   static turns(ctx: common.Context, samples: Float32Array): DiarTurn[] {
-    if (!Diarize.load(ctx)) {
+    if (!Diarize.load(ctx, samples.length)) {
       return [];
     }
     try {

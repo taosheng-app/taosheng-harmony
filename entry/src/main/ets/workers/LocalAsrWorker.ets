@@ -43,7 +43,24 @@ interface JobMsg {
   path: string;
   capturing?: boolean;
   autoThreads?: boolean;
+  shareAudio?: boolean;
   constrained?: boolean;
+}
+
+interface DecodeReply {
+  msgType: string;
+  id: number;
+  ok: boolean;
+  text: string;
+  segments: ChunkResult[];
+  ms: number;
+  resumeShort: boolean;
+  err: string;
+  durMs: number;
+  lang: string;
+  provider: string;
+  cpuThreads: number;
+  audio?: ArrayBuffer;
 }
 
 interface PauseChunk {
@@ -523,11 +540,23 @@ function onTranscribe(msg: JobMsg): void {
     const text = segs.map((seg: ChunkResult): string => seg.text).join('');
     const elapsed = Date.now() - t0;
     log('local_asr_done', `${msg.id}:${wav.durMs}ms:${elapsed}ms:chunks=${completed}:src=${provider}:threads=${npu ? 0 : cpuThreads}`);
-    workerPort.postMessage({
+    const audio = msg.shareAudio && text.trim() ? wav.speakerBuffer() : undefined;
+    const reply: DecodeReply = {
       msgType: 'result', id: msg.id, ok: true, text: text, segments: segs, ms: elapsed,
       resumeShort: wantsShort(wav.durMs, npu && msg.constrained !== true && text.trim() !== ''),
       err: '', durMs: wav.durMs, lang: lang, provider: provider, cpuThreads: cpuThreads,
-    });
+    };
+    if (audio) {
+      try {
+        reply.audio = audio;
+        workerPort.postMessage(reply, [audio]);
+        return;
+      } catch (_) {
+        reply.audio = undefined;
+        log('local_asr_audio_fallback', msg.id);
+      }
+    }
+    workerPort.postMessage(reply);
   } catch (e) {
     const err = e as Error;
     log('local_asr_error', err.message);

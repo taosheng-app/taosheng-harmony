@@ -10,10 +10,11 @@
  * 协议（worker → 页面）：ready / event / done / error
  */
 import { ErrorEvent, MessageEvents, ThreadWorkerGlobalScope, worker } from '@kit.ArkTS';
+import { QuietGate } from '../core/QuietGate';
 import { VadNative, VadSegmentView } from '../core/VadNative';
 import {
   audioTaggingAcceptWaveform,
-  audioTaggingCompute,
+  nightScores,
   audioTaggingCreateOfflineStream,
   audioTaggingDestroyOfflineStream,
   audioTaggingDestroyTagger,
@@ -195,11 +196,6 @@ interface Scores {
   media: number;
 }
 
-interface TagEvent {
-  name: string;
-  prob: number;
-}
-
 /** 与 .so 实测字段一致；不要加 resourceManager 参数（单参工厂）。 */
 interface ZipModel {
   model: string;
@@ -253,7 +249,9 @@ let ready: boolean = false;
 
 let history: Float32Array = new Float32Array(HISTORY_CAP);
 let historyWrite: number = 0;
-let pending: Float32Array = new Float32Array(0);
+let pending: Float32Array = new Float32Array(512);
+let pendingLength: number = 0;
+const quietGate = new QuietGate();
 let windowBuf: Float32Array = new Float32Array(WINDOW);
 let windowUsed: number = 0;
 let windowStartMs: number = 0;
@@ -541,32 +539,7 @@ function infer(samples: Float32Array): Scores {
   try {
     stream = audioTaggingCreateOfflineStream(tagger);
     audioTaggingAcceptWaveform(stream, { samples: samples, sampleRate: RATE });
-    const res: object = audioTaggingCompute(tagger, stream, 527);
-    const arr: TagEvent[] = res as TagEvent[];
-    if (arr !== undefined && arr.length !== undefined) {
-      for (let i = 0; i < arr.length; i++) {
-        const name: string = arr[i].name;
-        const prob: number = arr[i].prob;
-        if (name === 'Snoring') {
-          out.snore = prob;
-        } else if (name === 'Cough') {
-          out.cough = prob;
-        } else if (name === 'Speech') {
-          out.speech = prob;
-        } else if (name === 'Music' || name === 'Pop music' || name === 'Background music' ||
-          name === 'Soundtrack music' || name === 'Theme music' || name === 'Video game music' ||
-          name === 'Electronic music' || name === 'Dance music' || name === 'Vocal music' ||
-          name === 'Singing' || name === 'Male singing' || name === 'Female singing') {
-          if (prob > out.music) {
-            out.music = prob;
-          }
-        } else if (name === 'Television' || name === 'Radio') {
-          if (prob > out.media) {
-            out.media = prob;
-          }
-        }
-      }
-    }
+    return nightScores(tagger, stream, 527) ?? out;
   } catch (e) {
     log('sleep_infer_error', `${e}`);
   } finally {
@@ -989,25 +962,27 @@ function detectLoud(at: number, above: number, scores: Scores): void {
 
 function processWindow(samples: Float32Array, at: number): void {
   totalWindows += 1;
+  // 在同一遍样本遍历里计算整窗响度、四个子窗和峰值。包络、VAD 与录音始终连续。
   let sum: number = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const v: number = samples[i];
-    sum += v * v;
-  }
-  const rms: number = Math.sqrt(sum / samples.length);
-  const db: number = dbOf(rms);
-  const background: number = dbHistory.length > 0 ? median(dbHistory) : db;
-  const above: number = db - background;
-
-  for (let j = 0; j < 4; j++) {
-    let s: number = 0;
-    const from: number = j * SUB;
-    const to: number = Math.min((j + 1) * SUB, samples.length);
-    for (let i = from; i < to; i++) {
-      const v: number = samples[i];
-      s += v * v;
+  let peak: number = 0;
+  const parts: number[] = [];
+  for (let start = 0; start < samples.length; start += SUB) {
+    let energy: number = 0;
+    const end = Math.min(start + SUB, samples.length);
+    for (let i = start; i < end; i++) {
+      const v = samples[i];
+      const square = v * v;
+      energy += square;
+      sum += square;
+      if (square > peak) peak = square;
     }
-    const subRms: number = Math.sqrt(s / Math.max(1, to - from));
+    parts.push(Math.sqrt(energy / (end - start)));
+  }
+  const db = dbOf(Math.sqrt(sum / samples.length));
+  const background = dbHistory.length > 0 ? median(dbHistory) : db;
+  const above = db - background;
+  for (let j = 0; j < parts.length; j++) {
+    const subRms = parts[j];
     envelope.push(subRms);
     if (envelope.length > 60) {
       envelope.shift();
@@ -1022,11 +997,15 @@ function processWindow(samples: Float32Array, at: number): void {
     dbHistory.shift();
   }
 
-  const scores: Scores = infer(samples);
+  const last = cache.length ? cache[cache.length - 1] : undefined;
+  const protect = snore !== undefined || cough !== undefined || positive.length > 0 ||
+    (last !== undefined && (last.speech >= 0.1 || last.music >= 0.1 || last.media >= 0.1));
+  const run = quietGate.needsInference(at, db, above, peak, protect);
+  const scores: Scores = run ? infer(samples) : { snore: 0, cough: 0, speech: 0, music: 0, media: 0 };
   const w: Window = new Window();
   w.startMs = at;
-  w.samples = new Float32Array(samples.length);
-  w.samples.set(samples);
+  // feed 在返回后换新窗口，旧数组由 cache 持有。
+  w.samples = samples;
   w.snore = scores.snore;
   w.cough = scores.cough;
   w.speech = scores.speech;
@@ -1194,33 +1173,31 @@ function feed(samples: Float32Array, atMs: number = 0): void {
   }
 
   if (vad !== undefined) {
-    let buf: Float32Array;
-    if (pending.length > 0) {
-      buf = new Float32Array(pending.length + samples.length);
-      buf.set(pending, 0);
-      buf.set(samples, pending.length);
-    } else {
-      buf = samples;
-    }
     let voff: number = 0;
-    while (voff + windowSize <= buf.length) {
-      const frame: Float32Array = buf.subarray(voff, voff + windowSize);
-      vad.acceptWaveform(frame);
+    if (pendingLength > 0) {
+      voff = Math.min(windowSize - pendingLength, samples.length);
+      pending.set(samples.subarray(0, voff), pendingLength);
+      pendingLength += voff;
+      if (pendingLength < windowSize) return;
+      vad.acceptWaveform(pending);
+      pendingLength = 0;
+      drainVad();
+    }
+    while (voff + windowSize <= samples.length) {
+      vad.acceptWaveform(samples.subarray(voff, voff + windowSize));
       voff += windowSize;
       drainVad();
     }
-    if (voff < buf.length) {
-      pending = buf.slice(voff, buf.length);
-    } else {
-      pending = new Float32Array(0);
-    }
+    pendingLength = samples.length - voff;
+    if (pendingLength > 0) pending.set(samples.subarray(voff), 0);
   }
 }
 
 function resetSession(): void {
   history = new Float32Array(HISTORY_CAP);
   historyWrite = 0;
-  pending = new Float32Array(0);
+  pendingLength = 0;
+  quietGate.reset();
   windowBuf = new Float32Array(WINDOW);
   windowUsed = 0;
   windowStartMs = sessionStartMs;
@@ -1280,6 +1257,7 @@ async function onInit(msg: InitMsg): Promise<void> {
     }
     vad = new VadNative(msg.context, 0.25, 0.15, 0.5, 512, 60);
     windowSize = vad.windowSize;
+    pending = new Float32Array(windowSize);
     resetSession();
     ready = true;
     log('sleep_tagger_ready', `${modelPath}:${Date.now() - t0}ms`);
@@ -1338,7 +1316,7 @@ function onStop(): void {
     talkCount: talkCount, loudCount: loudCount, windows: totalWindows, err: '',
   };
   workerPort.postMessage(out);
-  log('sleep_worker_done', `${snoreMs}:${coughCount}:${talkCount}:${totalWindows}`);
+  log('sleep_worker_done', `${snoreMs}:${coughCount}:${talkCount}:${totalWindows}:quiet=${quietGate.skipped}`);
   ready = false;
 }
 

@@ -47,9 +47,9 @@ function doInit(m: SpeakerInitMsg): void {
   if (vpOk) {
     SpeakerProfile.load(m.context);
   }
-  const diarOk: boolean = Diarize.load(m.context);
+  // 等第一段真正需要分人时再按长度加载，避免首屏同时初始化两套引擎。
   inited = vpOk;
-  log('speaker_worker_ready', `${vpOk ? 1 : 0}:${diarOk ? 1 : 0}:${Date.now() - t0}ms`);
+  log('speaker_worker_ready', `${vpOk ? 1 : 0}:lazy:${Date.now() - t0}ms`);
   ready(vpOk, Date.now() - t0, vpOk ? '' : 'voiceprint');
 }
 
@@ -74,7 +74,8 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
   // 重认/重算 worker 可能刚重写过 profiles.json；先按文件戳重载，避免旧内存覆盖新档案。
   SpeakerProfile.reloadIfChanged(ctxRef);
   try {
-    const pcm: Float32Array = Voiceprint.readWav(m.path);
+    const pcm: Float32Array = m.audio && m.audio.byteLength > 0 && m.audio.byteLength % 4 === 0 ?
+      new Float32Array(m.audio) : Voiceprint.readWav(m.path);
     const n: number = m.starts.length;
     const segs: AsrSegment[] = [];
     for (let i = 0; i < n; i++) {
@@ -82,7 +83,7 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
     }
     const durSec: number = pcm.length / RATE;
     const tD: number = Date.now();
-    const turns: DiarTurn[] = pcm.length >= RATE * 2 ? await Diarize.turnsAsync(ctxRef, pcm) : [];
+    const turns: DiarTurn[] = pcm.length >= RATE * 2 ? await Diarize.turnsAsync(ctxRef, pcm, m.constrained === true) : [];
     out.diarMs = Date.now() - tD;
     out.turns = turns.length;
     const layout: DiarLayout = Diarize.layout(segs, turns, pcm.length);
@@ -96,7 +97,17 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
       out.multi.push(false);
       out.profile.push('');
     }
-    if (turns.length > 0) {
+    // 单句最终采用整段向量。不要先按分组再按整段建档，避免重复累积同一次发言。
+    if (n === 1) {
+      const as: ProfileAssign = SpeakerProfile.assign(m.day, Voiceprint.embedUnit(pcm),
+        Math.round(pcm.length / RATE * 1000));
+      const onlyOne: boolean = layout.speakers <= 1;
+      out.tag[0] = onlyOne && layout.groups.length === 1 ? layout.groups[0].tag : '';
+      out.profile[0] = as.id;
+      out.who[0] = as.name;
+      out.score[0] = Math.round(as.score * 1000) / 1000;
+      out.overlap[0] = !onlyOne;
+    } else if (n > 1 && turns.length > 0 && layout.tags.length === n) {
       const gTag: string[] = [];
       const gName: string[] = [];
       const gScore: number[] = [];
@@ -117,45 +128,21 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
         log('diar_group', `${m.seq}:${layout.groups[g].tag}:${(gms / RATE).toFixed(1)}s:${as.id}:` +
           `named=${as.name === '' ? 0 : 1}:${as.score.toFixed(3)}`);
       }
-      if (n > 1 && layout.tags.length === n) {
-        for (let i = 0; i < n; i++) {
-          const t = layout.tags[i];
-          const gi: number = t.tag === '' ? -1 : gTag.indexOf(t.tag);
-          out.tag[i] = t.tag;
-          out.overlap[i] = t.overlap;
-          out.profile[i] = gi >= 0 ? gId[gi] : '';
-          out.who[i] = gi >= 0 ? gName[gi] : '';
-          out.score[i] = gi >= 0 ? gScore[gi] : 0;
-        }
-      } else if (n > 1) {
-        for (let i = 0; i < n; i++) {
-          const a: number = Math.max(0, Math.round(m.starts[i] * RATE));
-          const b: number = Math.min(pcm.length, Math.round(m.ends[i] * RATE));
-          if (b - a >= RATE * 0.6) {
-            const sub: Float32Array = pcm.slice(a, b);
-            const as: ProfileAssign = SpeakerProfile.assign(m.day, Voiceprint.embedUnit(sub),
-              Math.round((b - a) / RATE * 1000));
-            out.profile[i] = as.id;
-            out.who[i] = as.name;
-            out.score[i] = Math.round(as.score * 1000) / 1000;
-          }
-        }
-      } else {
-        const as: ProfileAssign = SpeakerProfile.assign(m.day, Voiceprint.embedUnit(pcm),
-          Math.round(pcm.length / RATE * 1000));
-        const onlyOne: boolean = layout.speakers <= 1;
-        out.tag[0] = onlyOne && layout.groups.length === 1 ? layout.groups[0].tag : '';
-        out.profile[0] = as.id;
-        out.who[0] = as.name;
-        out.score[0] = Math.round(as.score * 1000) / 1000;
-        out.overlap[0] = !onlyOne;
+      for (let i = 0; i < n; i++) {
+        const t = layout.tags[i];
+        const gi: number = t.tag === '' ? -1 : gTag.indexOf(t.tag);
+        out.tag[i] = t.tag;
+        out.overlap[i] = t.overlap;
+        out.profile[i] = gi >= 0 ? gId[gi] : '';
+        out.who[i] = gi >= 0 ? gName[gi] : '';
+        out.score[i] = gi >= 0 ? gScore[gi] : 0;
       }
     } else if (n > 1) {
       for (let i = 0; i < n; i++) {
         const a: number = Math.max(0, Math.round(m.starts[i] * RATE));
         const b: number = Math.min(pcm.length, Math.round(m.ends[i] * RATE));
         if (b - a >= RATE * 0.6) {
-          const sub: Float32Array = pcm.slice(a, b);
+          const sub: Float32Array = pcm.subarray(a, b);
           const as: ProfileAssign = SpeakerProfile.assign(m.day, Voiceprint.embedUnit(sub),
             Math.round((b - a) / RATE * 1000));
           out.profile[i] = as.id;
@@ -163,12 +150,6 @@ async function analyze(m: SpeakerJobMsg): Promise<SpeakerResult> {
           out.score[i] = Math.round(as.score * 1000) / 1000;
         }
       }
-    } else {
-      const as: ProfileAssign = SpeakerProfile.assign(m.day, Voiceprint.embedUnit(pcm),
-        Math.round(pcm.length / RATE * 1000));
-      out.profile[0] = as.id;
-      out.who[0] = as.name;
-      out.score[0] = Math.round(as.score * 1000) / 1000;
     }
     SpeakerProfile.save(ctxRef);
     out.ok = true;

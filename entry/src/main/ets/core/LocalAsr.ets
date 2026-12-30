@@ -41,6 +41,7 @@ interface LocalChunkMsg {
 }
 
 interface LocalResultMsg {
+  audio?: ArrayBuffer;
   msgType: string;
   id: number;
   ok: boolean;
@@ -62,6 +63,7 @@ interface LocalWaiter {
 }
 
 export interface LocalAsrOptions {
+  onAudio?: (audio: ArrayBuffer) => void;
   selfTest?: boolean;
   tier?: number;
   language?: string;
@@ -321,7 +323,7 @@ export class LocalAsr {
     const selfTest: boolean = opts?.selfTest === true;
     const task: Promise<AsrResult> = LocalAsr.scheduled.then((): Promise<AsrResult> => {
       MediaBudget.beginDecode();
-      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest).finally(() => {
+      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest, opts?.onAudio).finally(() => {
         MediaBudget.endDecode();
       });
     });
@@ -330,7 +332,7 @@ export class LocalAsr {
   }
 
   private static async decode(ctx: common.Context, path: string, tier: number, lang: string,
-    locale: string, selfTest: boolean): Promise<AsrResult> {
+    locale: string, selfTest: boolean, onAudio?: (audio: ArrayBuffer) => void): Promise<AsrResult> {
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
@@ -382,7 +384,7 @@ export class LocalAsr {
       }, timeoutMs);
       LocalAsr.waiters.push({ id: id, resolve: resolve, timer: timer });
       w.postMessage({ msgType: 'transcribe', id: id, path: path, capturing: capturing,
-        autoThreads: Runtime.autoAsrThreads, constrained: MediaBudget.constrained() });
+        autoThreads: Runtime.autoAsrThreads, constrained: MediaBudget.constrained(), shareAudio: onAudio !== undefined });
     });
     out.elapsedMs = Date.now() - t0;
     if (!res.ok) {
@@ -390,6 +392,7 @@ export class LocalAsr {
       log('local_asr_result', `${path.split('/').pop()}:0:${out.elapsedMs}ms:${out.err}`);
       return out;
     }
+    if (res.audio && onAudio) onAudio(res.audio);
     out.localBackend = res.provider !== undefined ? res.provider.toUpperCase() : '';
     if (res.durMs > 0) {
       out.durationMs = res.durMs;
