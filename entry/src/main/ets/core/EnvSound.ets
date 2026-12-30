@@ -1,3 +1,5 @@
+import { EnvPages } from './EnvPages';
+import { DecodedClip } from './WavWindow';
 import { AtomicFile } from './AtomicFile';
 import { Access, Feature } from './access/Access';
 /**
@@ -99,6 +101,7 @@ export interface EnvRow {
 }
 
 export interface EnvPreResult {
+  clip?: DecodedClip;
   skip: boolean;
   hold: boolean;
   verdict: string;
@@ -148,7 +151,8 @@ export interface EventLike {
   to: number;
 }
 
-interface WorkerAnalyzeResult {
+export interface WorkerAnalyzeResult {
+  clip?: DecodedClip;
   durationMs?: number;
   ok: boolean;
   err: string;
@@ -178,6 +182,7 @@ export class EnvSound {
   private static settings: EnvSoundSettings = EnvSoundRules.defaultSettings();
   private static rows: EnvRow[] = [];
   private static rowsLoaded: boolean = false;
+  private static pages?: EnvPages;
   /** rows 的 endAt 前缀最大值：按 startAt 升序后二分定位第一个可能与区间相交的行，避免每件事扫全量 3 万+ 行。 */
   private static rowMaxEnd: number[] = [];
   private static bySegment: Map<string, EnvRow> = new Map<string, EnvRow>();
@@ -190,8 +195,8 @@ export class EnvSound {
   private static tinyReady: boolean = false;
   private static w: worker.ThreadWorker | undefined = undefined;
   private static analyzeSeq: number = 0;
-  private static analyzeWait: ((r: WorkerAnalyzeResult) => void) | undefined = undefined;
-  private static analyzeId: string = '';
+  private static analyzeWait: Map<string, (r: WorkerAnalyzeResult) => void> =
+    new Map<string, (r: WorkerAnalyzeResult) => void>();
 
   static settingsPath(ctx: common.Context): string {
     return `${ctx.filesDir}/env-sound.json`;
@@ -314,10 +319,53 @@ export class EnvSound {
     return out;
   }
 
+  private static clearRows(): void {
+    EnvSound.rows = [];
+    EnvSound.rebuildRowIndex();
+    EnvSound.pages = undefined;
+    EnvSound.rowsLoaded = false;
+  }
+
+  /** 设置和模型预热不读历史。大文件只在查询时取相交的页，旧格式或缓存异常时沿用完整读取。 */
+  private static selectRows(ctx: common.Context, from: number, to: number, ids?: string[]): void {
+    try {
+      if (!EnvSound.rowsLoaded) {
+        EnvSound.clearRows();
+        const path = EnvSound.rowsPath(ctx);
+        if (!ctx.cacheDir || fileIo.accessSync(path + '.bak') || !fileIo.accessSync(path) ||
+          fileIo.statSync(path).size < 512 * 1024) {
+          EnvSound.loadRows(ctx);
+          return;
+        }
+        EnvSound.pages = new EnvPages(path, ctx.cacheDir);
+        EnvSound.rowsLoaded = true;
+      }
+      const pages = EnvSound.pages;
+      if (!pages) return;
+      let missing = pages.missing(from, to, ids);
+      if (!missing.length) return;
+      // 不让连续浏览旧日期逐渐变成全量常驻；一个查询需要的跨天页一起保留。
+      if (EnvSound.rows.length >= 4096) {
+        EnvSound.rows = [];
+        pages.reset();
+        missing = pages.missing(from, to, ids);
+      }
+      const rows = pages.load(missing);
+      for (const row of rows) EnvSound.rows.push(EnvSound.normalizeRow(row));
+      EnvSound.rows.sort((a: EnvRow, b: EnvRow) => a.startAt - b.startAt);
+      EnvSound.rebuildRowIndex();
+    } catch (_) {
+      EnvSound.clearRows();
+      EnvSound.loadRows(ctx);
+    }
+  }
+
+  /** 显式读取完整历史，仅供诊断、纠错和小文件使用。 */
   static loadRows(ctx: common.Context): EnvRow[] {
-    if (EnvSound.rowsLoaded && EnvSound.ctx === ctx) {
+    if (EnvSound.rowsLoaded && !EnvSound.pages && EnvSound.ctx === ctx) {
       return EnvSound.rows;
     }
+    EnvSound.clearRows();
     const path = EnvSound.rowsPath(ctx);
     let raw = '';
     try {
@@ -428,11 +476,11 @@ export class EnvSound {
   }
 
   private static saveRowsDisk(ctx: common.Context): boolean {
+    if (!EnvSound.rowsLoaded || EnvSound.pages) return false;
     const lines: string[] = [];
     for (let i = 0; i < EnvSound.rows.length; i++) {
       lines.push(JSON.stringify(EnvSound.rows[i]));
     }
-    if (!EnvSound.rowsLoaded) return false;
     try {
       AtomicFile.writeText(EnvSound.rowsPath(ctx), lines.length > 0 ? lines.join('\n') + '\n' : '');
       return true;
@@ -446,8 +494,14 @@ export class EnvSound {
       AtomicFile.appendLine(EnvSound.rowsPath(ctx), JSON.stringify(row));
     } catch (_) {
       if (EnvSound.saveRowsDisk(ctx)) return;
-      EnvSound.rowsLoaded = false;
+      EnvSound.clearRows();
       throw new Error('pending_save_failed');
+    }
+    try {
+      EnvSound.pages?.appended(row);
+    } catch (_) {
+      // 原文件已经落盘。下次从它重建，不重试追加同一段。
+      EnvSound.clearRows();
     }
   }
 
@@ -459,13 +513,10 @@ export class EnvSound {
     EnvSound.tinyReady = false;
     EnvSound.inited = true;
     EnvSound.loadSettingsDisk(ctx);
-    EnvSound.rowsLoaded = false;
-    EnvSound.rows = [];
-    EnvSound.rebuildRowIndex();
-    EnvSound.loadRows(ctx);
+    EnvSound.clearRows();
     EnvSound.checkModelFiles(ctx);
     log('env_init', `enabled=${EnvSound.settings.enabled ? 1 : 0},media=${EnvSound.settings.media},` +
-      `rows=${EnvSound.rows.length},model=${EnvSound.modelState}`);
+      `model=${EnvSound.modelState}`);
   }
 
   /** 启动时若已开启，后台确认模型就绪（不阻塞 UI）。 */
@@ -596,7 +647,8 @@ export class EnvSound {
           evidence: { whole: {}, gaps: {}, availableGapSamples: 0, usedGapSamples: 0, gapFailed: true },
           me: false, ms: 0, decodeMs: 0, wholeMs: 0, meMs: 0, gapMs: 0, gapInferMs: 0,
         };
-        EnvSound.finishAnalyze(failRes);
+        EnvSound.analyzeWait.forEach((resolve: (r: WorkerAnalyzeResult) => void) => resolve(failRes));
+        EnvSound.analyzeWait.clear();
       };
       EnvSound.w = w;
       return w;
@@ -624,14 +676,6 @@ export class EnvSound {
     }
   }
 
-  private static finishAnalyze(r: WorkerAnalyzeResult): void {
-    const wait: ((r: WorkerAnalyzeResult) => void) | undefined = EnvSound.analyzeWait;
-    EnvSound.analyzeWait = undefined;
-    if (wait !== undefined) {
-      wait(r);
-    }
-  }
-
   private static onWorkerMessage(msg: WorkerReply): void {
     if (msg === undefined || msg === null) {
       return;
@@ -645,10 +689,14 @@ export class EnvSound {
       EnvSound.tinyReady = msg.tinyReady === true;
       EnvSound.finishPrepare(msg.ok === true, msg.err !== undefined ? msg.err : '');
     } else if (msg.msgType === 'analyze-done') {
+      if (!msg.id) return;
+      const resolve = EnvSound.analyzeWait.get(msg.id);
+      if (!resolve) return;
+      EnvSound.analyzeWait.delete(msg.id);
       if (msg.result !== undefined) {
-        EnvSound.finishAnalyze(msg.result);
+        resolve(msg.result);
       } else {
-        EnvSound.finishAnalyze({
+        resolve({
           ok: false, err: 'bad_worker_reply',
           evidence: { whole: {}, gaps: {}, availableGapSamples: 0, usedGapSamples: 0, gapFailed: true },
           me: false, ms: 0, decodeMs: 0, wholeMs: 0, meMs: 0, gapMs: 0, gapInferMs: 0,
@@ -703,7 +751,7 @@ export class EnvSound {
 
   static findRow(ctx: common.Context, segmentId: string): EnvRow | undefined {
     EnvSound.init(ctx);
-    EnvSound.loadRows(ctx);
+    EnvSound.selectRows(ctx, 0, 0, [segmentId]);
     return EnvSound.rowsLoaded ? EnvSound.bySegment.get(segmentId) : undefined;
   }
 
@@ -715,7 +763,7 @@ export class EnvSound {
     }
   }
 
-  private static analyzeWav(ctx: common.Context, wavPath: string): Promise<WorkerAnalyzeResult> {
+  private static analyzeWav(ctx: common.Context, wavPath: string, reuseAudio: boolean): Promise<WorkerAnalyzeResult> {
     const w: worker.ThreadWorker | undefined = EnvSound.ensureWorker();
     if (w === undefined) {
       const noWorker: WorkerAnalyzeResult = {
@@ -728,40 +776,25 @@ export class EnvSound {
     EnvSound.analyzeSeq += 1;
     const id: string = `${Date.now()}_${EnvSound.analyzeSeq}`;
     return new Promise<WorkerAnalyzeResult>((resolve: (r: WorkerAnalyzeResult) => void) => {
-      // pump 串行调用；若极端并发，等前一个收尾后再发。
-      const send = (): void => {
-        EnvSound.analyzeId = id;
-        EnvSound.analyzeWait = (r: WorkerAnalyzeResult) => {
-          resolve(r);
-        };
-        try {
-          w.postMessage({
-            msgType: 'analyze',
-            id: id,
-            context: ctx,
-            path: wavPath,
-            modelDir: EnvSound.modelDir(ctx),
-            needGaps: EnvSound.settings.tags || EnvSound.settings.specialSounds,
-          });
-        } catch (e) {
-          const postFail: WorkerAnalyzeResult = {
-            ok: false, err: `${e}`,
-            evidence: { whole: {}, gaps: {}, availableGapSamples: 0, usedGapSamples: 0, gapFailed: true },
-            me: false, ms: 0, decodeMs: 0, wholeMs: 0, meMs: 0, gapMs: 0, gapInferMs: 0,
-          };
-          EnvSound.finishAnalyze(postFail);
-        }
-      };
-      if (EnvSound.analyzeWait !== undefined) {
-        const nw: worker.ThreadWorker | undefined = EnvSound.ensureWorker();
-        const noopMsg: Record<string, string> = { 'msgType': 'noop' };
-        if (nw !== undefined) {
-          nw.postMessage(noopMsg);
-        }
-        // 主流程不会并发；兜底稍后发送
-        setTimeout(send, 50);
-      } else {
-        send();
+      // 队列在等待期间可能切换任务，只把结果交给对应的请求。
+      EnvSound.analyzeWait.set(id, resolve);
+      try {
+        w.postMessage({
+          msgType: 'analyze',
+          id: id,
+          context: ctx,
+          path: wavPath,
+          reuseAudio: reuseAudio,
+          modelDir: EnvSound.modelDir(ctx),
+          needGaps: EnvSound.settings.tags || EnvSound.settings.specialSounds,
+        });
+      } catch (e) {
+        EnvSound.analyzeWait.delete(id);
+        resolve({
+          ok: false, err: `${e}`,
+          evidence: { whole: {}, gaps: {}, availableGapSamples: 0, usedGapSamples: 0, gapFailed: true },
+          me: false, ms: 0, decodeMs: 0, wholeMs: 0, meMs: 0, gapMs: 0, gapInferMs: 0,
+        });
       }
     });
   }
@@ -787,7 +820,7 @@ export class EnvSound {
    * - 开关未开、段开始早于开启时刻、重试段、模型未就绪：一律照常转写；
    * - 判定后二次检查最新设置；手机外放为主只标不拦。
    */
-  static async beforeTranscribe(ctx: common.Context, job: PendingJob): Promise<EnvPreResult> {
+  static async beforeTranscribe(ctx: common.Context, job: PendingJob, reuseAudio: boolean = false): Promise<EnvPreResult> {
     if (!Access.canUse(Feature.Environment)) return EnvSound.noopResult();
     EnvSound.init(ctx);
     const existing: EnvRow | undefined = EnvSound.findRow(ctx, job.id);
@@ -826,7 +859,7 @@ export class EnvSound {
       return EnvSound.noopResult();
     }
     const t0: number = Date.now();
-    const res: WorkerAnalyzeResult = await EnvSound.analyzeWav(ctx, job.path);
+    const res: WorkerAnalyzeResult = await EnvSound.analyzeWav(ctx, job.path, reuseAudio);
     if (!res.ok) {
       log('env_analyze_fail', `${job.id}:${res.err}`);
       return EnvSound.noopResult();
@@ -875,7 +908,8 @@ export class EnvSound {
       `skip=${skip ? 1 : 0}:hold=${hold ? 1 : 0}:playback=${playback ? 1 : 0}:${row.elapsedMs}ms:` +
       `decode=${res.decodeMs}:whole=${res.wholeMs}:meMs=${res.meMs}:gap=${res.gapMs}:gapInfer=${res.gapInferMs}:` +
       `gapFail=${res.evidence.gapFailed ? 1 : 0}`);
-    return { skip: skip, hold: hold, verdict: dec.verdict, reason: dec.reason, tags: dec.tags, sounds: dec.sounds };
+    return { skip: skip, hold: hold, verdict: dec.verdict, reason: dec.reason, tags: dec.tags, sounds: dec.sounds,
+      clip: !skip && reuseAudio ? res.clip : undefined };
   }
 
   private static isHeld(r: EnvRow): boolean {
@@ -892,15 +926,17 @@ export class EnvSound {
   /** 整理前过滤：Skippable / NoDigest / 已跳过 的段不进事件与回顾（判断错了的已放行）。 */
   static filterForDigest(ctx: common.Context, rows: TranscriptRow[]): TranscriptRow[] {
     EnvSound.init(ctx);
-    if (EnvSound.rows.length === 0) {
-      return rows;
-    }
+    if (!rows.length) return rows;
+    const ids = rows.map((row: TranscriptRow): string => {
+      if (row.importId || row.playbackDigest === 2) return '';
+      const hash = row.id.indexOf('#');
+      return hash >= 0 ? row.id.substring(0, hash) : row.id;
+    });
+    EnvSound.selectRows(ctx, 0, 0, ids);
+    if (!EnvSound.rows.length) return rows;
     const out: TranscriptRow[] = [];
     for (let i = 0; i < rows.length; i++) {
-      const id: string = rows[i].id;
-      const hash: number = id.indexOf('#');
-      const base: string = hash >= 0 ? id.substring(0, hash) : id;
-      if (!rows[i].importId && EnvSound.segmentHeld(base) && rows[i].playbackDigest !== 2) {
+      if (ids[i] && EnvSound.segmentHeld(ids[i])) {
         continue;
       }
       out.push(rows[i]);
@@ -914,6 +950,7 @@ export class EnvSound {
   static flagged(ctx: common.Context, day: string): EnvFlagged[] {
     EnvSound.init(ctx);
     const b: number[] = dayBounds(day);
+    EnvSound.selectRows(ctx, b[0], b[1]);
     const out: EnvFlagged[] = [];
     for (let i = EnvSound.firstStartingAt(b[0]); i < EnvSound.rows.length; i++) {
       const r: EnvRow = EnvSound.rows[i];
@@ -942,8 +979,9 @@ export class EnvSound {
     let restored: number = 0;
     let wrong: number = 0;
     let savedMs: number = 0;
-    const rows: EnvRow[] = EnvSound.rows;
     const now = Date.now();
+    EnvSound.selectRows(ctx, from, now + 1);
+    const rows: EnvRow[] = EnvSound.rows;
     for (let i = EnvSound.firstStartingAt(from); i < rows.length; i++) {
       const r: EnvRow = rows[i];
       if (r.startAt > now) break;
@@ -967,6 +1005,7 @@ export class EnvSound {
   static hourly(ctx: common.Context, day: string): EnvHourSound[] {
     EnvSound.init(ctx);
     const b: number[] = dayBounds(day);
+    EnvSound.selectRows(ctx, b[0], b[1]);
     // 先按天二分定位有效行并一次性分桶到 24 小时；原实现每小时都全量扫 3.7 万行（24×R），切日会卡 100ms+。
     const byHour: EnvRow[][] = [];
     for (let h = 0; h < 24; h++) {
@@ -1115,6 +1154,7 @@ export class EnvSound {
     cached?: TranscriptRow[]): EventSounds | undefined {
     EnvSound.init(ctx);
     const b: number[] = EnvSound.eventBounds(ctx, day, ev, cached);
+    EnvSound.selectRows(ctx, b[0], b[1]);
     const matches: EnvRow[] = [];
     const first: number = EnvSound.firstRowEndingAfter(b[0]);
     for (let i = first; i < EnvSound.rows.length; i++) {
@@ -1225,8 +1265,9 @@ export class EnvSound {
     EnvSound.init(ctx);
     const hash: number = rowId.indexOf('#');
     const base: string = hash >= 0 ? rowId.substring(0, hash) : rowId;
+    if (!EnvSound.settings.enabled || !EnvSound.settings.showInSummaries) return undefined;
     const hit: EnvRow | undefined = EnvSound.findRow(ctx, base);
-    if (hit === undefined || hit.reportedWrong || !EnvSound.settings.enabled || !EnvSound.settings.showInSummaries) {
+    if (hit === undefined || hit.reportedWrong) {
       return undefined;
     }
     return hit;
@@ -1248,7 +1289,14 @@ export class EnvSound {
     return '';
   }
 
-  private static saveCorrection(ctx: common.Context, row: EnvRow, restore: boolean, wrong: boolean): boolean {
+  private static saveCorrection(ctx: common.Context, target: EnvRow, restore: boolean, wrong: boolean): boolean {
+    let row = target;
+    if (EnvSound.pages) {
+      EnvSound.loadRows(ctx);
+      const full = EnvSound.bySegment.get(target.segmentId);
+      if (!EnvSound.rowsLoaded || !full || full.startAt !== target.startAt) return false;
+      row = full;
+    }
     const restored = row.restored;
     const reported = row.reportedWrong;
     const held = row.hold;
@@ -1257,7 +1305,13 @@ export class EnvSound {
       row.reportedWrong = true;
       row.hold = false;
     }
-    if (EnvSound.saveRowsDisk(ctx)) return true;
+    if (EnvSound.saveRowsDisk(ctx)) {
+      // 补偿入队后中断的任务会立刻复查原来的页对象，不能再次跳过刚恢复的录音。
+      target.restored = row.restored;
+      target.reportedWrong = row.reportedWrong;
+      target.hold = row.hold;
+      return true;
+    }
     row.restored = restored;
     row.reportedWrong = reported;
     row.hold = held;

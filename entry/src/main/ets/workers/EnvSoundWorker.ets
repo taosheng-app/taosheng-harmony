@@ -1,3 +1,4 @@
+import { WorkerAnalyzeResult, EnvEvidence } from '../core/EnvSound';
 /**
  * 环境声音识别 worker（对齐原版 EnvSoundAnalysis / EnvSoundGaps / EnvSoundModel）：
  *  - prepare：直接打开随包 Tiny，失败时准备旧模型；
@@ -12,6 +13,7 @@ import { ErrorEvent, MessageEvents, ThreadWorkerGlobalScope, worker } from '@kit
 import {
   readWaveFromBinary,
 } from 'sherpa_onnx';
+import { WavWindow, DecodedClip } from '../core/WavWindow';
 import { VadNative } from '../core/VadNative';
 import {
   audioTaggingAcceptWaveform,
@@ -30,7 +32,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TinySound, TinyResult, sha256OfBytes } from '../core/TinySound';
 import {
   ENV_MEDIA_KEEP, ENV_RATE, ENV_VERDICT_KEEP, EnvGapResult, EnvSoundRules,
-  EnvSoundSettings, EnvWindow, TinyScene,
+  EnvSoundSettings, EnvWindow,
 } from '../core/EnvSoundRules';
 
 const workerPort: ThreadWorkerGlobalScope = worker.workerPort;
@@ -92,6 +94,7 @@ interface AnalyzeMsg {
   path: string;
   modelDir: string;
   needGaps: boolean;
+  reuseAudio: boolean;
 }
 
 interface SpeakerFile {
@@ -100,13 +103,10 @@ interface SpeakerFile {
   seconds?: number[];
 }
 
-interface Evidence {
-  tiny?: TinyScene;
-  whole: Record<string, number>;
-  gaps: Record<string, number>;
-  availableGapSamples: number;
-  usedGapSamples: number;
-  gapFailed: boolean;
+interface AnalyzeReply {
+  msgType: string;
+  id: string;
+  result: WorkerAnalyzeResult;
 }
 
 const tiny = new TinySound();
@@ -339,7 +339,7 @@ function readFileBytes(path: string): Uint8Array {
   try {
     const st = fileIo.statSync(fp.fd);
     const ab: ArrayBuffer = new ArrayBuffer(st.size);
-    fileIo.readSync(fp.fd, ab);
+    if (fileIo.readSync(fp.fd, ab) !== st.size) throw new Error('录音读取不完整');
     return new Uint8Array(ab);
   } finally {
     fileIo.closeSync(fp);
@@ -587,7 +587,7 @@ function nonSpeechByVad(ctx: Context, samples: Float32Array): number[][] {
   }
 }
 
-function emptyEvidence(): Evidence {
+function emptyEvidence(): EnvEvidence {
   return {
     whole: {}, gaps: {}, availableGapSamples: 0, usedGapSamples: 0, gapFailed: true,
   };
@@ -601,8 +601,12 @@ function onAnalyze(msg: AnalyzeMsg): void {
   let gapExtractMs: number = 0;
   let gapInferMs: number = 0;
   try {
-    const bytes: Uint8Array = readFileBytes(msg.path);
-    const wave: Wave = readWaveFromBinary(bytes);
+    let clip: DecodedClip | undefined = undefined;
+    if (msg.reuseAudio) {
+      try { clip = WavWindow.shortClip(msg.path); } catch (_) { log('env_clip_fallback', 1); }
+    }
+    const wave: Wave = clip ? { samples: new Float32Array(clip.pcm), sampleRate: ENV_RATE } :
+      readWaveFromBinary(readFileBytes(msg.path));
     decodeMs = Date.now() - t0;
     if (wave === undefined || wave.samples === undefined || wave.samples.length === 0) {
       throw new Error('空音频');
@@ -679,10 +683,11 @@ function onAnalyze(msg: AnalyzeMsg): void {
     log('env_analyze_steps', `tiny=${result ? 1 : 0}:decode=${decodeMs}:whole=${wholeMs}:me=${meMs}:gapExtract=${gapExtractMs}:` +
       `gapInfer=${gapInferMs}:avail=${available}:used=${used}:gapFail=${gapFailed ? 1 : 0}:meHit=${me ? 1 : 0}:` +
       `samples=${pcm.length}:total=${totalMs}`);
-    workerPort.postMessage({
+    const reply: AnalyzeReply = {
       msgType: 'analyze-done',
       id: msg.id,
       result: {
+        clip: clip,
         ok: true,
         err: '',
         evidence: {
@@ -692,7 +697,7 @@ function onAnalyze(msg: AnalyzeMsg): void {
           availableGapSamples: available,
           usedGapSamples: used,
           gapFailed: gapFailed,
-        } as Evidence,
+        } as EnvEvidence,
         durationMs: Math.round(pcm.length * 1000 / ENV_RATE),
         me: me,
         ms: totalMs,
@@ -701,8 +706,18 @@ function onAnalyze(msg: AnalyzeMsg): void {
         meMs: meMs,
         gapMs: gapExtractMs,
         gapInferMs: gapInferMs,
-      },
-    });
+      } as WorkerAnalyzeResult,
+    };
+    if (clip) {
+      try {
+        workerPort.postMessage(reply, [clip.pcm]);
+        return;
+      } catch (_) {
+        reply.result.clip = undefined;
+        log('env_clip_transfer_fallback', 1);
+      }
+    }
+    workerPort.postMessage(reply);
   } catch (e) {
     const err: string = `${e}`;
     log('env_analyze_error', `${msg.id}:${err}`);

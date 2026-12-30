@@ -3,15 +3,28 @@ import { fileIo } from '@kit.CoreFileKit';
 const RATE: number = 16000;
 const BLOCK_BYTES: number = 65536;
 const CACHE_FRAMES: number = RATE * 48;
+const SHARE_FRAMES: number = RATE * 30;
+
+/** 仅供同一次本地识别在工作线程之间转移，不写入队列或识别结果。 */
+export interface DecodedClip {
+  path: string;
+  stamp: string;
+  pcm: ArrayBuffer;
+}
+
+function fileStamp(st: fileIo.Stat): string {
+  return `${st.ino}:${st.mtimeNs ?? st.mtime}:${st.size}`;
+}
 
 /** 一个任务只开一次文件。所有偏移都是相对于原始采样时钟，重叠与 CPU 回退不重置相位。 */
 export class WavWindow {
   length: number = 0;
   durMs: number = 0;
-  private file: fileIo.File;
-  private size: number;
-  private raw: ArrayBuffer;
-  private view: DataView;
+  private file?: fileIo.File;
+  private stamp: string = '';
+  private size: number = 0;
+  private raw: ArrayBuffer = new ArrayBuffer(0);
+  private view: DataView = new DataView(this.raw);
   private base: number = -1;
   private valid: number = 0;
   private channels: number = 1;
@@ -21,10 +34,32 @@ export class WavWindow {
   private cached?: Float32Array;
   private scratch: Float32Array = new Float32Array(0);
 
-  constructor(path: string) {
+  /** 只在普通短录音上尝试。其它格式仍由原来的环境音解码器处理。 */
+  static shortClip(path: string): DecodedClip | undefined {
+    if (fileIo.statSync(path).size > 44 + SHARE_FRAMES * 2) return undefined;
+    const wav = new WavWindow(path);
+    try {
+      const pcm = wav.speakerBuffer();
+      if (pcm) return { path: path, stamp: wav.stamp, pcm: pcm };
+      return undefined;
+    } finally {
+      wav.close();
+    }
+  }
+
+  constructor(path: string, clip?: DecodedClip) {
+    if (clip && clip.path === path && clip.pcm.byteLength > 0 && clip.pcm.byteLength % 4 === 0 &&
+      clip.pcm.byteLength <= SHARE_FRAMES * 4 && clip.stamp === fileStamp(fileIo.statSync(path))) {
+      this.cached = new Float32Array(clip.pcm);
+      this.length = this.cached.length;
+      this.durMs = Math.round(this.length * 1000 / RATE);
+      return;
+    }
     this.file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
     try {
-      this.size = fileIo.statSync(this.file.fd).size;
+      const st = fileIo.statSync(this.file.fd);
+      this.size = st.size;
+      this.stamp = fileStamp(st);
       if (this.size < 44) throw new Error('WAV 文件过短');
       this.raw = new ArrayBuffer(Math.min(BLOCK_BYTES, this.size));
       this.view = new DataView(this.raw);
@@ -37,12 +72,13 @@ export class WavWindow {
   }
 
   close(): void {
-    fileIo.closeSync(this.file);
+    if (this.file) fileIo.closeSync(this.file);
+    this.file = undefined;
   }
 
   private at(offset: number, length: number): number {
     if (this.base >= 0 && offset >= this.base && offset + length <= this.base + this.valid) return offset - this.base;
-    if (offset < 0 || offset + length > this.size) throw new Error('WAV 数据越界');
+    if (!this.file || offset < 0 || offset + length > this.size) throw new Error('WAV 数据越界');
     const count = Math.min(this.raw.byteLength, this.size - offset);
     if (fileIo.lseek(this.file.fd, offset, fileIo.WhenceType.SEEK_SET) !== offset ||
       fileIo.readSync(this.file.fd, this.raw, { length: count }) !== count) {
@@ -89,7 +125,7 @@ export class WavWindow {
 
   /** 已经解码的本机短录音。调用方仅在完成所有分块与回退后转移所有权。 */
   speakerBuffer(): ArrayBuffer | undefined {
-    if (this.rate !== RATE || this.channels !== 1 || this.length > RATE * 30) return undefined;
+    if (this.rate !== RATE || this.channels !== 1 || this.length > SHARE_FRAMES) return undefined;
     return this.cached?.buffer as ArrayBuffer | undefined;
   }
 

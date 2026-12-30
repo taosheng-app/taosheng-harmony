@@ -1,4 +1,4 @@
-import { WavWindow } from '../core/WavWindow';
+import { WavWindow, DecodedClip } from '../core/WavWindow';
 import { cpuLimit } from '../core/AsrBudget';
 import { groupReady } from '../core/NpuFiles';
 import { Modules, Part } from '../core/modules/Modules';
@@ -44,6 +44,7 @@ interface JobMsg {
   capturing?: boolean;
   autoThreads?: boolean;
   shareAudio?: boolean;
+  clip?: DecodedClip;
   constrained?: boolean;
 }
 
@@ -477,7 +478,7 @@ function onTranscribe(msg: JobMsg): void {
   const t0 = Date.now();
   let wav: WavWindow | undefined = undefined;
   try {
-    wav = new WavWindow(msg.path);
+    wav = new WavWindow(msg.path, msg.clip);
     const strict = initNpuFlags.split(',').includes('strictnpu');
     let npu = workerContext !== undefined && npuEligible() && (strict || t0 >= retryNpuAt) && ensureNpu(workerContext);
     if (!npu && strict) {

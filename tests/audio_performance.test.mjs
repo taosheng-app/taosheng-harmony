@@ -158,3 +158,17 @@ test('普通录音不读声纹库，连续间隙分析复用检测器，空闲�
   timer()
   assert.equal(released,1)
 })
+
+test('两个环境音请求按各自编号接收采样，迟到的响应不串段',async()=>{
+  const requests=[]
+  const {EnvSound:e}=arkts('core/EnvSound',['EnvSound'],{EnvSoundRules:{defaultSettings:()=>({})}})
+  e.ensureWorker=()=>({postMessage:msg=>requests.push(msg)})
+  const a=e.analyzeWav({},'a.wav',true), b=e.analyzeWav({},'b.wav',false)
+  assert.deepEqual(requests.map(m=>m.reuseAudio),[true,false])
+  const reply=(id,path)=>e.onWorkerMessage({msgType:'analyze-done',id,result:{clip:{path}}})
+  reply(requests[1].id,'b.wav')
+  reply(requests[1].id,'stale.wav')
+  reply(requests[0].id,'a.wav')
+  assert.deepEqual([(await a).clip.path,(await b).clip.path],['a.wav','b.wav'])
+  assert.equal(e.analyzeWait.size,0)
+})

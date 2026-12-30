@@ -64,3 +64,24 @@ test('双声道、非整数重采样相位与重叠区一致，短读报错并�
   assert.throws(()=>new WavWindow('audio'),/读取不完整/)
   assert.equal(stats.closes,2)
 })
+
+test('短录音在环境音与本地转写之间直接移交，文件变化、长录音和多声道回到文件',()=>{
+  const {WavWindow,expected,stats}=source(4)
+  const clip=WavWindow.shortClip('audio')
+  const received=structuredClone(clip,{transfer:[clip.pcm]})
+  assert.equal(clip.pcm.byteLength,0)
+  const reused=new WavWindow('audio',received)
+  assert.equal(reused.durMs,4000)
+  assert.equal(reused.speakerBuffer(),received.pcm)
+  assert.equal(reused.read(700,16200)[235],expected(935))
+  reused.close()
+  assert.equal(stats.closes,1)
+  for(const bad of [clip,{...received,path:'other'},{...received,stamp:'stale'}]){
+    const fresh=new WavWindow('audio',bad)
+    assert.notEqual(fresh.speakerBuffer(),received.pcm)
+    fresh.close()
+  }
+  assert.equal(stats.closes,4)
+  assert.equal(source(31).WavWindow.shortClip('audio'),undefined)
+  assert.equal(source(3,16000,2).WavWindow.shortClip('audio'),undefined)
+})

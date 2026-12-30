@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { arkts } from './arkts.mjs'
 
 // 驱动与模型是替身，工作线程、样音解析、分块和 CPU 回退走实际代码。
-function issue({ cache, shareAudio = false, rejectAudio = false, deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
+function issue({ cache, clip, shareAudio = false, rejectAudio = false, deferShort = false, seconds = 0.1, failAt = 0, loud = false, autoThreads = false, capturing = false,
   attempts = 1, bundled = false, brokenBase = false, compact = false, shortReady = false, throws = false, flags = '', supported = true, missing = false, reject = '', fail = false, tier = 15, lang = 'auto' } = {}) {
   const sent = [], calls = []
   const port = { postMessage(m, transfer) {
@@ -12,7 +12,7 @@ function issue({ cache, shareAudio = false, rejectAudio = false, deferShort = fa
   } }
   const bytes = Buffer.alloc(44 + seconds * 32000)
   if (loud) bytes.fill(32, 44)
-  let cursor = 0
+  let cursor = 0, opens = 0
   let npuCalls = 0
   const views = [], cpuLengths = []
   let now = 100000
@@ -57,12 +57,12 @@ function issue({ cache, shareAudio = false, rejectAudio = false, deferShort = fa
     },
     fileIo: {
       statSync(name) {
-        if (name === 'wav' || name === 3) return { size: bytes.length }
+        if (name === 'wav' || name === 3) return { size: bytes.length, ino: 4, mtimeNs: 123 }
         throw Error('unexpected file access')
       },
       accessSync: name => !missing && !name.includes('om128'),
       mkdirSync() {}, listFileSync: () => [],
-      OpenMode: { READ_ONLY: 1 }, openSync: () => ({ fd: 3 }),
+      OpenMode: { READ_ONLY: 1 }, openSync: () => { opens++; return { fd: 3 } },
       WhenceType: {SEEK_SET:0}, lseek(fd,offset){cursor=offset;return cursor},
       readSync(fd, buf, {length}) { new Uint8Array(buf).set(bytes.subarray(cursor,cursor+length)); return length }, closeSync() {}
     }
@@ -89,11 +89,11 @@ function issue({ cache, shareAudio = false, rejectAudio = false, deferShort = fa
   if (cache) port.onmessage({ data: { msgType: 'trimShort', constrained: cache.warning } })
   for (let i = 0; i < attempts; ++i) {
     if (i === 3 || cache?.gap === i) now += 61000
-    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing, shareAudio,
+    port.onmessage({ data: { msgType: 'transcribe', id: i + 1, path: 'wav', autoThreads, capturing, shareAudio, clip,
       constrained: cache?.warningAt === i + 1 } })
     if (sent.at(-1).resumeShort) port.onmessage({ data: { msgType: 'resumeShort' } })
   }
-  return { calls, views, cpuLengths, result: sent.at(-1) }
+  return { calls, views, cpuLengths, opens, result: sent.at(-1) }
 }
 
 const flags = 'nocompat,par,strictnpu'
@@ -306,5 +306,18 @@ test('分人按需接收本段音频，超限或转移失败仍交付原转写',
     assert.equal(r.ok,true)
     assert.equal(r.audio,undefined)
     assert.ok(r.text)
+  }
+})
+
+test('本地转写复用同一份环境声采样，NPU 失败转 CPU 后仍交给分人，文件被替换就重读',()=>{
+  for(const stale of [false,true]){
+    const pcm=new Float32Array(64000).fill(0.375).buffer
+    const clip={pcm,path:'wav',stamp:stale?'4:122:128044':'4:123:128044'}
+    const {opens,result,cpuLengths}=issue({clip,fail:true,seconds:4,loud:true,shareAudio:true})
+    assert.equal(result.ok,true)
+    assert.equal(result.provider,'cpu')
+    assert.equal(opens,stale?1:0)
+    assert.deepEqual(cpuLengths,[64000])
+    assert.equal(new Float32Array(result.audio)[0],stale?0x2020/32768:0.375)
   }
 })

@@ -40,6 +40,7 @@ import { ShortLines } from '../core/ShortLines';
 import { AsrResult, AsrSegment } from '../core/CloudAsr';
 import { AsrRouter } from '../core/AsrRouter';
 import { cannScale, cannRealAlign, cannDyn1 } from 'libtaoaac.so';
+import { DecodedClip } from '../core/WavWindow';
 import { LocalAsr, LocalAsrOptions } from '../core/LocalAsr';
 import { signalTime, futureTime } from '../core/WallClock';
 import { AsrSchedule, ASR_GATE_OK, ASR_GATE_WAIT, ASR_GATE_WIFI } from '../core/AsrSchedule';
@@ -4760,6 +4761,7 @@ export struct RecordView {
     const now = Date.now();
     const manual = Runtime.asrForceRunOnce;
     const eligible = (provider: string, item: PendingJob): boolean => this.recovery.canSelect(provider, item, now);
+    let clip: DecodedClip | undefined = undefined;
     // #239 环境声音：转写前逐段判定（不影响正常说话；只有开关打开且模型就绪才分析）。
     // 疑似影视且设为「不转写」→ 保留录音、移出转写队列并落 EnvSound 记录；其余照常转写。
     while (this.pending.length > 0) {
@@ -4779,7 +4781,7 @@ export struct RecordView {
       if (checking.importId || checking.cardKind) {
         break;
       }
-      const pre = await EnvSound.beforeTranscribe(ctx, checking);
+      const pre = await EnvSound.beforeTranscribe(ctx, checking, AsrRouter.isLocal(checking.source));
       if (!SegmentStore.database?.has(ctx, checking)) {
         if (!this.reloadWindow(ctx)) throw new Error('pending_read_failed');
         continue;
@@ -4794,6 +4796,7 @@ export struct RecordView {
       }
       // 仅对刚完成环境分析的录音继续转写。新插入的录音需要自己的判定。
       if (AsrQueue.indexOf(this.pending, checking) === 0) {
+        clip = pre.clip;
         break;
       }
     }
@@ -4837,7 +4840,8 @@ export struct RecordView {
     const share = AppFlags.separateSpeakers && !clipPolicy(job.path).digest;
     const outcome = await this.recovery.run(ctx, job, source, gate === ASR_GATE_WIFI, idle,
       (): boolean => this.pumpTimer !== -1 && SegmentStore.database?.has(ctx, job) === true,
-      share ? (data: ArrayBuffer): void => { audio = data; } : undefined);
+      { clip: source === 'local' && clip?.path === job.path ? clip : undefined,
+        onAudio: share ? (data: ArrayBuffer): void => { audio = data; } : undefined });
     if (!outcome.result) {
       this.asrStatus = outcome.waiting ?? UiLanguage.text($r('app.string.ui_ar_deferred'));
       Runtime.asrRunning = false;

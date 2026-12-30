@@ -1,7 +1,8 @@
+import { DecodedClip } from './WavWindow';
 import { MediaBudget } from './MediaBudget';
 /**
  * 本地离线转写客户端（对齐原版 TranscribeSource.Local 链路）：
- * - 主线程只发 WAV 路径与收结果，模型加载/解码都在 LocalAsrWorker；
+ * - 主线程发送 WAV 路径和可选的短句缓冲，模型加载/解码都在 LocalAsrWorker；
  * - 模型档位跟随 Runtime.tier（type14 paraformer-small / type15 SenseVoice），语言跟随 AppFlags.localLang；
  * - 同一配置复用常驻 worker，配置改变后下次转写自动重建；CPU 档安静 6 分钟后释放内存（UI 承诺一致），
  *   NPU 通用图通常常驻，空闲且占用高时单独回收短句图；
@@ -63,6 +64,7 @@ interface LocalWaiter {
 }
 
 export interface LocalAsrOptions {
+  clip?: DecodedClip;
   onAudio?: (audio: ArrayBuffer) => void;
   selfTest?: boolean;
   tier?: number;
@@ -323,7 +325,7 @@ export class LocalAsr {
     const selfTest: boolean = opts?.selfTest === true;
     const task: Promise<AsrResult> = LocalAsr.scheduled.then((): Promise<AsrResult> => {
       MediaBudget.beginDecode();
-      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest, opts?.onAudio).finally(() => {
+      return LocalAsr.decode(ctx, path, tier, language, locale, selfTest, opts).finally(() => {
         MediaBudget.endDecode();
       });
     });
@@ -332,7 +334,7 @@ export class LocalAsr {
   }
 
   private static async decode(ctx: common.Context, path: string, tier: number, lang: string,
-    locale: string, selfTest: boolean, onAudio?: (audio: ArrayBuffer) => void): Promise<AsrResult> {
+    locale: string, selfTest: boolean, opts?: LocalAsrOptions): Promise<AsrResult> {
     const t0: number = Date.now();
     const out: AsrResult = {
       ok: false, text: '', segments: [], durationMs: 0, httpCode: 0, err: '', elapsedMs: 0,
@@ -383,8 +385,20 @@ export class LocalAsr {
         resolve(r);
       }, timeoutMs);
       LocalAsr.waiters.push({ id: id, resolve: resolve, timer: timer });
+      const clip = opts?.clip;
+      const constrained = MediaBudget.constrained();
+      const shareAudio = opts?.onAudio !== undefined;
+      if (clip && clip.path === path && clip.pcm.byteLength > 0) {
+        try {
+          w.postMessage({ msgType: 'transcribe', id: id, path: path, capturing: capturing, clip: clip,
+            autoThreads: Runtime.autoAsrThreads, constrained: constrained, shareAudio: shareAudio }, [clip.pcm]);
+          return;
+        } catch (_) {
+          log('local_asr_clip_fallback', id);
+        }
+      }
       w.postMessage({ msgType: 'transcribe', id: id, path: path, capturing: capturing,
-        autoThreads: Runtime.autoAsrThreads, constrained: MediaBudget.constrained(), shareAudio: onAudio !== undefined });
+        autoThreads: Runtime.autoAsrThreads, constrained: constrained, shareAudio: shareAudio });
     });
     out.elapsedMs = Date.now() - t0;
     if (!res.ok) {
@@ -392,7 +406,7 @@ export class LocalAsr {
       log('local_asr_result', `${path.split('/').pop()}:0:${out.elapsedMs}ms:${out.err}`);
       return out;
     }
-    if (res.audio && onAudio) onAudio(res.audio);
+    if (res.audio && opts?.onAudio) opts.onAudio(res.audio);
     out.localBackend = res.provider !== undefined ? res.provider.toUpperCase() : '';
     if (res.durMs > 0) {
       out.durationMs = res.durMs;
