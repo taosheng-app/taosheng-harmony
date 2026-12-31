@@ -2016,12 +2016,12 @@ export struct SettingsView {
   }
 
   /** #190 刷新睡眠时段 UI：自动档展示最近两周作息学习值（记满 7 晚前 fallback 20:00–12:00）。 */
-  private refreshNightWindowUi(ctx: common.UIAbilityContext): void {
-    NightAuto.refresh(ctx);
+  private async refreshNightWindowUi(ctx: common.UIAbilityContext): Promise<void> {
     this.autoSleepOn = AppFlags.autoSleep;
     this.nightAuto = AppFlags.nightAuto;
     this.nightStartText = NightWindow.clock(AppFlags.nightStartMin);
     this.nightEndText = NightWindow.clock(AppFlags.nightEndMin);
+    await NightAuto.refresh(ctx);
     const cur: SleepWindow = NightAuto.currentWindow();
     this.nightWindowHint = `${this.nightAuto ? '自动' : '自己设'} · ${NightWindow.label(cur.startMinute, cur.endMinute)}`;
     const n: number = NightAuto.sampleCount();

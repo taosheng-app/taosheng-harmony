@@ -87,18 +87,26 @@ export class TodoReminder {
   }
 
   /** 返回本次新提醒的条数，便于页面显示。 */
-  static async check(ctx: common.UIAbilityContext): Promise<number> {
+  static async check(ctx: common.UIAbilityContext, snapshot?: TodoItem[]): Promise<number> {
     const now: number = Date.now();
     let todos: TodoItem[] = [];
     try {
-      todos = MemoryStore.listTodos(ctx, false);
+      todos = snapshot ?? MemoryStore.listTodos(ctx, false);
     } catch (e) {
       return 0;
     }
     // 与到点引擎共用去重键：同一条待办已被 lead/eve/strong 提醒过，这里就不重复发，
     // 避免"到点横幅 + 已到期汇总"两条通知同时打到用户脸上。
-    const engineSent: string[] = TodoReminder.loadEngineSent(ctx);
+    const covered = new Set<string>();
+    for (const entry of TodoReminder.loadEngineSent(ctx)) {
+      // 原话生成的 id 自身可能含有 |，只去掉类型和提前量。
+      if (entry.startsWith('strong|')) covered.add(entry.substring(7));
+      else if (entry.startsWith('lead|') || entry.startsWith('eve|')) {
+        covered.add(entry.substring(entry.indexOf('|') + 1, entry.lastIndexOf('|')));
+      }
+    }
     const sent: string[] = TodoReminder.loadSent(ctx);
+    const known = new Set<string>(sent);
     const fresh: TodoItem[] = [];
     for (let i = 0; i < todos.length; i++) {
       const it: TodoItem = todos[i];
@@ -110,11 +118,7 @@ export class TodoReminder {
         continue;
       }
       const key: string = `${it.id}|${it.due.trim()}`;
-      const trimmed: string = it.due.trim();
-      const coveredByEngine: boolean = engineSent.some((k: string) =>
-        (k.startsWith(`strong|${it.id}|`) || k.startsWith(`lead|${it.id}|`) || k.startsWith(`eve|${it.id}|`)) &&
-          k.indexOf(trimmed) >= 0);
-      if (!sent.includes(key) && !coveredByEngine) {
+      if (!known.has(key) && !covered.has(key)) {
         fresh.push(it);
       }
     }

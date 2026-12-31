@@ -630,9 +630,12 @@ export class NightTrend {
   }
 
   static loadOverrides(ctx: common.Context): Record<string, NightOverride> {
+    return NightTrend.readOverrides(NightTrend.overridesPath(ctx));
+  }
+
+  static readOverrides(p: string, strict: boolean = false): Record<string, NightOverride> {
     const out: Record<string, NightOverride> = {};
     try {
-      const p: string = NightTrend.overridesPath(ctx);
       if (!fileIo.accessSync(p)) {
         return out;
       }
@@ -650,6 +653,7 @@ export class NightTrend {
         }
       }
     } catch (e) {
+      if (strict) throw new Error('night_times_unavailable');
       hilog.error(DOMAIN, TAG, '[TAOSHENG] night_times_read_error=%{public}s', `${e}`);
     }
     return out;

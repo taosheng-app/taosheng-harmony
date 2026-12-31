@@ -1,3 +1,4 @@
+import { wavDuration } from './WavDuration';
 import { PendingDatabase, JOB_PAGE } from './PendingDatabase';
 /**
  * 人声段落盘与转写结果落盘。
@@ -355,37 +356,7 @@ export class SegmentStore {
 
   /** 读 WAV 头算时长：优先 dataSize/byteRate；头不可读时按本应用固定 PCM16 单声道 16k 用文件大小兜底。 */
   static readWavDurationMs(path: string): number {
-    let fd: number = -1;
-    try {
-      const st = fileIo.statSync(path);
-      if (st.size <= 44) {
-        return 0;
-      }
-      fd = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY).fd;
-      const headLen: number = 44;
-      const buf: ArrayBuffer = new ArrayBuffer(headLen);
-      const read: number = fileIo.readSync(fd, buf);
-      fileIo.closeSync(fd);
-      fd = -1;
-      if (read >= 44) {
-        const v: DataView = new DataView(buf);
-        // 本应用写出的是标准 44 字节 PCM 头：28=byteRate，40=data chunk 字节数（小端）。
-        const byteRate: number = v.getUint32(28, true);
-        const dataSize: number = v.getUint32(40, true);
-        if (byteRate > 0 && dataSize > 0) {
-          return Math.round(dataSize * 1000 / byteRate);
-        }
-      }
-      return Math.round((st.size - 44) * 1000 / (SAMPLE_RATE * 2));
-    } catch (e) {
-      if (fd >= 0) {
-        try {
-          fileIo.closeSync(fd);
-        } catch (e2) {
-        }
-      }
-      return 0;
-    }
+    return wavDuration(path);
   }
 
   /** 临时 WAV（按 turn 切片重转用），落在 files/tmp_diar/ 下，用完即删。 */

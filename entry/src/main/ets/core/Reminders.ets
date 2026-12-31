@@ -243,10 +243,10 @@ export class Reminders {
    * 与待办状态对齐：该有的排上，不该有的取消。返回本次新增条数。
    * 调用时机：App 启动、回前台、接受/编辑/完成/删除待办、改提醒设置。
    */
-  static async sync(ctx: common.UIAbilityContext): Promise<number> {
+  static async sync(ctx: common.UIAbilityContext, snapshot?: TodoItem[]): Promise<number> {
     try {
       const now: number = Date.now();
-      const todos: TodoItem[] = MemoryStore.listTodos(ctx, false);
+      const todos: TodoItem[] = snapshot ?? MemoryStore.listTodos(ctx, false);
       const want: Plan[] = Reminders.window(Reminders.plans(todos, now));
       const live: number = await Reminders.count();
       log('reminder_live_before', `${live}:want=${want.length}`);

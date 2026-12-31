@@ -4,8 +4,8 @@
     // 本地构建时请用 DevEco Studio 为本 bundleName 生成自己的调试签名。
     "bundleName": "app.resound.hmos",
     "vendor": "TaoSheng Contributors",
-    "versionCode": 1000001,
-    "versionName": "0.1.1",
+    "versionCode": 1000002,
+    "versionName": "0.1.2",
     "icon": "$media:app_icon",
     "label": "$string:app_name"
   }

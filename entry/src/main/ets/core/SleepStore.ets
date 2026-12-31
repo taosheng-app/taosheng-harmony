@@ -114,6 +114,7 @@ export function sleepDay(ms: number): string {
 }
 
 export class SleepStore {
+  static revision: number = 0;
   static root(ctx: common.Context): string {
     const p: string = `${ctx.filesDir}/sleep`;
     if (!fileIo.accessSync(p)) {
@@ -139,6 +140,7 @@ export class SleepStore {
       // #313 原子写：先写 meta.json.tmp + fsync，再切换正式文件；闪退不会把整夜 meta 截成半截 JSON。
       const p: string = `${SleepStore.dir(ctx, s.id)}/meta.json`;
       AtomicFile.writeText(p, JSON.stringify(s));
+      SleepStore.revision++;
     } catch (e) {
       const err = e as BusinessError;
       log('sleep_meta_save_error', `${err.code}:${err.message}`);
@@ -241,6 +243,22 @@ export class SleepStore {
     SleepStore.appendLine(ctx, `${SleepStore.root(ctx)}/auto.log`, key, value);
   }
 
+  static fillBreaks(s: SleepSession): void {
+    // 旧版 recount 在标注后重算 summary 时丢了 snoreBreaks（事件还在带片段），
+    // 读盘时按事件回填，保证趋势/周报/医生页/中断提醒对旧夜也一致。
+    if (s.summary !== undefined && s.summary.snoreBreaks === undefined && s.events !== undefined) {
+      let breaks: number = 0;
+      for (let i = 0; i < s.events.length; i++) {
+        if (s.events[i].kind === 'snore_break') {
+          breaks += 1;
+        }
+      }
+      if (breaks > 0) {
+        s.summary.snoreBreaks = breaks;
+      }
+    }
+  }
+
   static load(ctx: common.Context, id: string): SleepSession | undefined {
     try {
       const p: string = `${SleepStore.dir(ctx, id)}/meta.json`;
@@ -265,19 +283,7 @@ export class SleepStore {
         SleepStore.save(ctx, s);
         log('sleep_events_after_wake_trim', `${s.id}:${dropped}:${s.events?.length ?? 0}`);
       }
-      // 旧版 recount 在标注后重算 summary 时丢了 snoreBreaks（事件还在带片段），
-      // 读盘时按事件回填，保证趋势/周报/医生页/中断提醒对旧夜也一致。
-      if (s.summary !== undefined && s.summary.snoreBreaks === undefined && s.events !== undefined) {
-        let breaks: number = 0;
-        for (let i = 0; i < s.events.length; i++) {
-          if (s.events[i].kind === 'snore_break') {
-            breaks += 1;
-          }
-        }
-        if (breaks > 0) {
-          s.summary.snoreBreaks = breaks;
-        }
-      }
+      SleepStore.fillBreaks(s);
       return s;
     } catch (e) {
       log('sleep_meta_load_error', `${e}`);
@@ -349,6 +355,7 @@ export class SleepStore {
         }
       }
       fileIo.rmdirSync(dir);
+      SleepStore.revision++;
       log('sleep_removed', s.id);
     } catch (e) {
       log('sleep_remove_error', `${e}`);

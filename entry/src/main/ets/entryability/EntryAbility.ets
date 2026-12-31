@@ -1,3 +1,4 @@
+import { Resume } from '../core/Resume';
 import { MediaBudget } from '../core/MediaBudget';
 import { LocalAsr } from '../core/LocalAsr';
 import { SegmentStore } from '../core/SegmentStore';
@@ -27,7 +28,7 @@ import { CrashLog } from '../core/CrashLog';
 import { CaptureMark } from '../core/CaptureMark';
 import { Player } from '../core/Player';
 import { Sched } from '../core/Sched';
-import { MemoryStore } from '../core/MemoryStore';
+import { MemoryStore, TodoItem } from '../core/MemoryStore';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { AppFlags, Settings } from '../core/Settings';
 import { Retention } from '../core/Retention';
@@ -403,6 +404,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    Resume.stop();
     try { ClawService.shutdown(); } catch (_) {}
     try { AgentLink.shutdown(); } catch (_) {}
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onDestroy');
@@ -528,7 +530,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onForeground(): void {
-    // Ability has brought to foreground
+    Resume.start();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
     B7Link.setState('foreground');
     AppStorage.setOrCreate<boolean>('appForeground', true);
@@ -573,29 +575,10 @@ export default class EntryAbility extends UIAbility {
     }).catch((e: Error) => {
       log('notif_check_error', e.message);
     });
-    Reminders.sync(this.context).then((n: number) => {
-
-      log('reminder_fg_sync', n);
-      PhoneCalendar.syncStrong(this.context, false,
-        Reminders.cooling(this.context)).then((sr: StrongCalendarSync) => {
-        if (sr.wanted > 0 || sr.added > 0 || sr.removed > 0 || sr.error !== '') {
-          log('strong_calendar_fg', `active=${sr.active ? 1 : 0}:wanted=${sr.wanted}:linked=${sr.linked}` +
-            `:perm=${sr.permission ? 1 : 0}:add=${sr.added}:del=${sr.removed}:err=${sr.error}`);
-        }
-      }).catch((e: Error) => {
-        log('strong_calendar_fg_error', e.message);
-      });
-    }).catch((e: Error) => {
-      log('reminder_fg_sync_error', e.message);
-    });
-    TodoReminder.check(this.context).then((n: number) => {
-
-      if (n > 0) {
-        log('todo_reminder_fg', n);
-      }
-    }).catch((e: Error) => {
-      log('todo_reminder_fg_error', e.message);
-    });
+    // 通知和到期检查不占用恢复页的第一次绘制。
+    setTimeout(() => {
+      this.refreshReminders();
+    }, 160);
     // 到点任务（夜报出稿/推送）的冷启动兜底。延后 3 秒：首帧和会话扫描先跑完，
     // 别让“每周一次”的检查挤在打开 App 的那一帧上（#84 就是首帧卡顿）。
     setTimeout(() => {
@@ -624,20 +607,48 @@ export default class EntryAbility extends UIAbility {
     }, 6000);
     // 历史数据清理：同一段原文因措辞漂移堆出来的重复待办，收成一条（幂等，第二次跑就是 0）。
     setTimeout(() => {
-      try {
-        const note: string = MemoryStore.dedupByRow(this.context);
-        if (note !== '0:0') {
-          log('todo_dedup_row_boot', note);
-        }
-      } catch (e) {
-        log('todo_dedup_row_error', `${e}`);
-      }
+      MemoryStore.dedupByRow(this.context).catch(() => {
+        log('todo_dedup_row_error', 1);
+      });
     }, 5000);
     });
   }
 
+  private refreshReminders(): void {
+    const started = Date.now();
+    let todos: TodoItem[];
+    try {
+      todos = MemoryStore.listTodos(this.context, false, true);
+    } catch (_) {
+      log('reminder_fg_unavailable', 1);
+      return;
+    }
+    Reminders.sync(this.context, todos).then((n: number) => {
+      log('reminder_fg_sync', n);
+      PhoneCalendar.syncStrong(this.context, false,
+        Reminders.cooling(this.context)).then((sr: StrongCalendarSync) => {
+        if (sr.wanted > 0 || sr.added > 0 || sr.removed > 0 || sr.error !== '') {
+          log('strong_calendar_fg', `active=${sr.active ? 1 : 0}:wanted=${sr.wanted}:linked=${sr.linked}` +
+            `:perm=${sr.permission ? 1 : 0}:add=${sr.added}:del=${sr.removed}:err=${sr.error}`);
+        }
+      }).catch((e: Error) => {
+        log('strong_calendar_fg_error', e.message);
+      });
+    }).catch((e: Error) => {
+      log('reminder_fg_sync_error', e.message);
+    });
+    TodoReminder.check(this.context, todos).then((n: number) => {
+      if (n > 0) {
+        log('todo_reminder_fg', n);
+      }
+    }).catch((e: Error) => {
+      log('todo_reminder_fg_error', e.message);
+    });
+    Resume.mark('提醒准备', Date.now() - started);
+  }
+
   onBackground(): void {
-    // Ability has back to background
+    Resume.stop();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
     B7Link.setState('background');
     AppStorage.setOrCreate<boolean>('appForeground', false);

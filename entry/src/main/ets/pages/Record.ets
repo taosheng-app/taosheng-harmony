@@ -94,6 +94,8 @@ import { Runtime } from '../core/Runtime';
 import { Settings, AppFlags } from '../core/Settings';
 import { Sched } from '../core/Sched';
 import { NightWindow, SleepWindow } from '../core/NightWindow';
+import { Resume, homeVersion } from '../core/Resume';
+import { SpeechIndex } from '../core/HistoryTasks';
 import { NightAuto } from '../core/NightAuto';
 import { NightSchedule } from '../core/NightSchedule';
 import { SleepTracker, MAX_NIGHT_MS } from '../core/SleepTracker';
@@ -741,6 +743,12 @@ export struct RecordView {
   private recentAtBuf: number[] = [0, 0, 0];
   /** 卡面底部数据胶囊：同样 60 秒算一次（今日时长/段数要扫当天转写，不能跟 2 秒 tick 走）。 */
   private statAt: number = 0;
+  private statBusy: boolean = false;
+  private statDay: string = '';
+  private speechIndex: SpeechIndex = new SpeechIndex();
+  private resumeSeq: number = 0;
+  private disposed: boolean = false;
+  private homeKey: string = '';
   private stat1: string = '';
   private stat2: string = '';
   private stat3: string = '';
@@ -841,6 +849,7 @@ export struct RecordView {
   private searchCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
 
   aboutToAppear(): void {
+    this.disposed = false;
     // #194：标记采集首页存活，底部 Dock 回“今天”时据此决定 back 还是重建，绝不在 tab 切换中销毁本页。
     TabNav.markRecordAlive(true);
     // #202 新页面实例先清空录音/睡眠态，等 startRecording/startSleep 真正起来再置真，避免旧值残留骗过体检卡。
@@ -849,8 +858,8 @@ export struct RecordView {
     const ctx = getContext() as common.UIAbilityContext;
     Settings.load(ctx);
     // #190：按最近两周可信作息刷新自动睡眠窗口（手动档则直接用 AppFlags 手动值）。
-    NightAuto.refresh(ctx);
     this.nightWindowLabel = NightAuto.currentLabel();
+    this.loadNightRhythm();
     // 停录时段规则也在设置之后读：自动睡眠与录音启停都要先知道现在是否在时段内。
     Quiet.load(ctx);
     // 手动暂停（卡片「暂停」）也要在自动启停之前读：否则冷启动后第一轮 tick 可能把录音拉起来。
@@ -1137,7 +1146,7 @@ export struct RecordView {
     // #232 性能：切回首页先完成页签切换绘制，再把数据刷新放到下一帧，避免点 Dock 时同步读盘卡住切页。
     setTimeout(() => {
       if (this.active) {
-        this.handleShellShow();
+        this.handleShellShow(true);
       }
     }, 0);
   }
@@ -1149,27 +1158,41 @@ export struct RecordView {
     }
   }
 
-  private handleShellShow(): void {
-    const ctx: common.UIAbilityContext = getContext() as common.UIAbilityContext;
-    if (AppFlags.onboarded) RecorderHub.use(ctx).foreground().catch(() => {});
-    // #190：从设置页改完自动/手动档，或过夜后新样本落盘，回前台立即重算生效窗口。
-    NightAuto.refresh(ctx);
-    this.nightWindowLabel = NightAuto.currentLabel();
-    Digest.load(ctx);
-    this.refreshToday();
-    // #200 从子页/Dock 返回时不等 60s 节流，立即重算一次人声时长（段文件有缓存，开销小）。
-    this.statAt = 0;
-    this.widgetStat(Date.now());
-    this.tickAutoSleep();
-    this.tickAutoDigest();
-    this.claimQuietResume();
-    // 卡片点进来（胶囊跳转 / 主按钮暂停恢复）：回前台这一下就执行，不等 tick 那一秒
+  private currentHomeKey(ctx: common.Context): string {
+    return homeVersion(ctx.filesDir, this.homeDay(), this.dayKeyAt(this.dayOffset + 1), MemoryStore.today());
+  }
+
+  private handleShellShow(fromTab: boolean = false): void {
+    const seq = ++this.resumeSeq;
+    const ctx = getContext() as common.UIAbilityContext;
+    // 停录和卡片指令不能等统计。保留当前界面，给输入和绘制先留出一帧。
     this.adoptWidgetPage();
     this.adoptWidgetAct();
-    this.refreshHomeModels();
+    this.claimQuietResume();
+    this.tickAutoSleep();
     setTimeout(() => {
+      if (seq !== this.resumeSeq || this.disposed || !this.active) return;
+      const start = Date.now();
+      if (!this.homeKey || this.homeKey !== this.currentHomeKey(ctx)) {
+        this.refreshToday();
+        Resume.mark('首页更新', Date.now() - start);
+      } else {
+        this.syncHeroProgress();
+        Resume.mark('首页复用', Date.now() - start);
+      }
       this.loadNightRhythm();
-    }, 300);
+      this.widgetStat(Date.now());
+    }, 48);
+    setTimeout(() => {
+      if (seq !== this.resumeSeq || this.disposed || !this.active) return;
+      const start = Date.now();
+      if (fromTab) this.refreshHomeModels();
+      this.heroHasKey = Digest.load(ctx);
+      this.heroNextDigest = this.nextDigestLabel(Date.now());
+      this.tickAutoDigest();
+      if (AppFlags.onboarded) RecorderHub.use(ctx).foreground().catch(() => {});
+      Resume.mark('配置刷新', Date.now() - start);
+    }, 240);
   }
 
   /**
@@ -1189,6 +1212,7 @@ export struct RecordView {
 
   /** 页面级 onPageHide 迁移：MainShell 进入后台或被推入子页时通过 hideSeq 广播。 */
   onShellHide(): void {
+    this.resumeSeq++;
     if (!this.active) {
       return;
     }
@@ -1278,22 +1302,28 @@ export struct RecordView {
    * 60 秒算一次（要扫当天转写和待办文件，不能跟着 2 秒 tick 读盘）。
    * 真正的计算在 core/WidgetStat：卡片进程定时醒来时也用同一份口径。
    */
-  private widgetStat(now: number): void {
-    if (now - this.statAt < 60000) {
-      return;
-    }
-    this.statAt = now;
+  private async widgetStat(now: number): Promise<void> {
+    const day = MemoryStore.today();
+    if (this.statBusy || (day === this.statDay && now >= this.statAt && now - this.statAt < 60000)) return;
+    this.statBusy = true;
     try {
       const ctx = getContext() as common.UIAbilityContext;
-      const s: string[] = WidgetStat.st(ctx);
+      const ms = await this.speechIndex.read(ctx.filesDir + '/segments/' + day);
+      if (this.disposed || day !== MemoryStore.today()) return;
+      const s = WidgetStat.st(ctx, ms);
       this.stat1 = s[0];
       this.stat2 = s[1];
       this.stat3 = s[2];
       this.stat4 = s[3];
-      // #200 首页大号“人声”与桌面胶囊同一口径（扫当天人声段文件）。
-      this.speechMs = WidgetStat.speechMsToday(ctx);
-    } catch (e) {
-      log('widget_stat_error', `${e}`);
+      this.speechMs = ms;
+      this.statDay = day;
+      this.statAt = now;
+    } catch (_) {
+      this.statDay = day;
+      this.statAt = now - 50000;
+      log('widget_stat_error', 1);
+    } finally {
+      this.statBusy = false;
     }
   }
 
@@ -2291,6 +2321,7 @@ export struct RecordView {
   }
 
   private refreshToday(): void {
+    this.homeKey = '';
     try {
       const t0: number = Date.now();
       this.homeFilterCacheValid = false;
@@ -2386,6 +2417,7 @@ export struct RecordView {
       this.rebuildHomeRows(opts);
       // 换日/筛选/重做/删除后：已选里只保留今天仍存在的事件（删光了自动退出多选）。
       this.selRetain();
+      this.homeKey = this.currentHomeKey(ctx);
       log('home_refresh', `${day}:data=${t1 - t0}ms:stars=${t1a - t1}ms:rhythmCalc=${t1b - t1a}ms:env=${t2 - t1c}ms:rhythm=${t2 - t1}ms:pending=${t3 - t2}ms:hero=${t4 - t3}ms:rows=${Date.now() - t4}ms:total=${Date.now() - t0}ms`);
     } catch (e) {
       log('today_line_error', `${e}`);
@@ -2598,22 +2630,15 @@ export struct RecordView {
   }
 
   /**
-   * 首页节奏卡的睡眠层单独读：NightTrend 要归并多段睡眠、套手动修正和醒来规则，
-   * 不能用 SleepSession 的监控起止时间现算。回首页/停睡眠后延迟读，避免与首帧和转写抢 IO。
+   * 与自动睡眠共享后台快照，数据变化后才重新读取。
    */
-  private loadNightRhythm(): void {
-    try {
-      const ctx = getContext() as common.UIAbilityContext;
-      const day: string = MemoryStore.today();
-      const points: NightPoint[] = NightTrend.load(ctx);
-      const p: NightPoint | undefined = NightTrend.homePoint(points, day);
-      this.nightPoint = p === undefined ? null : p;
-      this.nightHours = p === undefined ? [] : NightTrend.homeHours(p);
-    } catch (e) {
-      this.nightPoint = null;
-      this.nightHours = [];
-      log('night_home_error', `${e}`);
-    }
+  private async loadNightRhythm(): Promise<void> {
+    const ctx = getContext() as common.UIAbilityContext;
+    const data = await NightAuto.refresh(ctx);
+    if (!data || this.disposed) return;
+    this.nightWindowLabel = NightAuto.currentLabel();
+    this.nightPoint = data.point;
+    this.nightHours = data.hours;
   }
 
   // ===================== #218 首页：待确认 / 今日节奏 / 时间线（对齐原版 TodayScreen） =====================
@@ -4185,6 +4210,8 @@ export struct RecordView {
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
+    this.resumeSeq++;
     if (this.markTimer >= 0) clearTimeout(this.markTimer);
     if (this.undoTimer >= 0) clearTimeout(this.undoTimer);
     this.markLit = false;
@@ -6685,15 +6712,16 @@ export struct RecordView {
         this.autoStillSince = signalTime(this.autoStillSince, now);
         this.autoArmAt = signalTime(this.autoArmAt, now);
       }
-      // #190：跨午夜后按新的一天重算自动窗口；同一天只读内存缓存，不读盘。
-      NightAuto.refreshIfNeeded(getContext() as common.UIAbilityContext, now);
-      const curWinLabel: string = NightAuto.currentLabel();
-      if (curWinLabel !== this.nightWindowLabel) {
-        this.nightWindowLabel = curWinLabel;
-      }
       // 停录时段优先于一切自动判定：时段内既不录音也不进睡眠监测，到点自动恢复。
       if (await this.tickQuiet(now)) {
         return;
+      }
+      // #190：跨午夜后按新的一天重算自动窗口；同一天只读内存缓存，不读盘。
+      await NightAuto.refreshIfNeeded(getContext() as common.UIAbilityContext, now);
+      if (this.disposed) return;
+      const curWinLabel: string = NightAuto.currentLabel();
+      if (curWinLabel !== this.nightWindowLabel) {
+        this.nightWindowLabel = curWinLabel;
       }
       // 专题进行中不自动切睡眠监测：正在开一场会/上一节课，熄屏安静不等于该睡了。
       // （停机条件只看「还没在睡眠里」，避免夜里已经睡着时被专题逻辑打断。）
@@ -7338,8 +7366,8 @@ export struct RecordView {
     this.autoStarting = false;
     this.autoState = this.recording ? '普通录音中：睡眠监测已停' : '';
     // #190：新结束的一夜立即成为作息学习样本（原版 Flow 在 Ready 后重算自动窗口）。
-    NightAuto.refresh(ctx);
     this.nightWindowLabel = NightAuto.currentLabel();
+    this.loadNightRhythm();
     if (this.autoSleepOn && !this.capture.keeperActive) {
       setTimeout(() => {
         this.capture.startKeeper();

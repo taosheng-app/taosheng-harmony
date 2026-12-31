@@ -1,3 +1,4 @@
+import { Resume } from './Resume';
 /**
  * 设置 → 高级诊断的「导出问题记录」。
  *
@@ -744,6 +745,7 @@ export class ProblemReport {
 
     lines.push('');
     lines.push('其他运行日志');
+    lines.push('前台恢复（当前进程） ' + Resume.report());
     lines.push(ProblemReport.buildOtherLog(ctx, days, usage, now));
 
     lines.push('');

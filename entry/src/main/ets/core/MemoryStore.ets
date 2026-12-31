@@ -6,6 +6,8 @@ import { EventRows } from './EventRows';
  */
 import { fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
+import { duplicates } from './HistoryTasks';
+import { Resume } from './Resume';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { Digest, DigestEvent, DigestItem, DigestResult, DigestTodo, DigestIgnored,
@@ -1086,90 +1088,39 @@ export class MemoryStore {
     log('memory_items_merge', `${added}/${items.length}/skip${skipped}/row${rowDup}`);
   }
 
-  /**
-   * 清理「同一段原文堆出多条待办」的历史数据（措辞漂移留下的）。
-   * 只动状态不动归档：同一天同一 rowId 的一组里留一条主条（优先已接受、其次已完成、其次有到期、最后最早那条），
-   * 其余进 ignored（等于替用户忽略掉重复项，可以再放回来），返回「合并了几组 / 压掉几条」。
-   * 幂等：已 ignored 的条目不再参与分组，第二次跑就是 0。
-   */
-  static dedupByRow(ctx: common.Context): string {
-    const st: TodoState = MemoryStore.loadState(ctx);
-    const all: StoredItem[] = MemoryStore.loadItems(ctx);
-    const keys: string[] = [];
-    const groups: number[][] = [];
-    for (let i = 0; i < all.length; i++) {
-      const it: StoredItem = all[i];
-      if (it.category !== '待办' && it.category !== '约定' && it.category !== '备忘' && it.kind !== '我要做') {
-        continue;
-      }
-      const row: string = it.rowId !== undefined ? it.rowId : '';
-      if (row === '') {
-        continue;
-      }
-      if (st.ignored.includes(it.id) || st.hidden.includes(it.id)) {
-        continue;
-      }
-      const key: string = `${it.day}#${row}`;
-      const at: number = keys.indexOf(key);
-      if (at >= 0) {
-        groups[at].push(i);
-      } else {
-        keys.push(key);
-        groups.push([i]);
-      }
-    }
-    let mergedGroups: number = 0;
-    let suppressed: number = 0;
-    for (let g = 0; g < groups.length; g++) {
-      const idx: number[] = groups[g];
-      if (idx.length < 2) {
-        continue;
-      }
-      mergedGroups++;
-      let main: number = idx[0];
-      let best: number = MemoryStore.dedupScore(st, all[main]);
-      for (let k = 1; k < idx.length; k++) {
-        const s: number = MemoryStore.dedupScore(st, all[idx[k]]);
-        if (s > best) {
-          best = s;
-          main = idx[k];
-        }
-      }
-      for (let k = 0; k < idx.length; k++) {
-        if (idx[k] === main) {
-          continue;
-        }
-        const id: string = all[idx[k]].id;
-        if (!st.ignored.includes(id)) {
-          st.ignored.push(id);
-          suppressed++;
-        }
-      }
-    }
-    if (suppressed > 0) {
-      MemoryStore.saveState(ctx, st);
-    }
-    const note: string = `${mergedGroups}:${suppressed}`;
-    log('todo_dedup_row', note);
-    return note;
+  private static checkedTodos: string = '';
+  private static checkingTodos: boolean = false;
+
+  private static todoVersion(ctx: common.Context): string {
+    return MemoryStore.fileSig(MemoryStore.itemsPath(ctx)) + '/' + MemoryStore.fileSig(MemoryStore.statePath(ctx));
   }
 
-  /** 主条优先级：已接受且已完成 > 已接受 > 已完成 > 有到期时间；同分保留更早入库的那条。 */
-  private static dedupScore(st: TodoState, it: StoredItem): number {
-    let s: number = 0;
-    const acc: boolean = st.accepted.includes(it.id);
-    const done: boolean = st.done.includes(it.id);
-    if (acc && done) {
-      s += 1000;
-    } else if (acc) {
-      s += 500;
-    } else if (done) {
-      s += 300;
+  static async dedupByRow(ctx: common.Context): Promise<void> {
+    if (MemoryStore.checkingTodos || !fileIo.accessSync(MemoryStore.itemsPath(ctx)) ||
+      !fileIo.accessSync(MemoryStore.statePath(ctx))) return;
+    const version = MemoryStore.todoVersion(ctx);
+    if (version === MemoryStore.checkedTodos) return;
+    MemoryStore.checkingTodos = true;
+    const start = Date.now();
+    try {
+      const plan = await duplicates(ctx.filesDir);
+      if (version !== MemoryStore.todoVersion(ctx)) return;
+      if (plan.ids.length) {
+        const st = MemoryStore.loadState(ctx, true);
+        if (version !== MemoryStore.todoVersion(ctx)) return;
+        const original = st.ignored;
+        st.ignored = original.concat(plan.ids);
+        if (!MemoryStore.saveState(ctx, st)) {
+          st.ignored = original;
+          return;
+        }
+        log('todo_dedup_row', plan.groups + ':' + plan.ids.length);
+      }
+      MemoryStore.checkedTodos = MemoryStore.todoVersion(ctx);
+    } finally {
+      MemoryStore.checkingTodos = false;
+      Resume.mark('后台去重', Date.now() - start);
     }
-    if (it.due !== '') {
-      s += 50;
-    }
-    return s;
   }
 
   /**

@@ -87,7 +87,7 @@ export class WidgetStat {
   }
 
   /** 四颗胶囊：[今日人声时长, 已转写句数, 待办, 待确认]；不显示的那一颗返回空串。 */
-  static st(ctx: common.Context): string[] {
+  static st(ctx: common.Context, speech?: number): string[] {
     const out: string[] = ['', '', '', ''];
     // 句数仍取自当天转写（与“待转写 N 段”配套）；时长在下面改用人声段口径。
     let rows: TranscriptRow[] = [];
@@ -97,7 +97,7 @@ export class WidgetStat {
       rows = [];
     }
     try {
-      const ms: number = WidgetStat.speechMsToday(ctx);
+      const ms: number = speech ?? WidgetStat.speechMsToday(ctx);
       const mins: number = Math.floor(ms / 60000);
       if (ms <= 0) {
         out[0] = '今天还没说话';
