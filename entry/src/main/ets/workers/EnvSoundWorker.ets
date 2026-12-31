@@ -29,6 +29,7 @@ import { Voiceprint } from '../core/Voiceprint';
 import { Context } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { selectAudible } from '../core/TinyAudibility';
 import { TinySound, TinyResult, sha256OfBytes } from '../core/TinySound';
 import {
   ENV_MEDIA_KEEP, ENV_RATE, ENV_VERDICT_KEEP, EnvGapResult, EnvSoundRules,
@@ -667,7 +668,12 @@ function onAnalyze(msg: AnalyzeMsg): void {
           if (result) {
             const gapResult = tiny.analyze(gaps.pcm, false);
             if (!gapResult) throw new Error('间隙识别失败');
-            gapScores = gapResult.scores;
+            const hit = selectAudible(result.hits, gapResult.hits, gaps);
+            if (hit) {
+              gapScores[hit.key] = hit.score;
+              result.scene.fromMs = Math.floor(hit.start / 16);
+              result.scene.toMs = Math.floor(hit.end / 16);
+            }
           } else {
             gapScores = inferPcm(gaps.pcm);
           }

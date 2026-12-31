@@ -11,7 +11,15 @@ const WIDTH: number = 63;
 const PROTECTED: number = 1 | (1 << 9) | (1 << 11) | (1 << 12);
 const HUMAN: number = PROTECTED | (1 << 10) | (1 << 7);
 
+export interface TinyHit {
+  key: string;
+  score: number;
+  start: number;
+  end: number;
+}
+
 export interface TinyResult {
+  hits: TinyHit[];
   scores: Record<string, number>;
   scene: TinyScene;
 }
@@ -44,17 +52,20 @@ function add(scores: Record<string, number>, key: string, value: number): void {
   scores[key] = Math.max(scores[key] ?? 0, value);
 }
 
-// 只写入校准头命中的类别，不能给未识别的类别补零。
-function gapLabels(scores: Record<string, number>, v: Float32Array, k: number, mask: number): void {
-  if (mask & 1) add(scores, 'Baby cry, infant cry', v[k + 36]);
-  if ((mask & 2) && v[k + 1] >= 0.70) add(scores, 'Dog', v[k + 1]);
-  if (mask & 4) add(scores, 'Cat', v[k + 2]);
-  if (mask & 8) add(scores, 'Water', v[k + 3]);
-  if (mask & 16) add(scores, 'Train', v[k + 56]);
-  if (mask & 32) add(scores, 'Vehicle', Math.max(v[k + 57], v[k + 61]));
-  if (mask & 64) add(scores, 'Typing', v[k + 58]);
-  if (mask & (1 << 13)) add(scores, 'Traffic noise, roadway noise', Math.max(v[k + 56], v[k + 57], v[k + 60]));
-  if (v[k + 13] >= 0.8) add(scores, 'Music', v[k + 13]);
+// 原声和间隙各自保留窗口位置，候选不参与整段媒体过滤。
+function collectHits(hits: TinyHit[], v: Float32Array, k: number, mask: number, start: number, end: number): void {
+  const candidate = (key: string, score: number): void => {
+    if (score >= 0.80) hits.push({ key: key, score: score, start: start, end: end });
+  };
+  if (mask & 1) candidate('Baby cry, infant cry', v[k + 36]);
+  if (mask & 2) candidate('Dog', v[k + 1]);
+  if (mask & 4) candidate('Cat', v[k + 2]);
+  if (mask & 8) candidate('Water', v[k + 3]);
+  if (mask & 16) candidate('Train', v[k + 56]);
+  if (mask & 32) candidate('Vehicle', Math.max(v[k + 57], v[k + 61]));
+  if (mask & 64) candidate('Typing', v[k + 58]);
+  if (mask & (1 << 13)) candidate('Traffic noise, roadway noise', Math.max(v[k + 56], v[k + 57], v[k + 60]));
+  candidate('Music', v[k + 13]);
 }
 
 /** 每个 Worker 独占一个单线程会话。加载或推理失败后本次会话走旧模型。 */
@@ -100,7 +111,8 @@ export class TinySound {
   analyze(pcm: Float32Array, whole: boolean): TinyResult | undefined {
     if (pcm.length === 0) return undefined;
     const scores: Record<string, number> = {};
-    const scene: TinyScene = { media: false, confirmed: whole, musicOnly: whole };
+    const hits: TinyHit[] = [];
+    const scene: TinyScene = { version: 2, media: false, confirmed: whole, musicOnly: whole };
     let offset: number = 0;
     while (offset < pcm.length) {
       // 只有仍可能拦截的长录音才回看完整末块；其余尾窗按真实长度计算。
@@ -115,10 +127,9 @@ export class TinySound {
       for (let i = 0; i < v[2]; i++) {
         const mask = v[9 + i];
         const k = HEADER + i * WIDTH;
-        if (!whole) {
-          gapLabels(scores, v, k, mask);
-          continue;
-        }
+        const start = offset + i * WINDOW;
+        collectHits(hits, v, k, mask, start, Math.min(start + WINDOW, offset + count));
+        if (!whole) continue;
         const music = v[k + 13];
         add(scores, 'Speech', v[k + 11]);
         add(scores, 'Music', music);
@@ -144,6 +155,6 @@ export class TinySound {
       }
       offset += count;
     }
-    return { scores: scores, scene: scene };
+    return { scores: scores, scene: scene, hits: hits };
   }
 }

@@ -97,7 +97,7 @@ export struct EnvFlaggedOverlay {
     if (it.row.reason !== '') {
       parts.push(it.row.reason);
     }
-    if (it.row.tags.length > 0) {
+    if (it.row.tags.length > 0 && EnvSound.labelInterval(it.row)) {
       const tags: string[] = [];
       for (let i = 0; i < it.row.tags.length; i++) {
         const t: string = EnvSoundRules.tagTitle(it.row.tags[i]);

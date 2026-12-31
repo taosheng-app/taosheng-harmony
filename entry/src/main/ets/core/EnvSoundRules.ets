@@ -42,6 +42,9 @@ export interface EnvSoundSettings {
 }
 
 export interface TinyScene {
+  version: number;
+  fromMs?: number;
+  toMs?: number;
   media: boolean;
   confirmed: boolean;
   musicOnly: boolean;
@@ -78,7 +81,14 @@ export interface EnvWindow {
   end: number;
 }
 
+export interface EnvGapSlice {
+  offset: number;
+  source: number;
+  size: number;
+}
+
 export interface EnvGapResult {
+  slices: EnvGapSlice[];
   pcm: Float32Array;
   availableSamples: number;
   rawRanges: number[][];
@@ -261,7 +271,9 @@ export class EnvSoundRules {
       const enabled = settings.enabled && mayFilter && !me;
       const filterMedia = enabled && scene.media && scene.confirmed && settings.media !== ENV_MEDIA_KEEP;
       const musicOnly = enabled && !scene.media && scene.musicOnly;
-      const labels = EnvSoundRules.labels(gapScores, settings, filterMedia, true);
+      const timed = scene.version === 2 && scene.fromMs !== undefined && scene.toMs !== undefined &&
+        scene.fromMs >= 0 && scene.toMs > scene.fromMs;
+      const labels = EnvSoundRules.labels(timed ? gapScores : {} as Record<string, number>, settings, filterMedia, true);
       return {
         verdict: filterMedia ? ENV_VERDICT_MEDIA : (musicOnly ? ENV_VERDICT_SKIPPABLE : ENV_VERDICT_KEEP),
         reason: filterMedia ? '疑似影视' : (musicOnly ? '音乐' : (settings.enabled && scene.media ? ENV_BACKGROUND : '')),
@@ -318,7 +330,7 @@ export class EnvSoundRules {
     if (settings.enabled && settings.tags) {
       for (let i = 0; i < EnvSoundRules.tags.length; i++) {
         const r: EnvTagRule = EnvSoundRules.tags[i];
-        if (EnvSoundRules.anyHit(gaps, calibrated ? 0 : r.threshold, r.labels)) {
+        if (EnvSoundRules.anyHit(gaps, calibrated ? Math.fround(0.90) : r.threshold, r.labels)) {
           tagsOut.push(r.key);
         }
       }
@@ -326,7 +338,7 @@ export class EnvSoundRules {
     if (settings.enabled && settings.specialSounds && !media) {
       for (let i = 0; i < EnvSoundRules.sounds.length; i++) {
         const r: EnvSpecialRule = EnvSoundRules.sounds[i];
-        if (EnvSoundRules.anyHit(gaps, calibrated ? 0 : r.threshold, r.labels)) {
+        if (EnvSoundRules.anyHit(gaps, calibrated ? Math.fround(0.90) : r.threshold, r.labels)) {
           soundsOut.push(r.key);
         }
       }
@@ -374,7 +386,7 @@ export class EnvSoundRules {
 
   static extractGaps(pcmLen: number, nonSpeech: number[][]): EnvGapResult {
     const empty: EnvGapResult = {
-      pcm: new Float32Array(0), availableSamples: 0, rawRanges: nonSpeech, trimmedRanges: [],
+      pcm: new Float32Array(0), availableSamples: 0, rawRanges: nonSpeech, trimmedRanges: [], slices: [],
     };
     const trimmed: number[][] = [];
     let previousEnd: number = -1;
@@ -399,7 +411,7 @@ export class EnvSoundRules {
       return empty;
     }
     const outLen: number = Math.min(total, ENV_GAP_LIMIT);
-    const out: Float32Array = new Float32Array(outLen);
+    const slices: EnvGapSlice[] = [];
     const windows: number[][] = [];
     if (total <= ENV_GAP_LIMIT) {
       windows.push([0, total - 1]);
@@ -431,67 +443,21 @@ export class EnvSoundRules {
         const len: number = trimmed[index][1] - trimmed[index][0] + 1;
         const count: number = Math.min(win[1] - at + 1, logicalStart + len - at);
         const src: number = trimmed[index][0] + at - logicalStart;
-        for (let k = 0; k < count && target < outLen; k++) {
-          out[target] = 0; // 由调用方从 pcm 填充（纯函数不持有 pcm 本体）
-          target++;
-        }
-        void src;
+        slices.push({ offset: target, source: src, size: count });
+        target += count;
         at += count;
       }
     }
-    return { pcm: out, availableSamples: total, rawRanges: nonSpeech, trimmedRanges: trimmed };
+    return { pcm: new Float32Array(outLen), availableSamples: total, rawRanges: nonSpeech, trimmedRanges: trimmed, slices: slices };
   }
 
-  /** 上面只算长度/布局；真正取样本由 worker 按同样窗口逻辑直接拼（保持音高）。 */
+  /** 拷贝和命中时间还原共用同一份连续原声区间。 */
   static extractGapPcm(pcm: Float32Array, nonSpeech: number[][]): EnvGapResult {
-    const layout: EnvGapResult = EnvSoundRules.extractGaps(pcm.length, nonSpeech);
-    const out: Float32Array = new Float32Array(layout.pcm.length);
-    const trimmed: number[][] = layout.trimmedRanges;
-    const total: number = layout.availableSamples;
-    if (out.length === 0 || trimmed.length === 0) {
-      return { pcm: out, availableSamples: total, rawRanges: nonSpeech, trimmedRanges: trimmed };
+    const layout = EnvSoundRules.extractGaps(pcm.length, nonSpeech);
+    for (const slice of layout.slices) {
+      layout.pcm.set(pcm.subarray(slice.source, slice.source + slice.size), slice.offset);
     }
-    const windows: number[][] = [];
-    if (total <= ENV_GAP_LIMIT) {
-      windows.push([0, total - 1]);
-    } else {
-      for (let i = 0; i < 30; i++) {
-        const st: number = Math.floor(i * (total - ENV_RATE) / 29);
-        windows.push([st, st + ENV_RATE - 1]);
-      }
-    }
-    let target: number = 0;
-    let index: number = 0;
-    let logicalStart: number = 0;
-    for (let w = 0; w < windows.length; w++) {
-      const win: number[] = windows[w];
-      let at: number = win[0];
-      while (at <= win[1]) {
-        while (index < trimmed.length) {
-          const len: number = trimmed[index][1] - trimmed[index][0] + 1;
-          if (at >= logicalStart + len) {
-            logicalStart += len;
-            index++;
-          } else {
-            break;
-          }
-        }
-        if (index >= trimmed.length) {
-          break;
-        }
-        const len: number = trimmed[index][1] - trimmed[index][0] + 1;
-        const count: number = Math.min(win[1] - at + 1, logicalStart + len - at);
-        const src: number = trimmed[index][0] + at - logicalStart;
-        for (let k = 0; k < count && target < out.length; k++) {
-          if (src + k >= 0 && src + k < pcm.length) {
-            out[target] = pcm[src + k];
-          }
-          target++;
-        }
-        at += count;
-      }
-    }
-    return { pcm: out, availableSamples: total, rawRanges: nonSpeech, trimmedRanges: trimmed };
+    return layout;
   }
 
   /** 由 VAD 检出的说话区间 [start,end) 求补集（没人说话的闭区间 [first,last]）。 */

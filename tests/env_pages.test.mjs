@@ -104,3 +104,39 @@ test('按页纠错必须完整读取，短读不覆盖文件，缓存损坏或�
   e=open()
   assert.ok(e.findRow(ctx,'当日').reportedWrong)
 })
+
+test('跨事件只按命中中心显示标签，媒体仍按整段，小时只累加命中时长',()=>{
+  const {files,open}=history(0)
+  const start=midnight+3600000-1000
+  const tiny={version:2,fromMs:800,toMs:1800}
+  const r=row('跨小时',start,{tiny,endAt:start+61000})
+  files.set(path,Buffer.from(JSON.stringify(r)+'\n'))
+  const e=open()
+  const rows=[{startMs:start,durMs:1500},{startMs:start+1000,durMs:60000}]
+  const first=e.eventSounds(ctx,day,{from:1,to:1},rows)
+  const second=e.eventSounds(ctx,day,{from:2,to:2},rows)
+  assert.deepEqual([first.media,...first.tags],[true])
+  assert.deepEqual([second.media,...second.tags],[true,'Water'])
+  const hours=e.hourly(ctx,day)
+  assert.deepEqual(Array.from(hours,x=>[x.tagMs.Water,x.speechMinutes]),[[200,0],[800,1]])
+  assert.equal(e.labelInterval({...r,reportedWrong:true}),undefined)
+  assert.equal(e.labelInterval({...r,tiny:undefined}).start,start)
+  for(const bad of [{version:1},{version:2},{...tiny,fromMs:-1},{...tiny,toMs:61001},{...tiny,toMs:800}])
+    assert.equal(e.labelInterval({...r,tiny:bad}),undefined)
+})
+
+test('跨端备份保留 Tiny 的版本与时间，旧结果隐藏标签但保留原数据',()=>{
+  const {encodeScores,restoreEnvironment}=arkts('core/backup/ContextRows',['encodeScores','restoreEnvironment'],
+    {recordOf:x=>x,txt:x=>x??'',intOf:x=>Number(x??0)})
+  const e=history(0).open()
+  for(const version of [1,2]){
+    const tiny=version===1?{version}:{version,fromMs:300,toMs:1300}
+    const scores=encodeScores({tiny,whole:{Speech:0.3},gaps:{Water:0.97},usedGapSamples:48000})
+    const restored={startAt:1000,endAt:3000}
+    restoreEnvironment(restored,{segmentId:1,scores,tags:'Water'},new Map())
+    assert.deepEqual({...restored.tiny},tiny)
+    assert.deepEqual([...restored.tags],['Water'])
+    assert.equal(e.labelInterval(restored)?.start,version===1?undefined:1300)
+    assert.equal(JSON.parse(encodeScores(restored))._tiny.version,version)
+  }
+})

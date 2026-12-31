@@ -55,7 +55,7 @@ function tinyReport(n) {
   return v
 }
 
-test('Tiny 过滤要求完整复核，保留插话、本人、短片和外放，间隙按校准标签显示',()=>{
+test('Tiny 过滤要求完整复核，保留插话、本人、短片和外放，低分和没有命中时间的标签不显示',()=>{
   const offsets=[]
   let protect=false
   const {TinySound}=arkts('core/TinySound',['TinySound'],{
@@ -82,11 +82,15 @@ test('Tiny 过滤要求完整复核，保留插话、本人、短片和外放，
   assert.equal(t.analyze(new Float32Array(160000),true).scene.confirmed,false)
   protect=true
   assert.equal(t.analyze(new Float32Array(288000),true).scene.confirmed,false)
-  const gaps=t.analyze(new Float32Array(32000),false).scores
+  const gaps=t.analyze(new Float32Array(32000),false)
+  assert.equal(gaps.hits.length,0)
   settings.media='Keep'
-  const decision=r.decide({},settings,false,gaps,scene)
+  const decision=r.decide({},settings,false,{Cat:1},scene)
   assert.deepEqual([decision.verdict,decision.skip,decision.hold],['Keep',false,false])
-  assert.deepEqual([...decision.tags],['Pet'])
+  assert.deepEqual([...decision.tags],[])
+  const timed={...scene,fromMs:100,toMs:600}
+  assert.equal(r.decide({},settings,false,{Cat:0.89},timed).tags.length,0)
+  assert.deepEqual([...r.decide({},settings,false,{Cat:Math.fround(0.90)},timed).tags],['Pet'])
   assert.deepEqual([...decision.sounds],[])
 })
 
@@ -130,16 +134,20 @@ test('环境音索引兼容跨天、相同起点、乱序补录、同段纠错�
 test('普通录音不读声纹库，连续间隙分析复用检测器，空闲后释放',()=>{
   const rules=arkts('core/EnvSoundRules',['EnvSoundRules','ENV_RATE','ENV_VERDICT_KEEP','ENV_MEDIA_KEEP'])
   let reads=0, created=0, released=0, timer, result
-  const wave={sampleRate:16000,samples:new Float32Array(64000)}
+  const wave={sampleRate:16000,samples:new Float32Array(64000).fill(0.06)}
   const port={postMessage(msg){result=msg.result}}
   const {onAnalyze}=arkts('workers/EnvSoundWorker',['onAnalyze'],{
+    ...arkts('core/TinyAudibility',['selectAudible']),
     ...rules,worker:{workerPort:port},hilog:{info(){}},readWaveFromBinary:()=>wave,
     fileIo:{OpenMode:{READ_ONLY:0},openSync:()=>({fd:1}),statSync:()=>({size:44}),
       readSync:()=>44,closeSync(){},accessSync(){reads++;return false}},
-    TinySound:class {
-      open(){return true}
-      analyze(){return {scene:{media:false,confirmed:false,musicOnly:false},scores:{}}}
-    },
+    TinySound:class extends arkts('core/TinySound',['TinySound'],{
+      tinyOpen:()=>({}),tinyInfer:(_,pcm)=>{
+        const v=tinyReport(pcm.length)
+        v[6]=0; v[9]=4; v[20]=0.98
+        return v
+      }
+    }).TinySound {open(){this.session={};return true}},
     VadNative:class {
       constructor(){created++}
       speechRanges(){return [0,8000]}
@@ -153,6 +161,9 @@ test('普通录音不读声纹库，连续间隙分析复用检测器，空闲�
     onAnalyze({context:{},needGaps:true})
     assert.equal(result.evidence.gapFailed,false)
     assert.ok(result.evidence.usedGapSamples>=32000)
+    const {tiny,gaps}=result.evidence
+    assert.deepEqual([tiny.version,tiny.fromMs,tiny.toMs],[2,600,1100])
+    assert.deepEqual({...gaps},{Cat:Math.fround(0.98)})
   }
   assert.deepEqual([created,released,reads],[1,0,0])
   timer()

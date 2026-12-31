@@ -31,6 +31,7 @@ function encodeScores(row: EnvRow): string {
     'status': row.gapFailed ? 'failed' : (row.usedGapSamples >= 32000 ? 'ready' : 'insufficient'),
     'scores': compact(row.gaps)
   };
+  if (row.tiny !== undefined) scores['_tiny'] = row.tiny;
   scores['_gap075'] = gap;
   return JSON.stringify(scores);
 }
@@ -55,6 +56,7 @@ export function restoreEnvironment(row: Values, db: Values, segmentIds: Map<numb
   }
   const gap = scores['_gap075'] as Values | undefined;
   const empty: Record<string, Object> = {};
+  if (scores['_tiny'] !== undefined) row['tiny'] = scores['_tiny'];
   row['whole'] = whole;
   row['gaps'] = gap?.['scores'] || empty;
   row['availableGapSamples'] = intOf(gap?.['availableSamples']);

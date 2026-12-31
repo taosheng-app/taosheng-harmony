@@ -20,7 +20,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { MessageEvents, ErrorEvent } from '@kit.ArkTS';
 import {
   ENV_MEDIA_KEEP, ENV_MEDIA_NODIGEST, ENV_MEDIA_SKIP, ENV_RATE, ENV_VERDICT_KEEP, ENV_VERDICT_MEDIA,
-  ENV_VERDICT_SKIPPABLE, ENV_BACKGROUND, TinyScene, EnvDecision, EnvSoundRules, EnvSoundSettings,
+  ENV_VERDICT_SKIPPABLE, ENV_BACKGROUND, TinyScene, EnvWindow, EnvDecision, EnvSoundRules, EnvSoundSettings,
 } from './EnvSoundRules';
 import { PendingJob, SegmentStore, TranscriptRow } from './SegmentStore';
 import { PlaybackStore } from './PlaybackStore';
@@ -76,7 +76,14 @@ export interface EnvEvidence {
   gapFailed: boolean;
 }
 
+interface EventBounds {
+  start: number;
+  end: number;
+  labelEnd: number;
+}
+
 export interface EnvRow {
+  tiny?: TinyScene;
   segmentId: string;
   day: string;
   startAt: number;
@@ -803,14 +810,28 @@ export class EnvSound {
     return { skip: false, hold: false, verdict: '', reason: '', tags: [], sounds: [] };
   }
 
+  /** 仅限制标签的展示时间，播放、媒体提示和纠错仍使用整段录音。 */
+  static labelInterval(row: EnvRow): EnvWindow | undefined {
+    if (row.reportedWrong || row.endAt <= row.startAt || (!row.tags.length && !row.sounds.length)) return undefined;
+    const tiny = row.tiny;
+    if (tiny === undefined) return { start: row.startAt, end: row.endAt };
+    if (!tiny || tiny.version !== 2) return undefined;
+    const from = tiny.fromMs;
+    const to = tiny.toMs;
+    if (from === undefined || to === undefined || !Number.isInteger(from) || !Number.isInteger(to) ||
+      from < 0 || to <= from || to > row.endAt - row.startAt) return undefined;
+    return { start: row.startAt + from, end: row.startAt + to };
+  }
+
   private static rowToPre(row: EnvRow): EnvPreResult {
+    const visible = EnvSound.labelInterval(row) !== undefined;
     return {
       skip: row.skipped && !row.restored && !row.reportedWrong,
       hold: row.hold && !row.reportedWrong,
       verdict: row.verdict,
       reason: row.reason,
-      tags: row.tags,
-      sounds: row.sounds,
+      tags: visible ? row.tags : [],
+      sounds: visible ? row.sounds : [],
     };
   }
 
@@ -880,6 +901,7 @@ export class EnvSound {
     const hold: boolean = dec.hold;
     const row: EnvRow = {
       segmentId: job.id,
+      tiny: res.evidence.tiny,
       day: job.day,
       startAt: job.startMs,
       endAt: endAt,
@@ -1001,7 +1023,7 @@ export class EnvSound {
     return { days: n, marked: marked, restored: restored, reportedWrong: wrong, savedMinutes: Math.floor(savedMs / 60000) };
   }
 
-  /** 每小时环境（对齐 hourlySoundRows）：只统计有环境记录的段，按段落在该小时的时长累加。 */
+  /** 每小时环境（对齐 hourlySoundRows）：声音按命中时间累加，说话时长仍按录音段计算。 */
   static hourly(ctx: common.Context, day: string): EnvHourSound[] {
     EnvSound.init(ctx);
     const b: number[] = dayBounds(day);
@@ -1045,10 +1067,13 @@ export class EnvSound {
       const sounds: string[] = [];
       for (let i = 0; i < matches.length; i++) {
         const r: EnvRow = matches[i];
-        const ov: number = Math.min(to, r.endAt) - Math.max(from, r.startAt);
-        if (ov <= 0) {
-          continue;
+        if (!r.skipped || r.restored) {
+          millis += Math.min(to, r.endAt) - Math.max(from, r.startAt);
         }
+        const span = EnvSound.labelInterval(r);
+        if (!span) continue;
+        const ov = Math.min(to, span.end) - Math.max(from, span.start);
+        if (ov <= 0) continue;
         for (let k = 0; k < r.tags.length; k++) {
           const key: string = r.tags[k];
           const old: number = tagMs[key] !== undefined ? tagMs[key] : 0;
@@ -1058,9 +1083,6 @@ export class EnvSound {
           if (!sounds.includes(r.sounds[k])) {
             sounds.push(r.sounds[k]);
           }
-        }
-        if (!r.skipped || r.restored) {
-          millis += ov;
         }
       }
       let bestTag: string = '';
@@ -1126,7 +1148,7 @@ export class EnvSound {
   }
 
   private static eventBounds(ctx: common.Context, day: string, ev: EventLike,
-    cached?: TranscriptRow[]): number[] {
+    cached?: TranscriptRow[]): EventBounds {
     const rows: TranscriptRow[] = cached !== undefined ? cached : MemoryRows.transcripts(ctx, day);
     if (rows.length > 0 && ev.from >= 1 && ev.to >= ev.from && ev.to <= rows.length) {
       const a: TranscriptRow = rows[ev.from - 1];
@@ -1143,27 +1165,29 @@ export class EnvSound {
         from = to;
         to = t;
       }
-      return [from, to];
+      // 句子时长可能重叠，Tiny 命中从下一事件起点起归入下一事件。
+      const labelEnd = ev.to < rows.length ? rows[ev.to].startMs : to;
+      return { start: from, end: to, labelEnd: labelEnd };
     }
     const b: number[] = dayBounds(day);
-    return [b[0], b[1]];
+    return { start: b[0], end: b[1], labelEnd: b[1] };
   }
 
   /** 一件事期间的环境（对齐 mergeSounds 的过滤：≥10 段时标签/声音至少出现 2 段，否则至少 1 段）。 */
   static eventSounds(ctx: common.Context, day: string, ev: EventLike,
     cached?: TranscriptRow[]): EventSounds | undefined {
     EnvSound.init(ctx);
-    const b: number[] = EnvSound.eventBounds(ctx, day, ev, cached);
-    EnvSound.selectRows(ctx, b[0], b[1]);
+    const b: EventBounds = EnvSound.eventBounds(ctx, day, ev, cached);
+    EnvSound.selectRows(ctx, b.start, b.end);
     const matches: EnvRow[] = [];
-    const first: number = EnvSound.firstRowEndingAfter(b[0]);
+    const first: number = EnvSound.firstRowEndingAfter(b.start);
     for (let i = first; i < EnvSound.rows.length; i++) {
       const r: EnvRow = EnvSound.rows[i];
-      if (r.startAt >= b[1]) {
+      if (r.startAt >= b.end) {
         break;
       }
-      // 原版 mergeSounds 不过滤 reportedWrong：只影响 media 判定，标签/声音仍参与合并。
-      if (r.endAt > b[0]) {
+      // 仍用全部相交录音计算展示门槛。
+      if (r.endAt > b.start) {
         matches.push(r);
       }
     }
@@ -1177,6 +1201,13 @@ export class EnvSound {
     let media: boolean = false;
     for (let i = 0; i < matches.length; i++) {
       const r: EnvRow = matches[i];
+      if (r.verdict === ENV_VERDICT_MEDIA && !r.reportedWrong) media = true;
+      const span = EnvSound.labelInterval(r);
+      if (!span) continue;
+      if (r.tiny) {
+        const center = span.start + Math.floor((span.end - span.start - 1) / 2);
+        if (center < b.start || center >= b.labelEnd) continue;
+      }
       for (let k = 0; k < r.tags.length; k++) {
         const key: string = r.tags[k];
         tagCount[key] = (tagCount[key] !== undefined ? tagCount[key] : 0) + 1;
@@ -1184,9 +1215,6 @@ export class EnvSound {
       for (let k = 0; k < r.sounds.length; k++) {
         const key: string = r.sounds[k];
         soundCount[key] = (soundCount[key] !== undefined ? soundCount[key] : 0) + 1;
-      }
-      if (r.verdict === ENV_VERDICT_MEDIA && !r.reportedWrong) {
-        media = true;
       }
     }
     const tags: string[] = [];
