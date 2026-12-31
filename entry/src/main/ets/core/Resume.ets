@@ -6,36 +6,44 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 export class Resume {
   private static recent: string[] = [];
   private static epoch: number = 0;
+  private static backgroundAt: number = 0;
 
   static mark(stage: string, ms: number): void {
     const line = stage + '=' + Math.max(0, ms) + 'ms';
-    Resume.recent.push(line);
+    Resume.recent.push(new Date().toISOString().slice(11, 23) + ' ' + line);
     if (Resume.recent.length > 36) Resume.recent.shift();
     hilog.info(0x0001, 'TAOSHENG', 'resume %{public}s', line);
   }
 
   static report(): string {
-    return Resume.recent.join(' ');
+    return Resume.recent.join('\n');
   }
 
   static start(): void {
     const epoch = ++Resume.epoch;
     const start = Date.now();
+    if (Resume.backgroundAt > 0) Resume.mark('后台停留', start - Resume.backgroundAt);
+    Resume.backgroundAt = 0;
     let last = -1;
     let worst = 0;
     const probe = (): void => {
       if (epoch !== Resume.epoch) return;
       const now = Date.now();
       if (last < 0) Resume.mark('首次调度', now - start);
-      else worst = Math.max(worst, now - last - 100);
+      else {
+        const lag = now - last - 100;
+        if (lag >= 250 && lag > worst) Resume.mark('主线程延迟', lag);
+        worst = Math.max(worst, lag);
+      }
       last = now;
       if (now >= start && now - start < 12000) setTimeout(probe, 100);
-      else Resume.mark('主线程最大延迟', worst);
+      else if (worst < 250) Resume.mark('主线程最大延迟', worst);
     };
     setTimeout(probe, 0);
   }
 
   static stop(): void {
+    Resume.backgroundAt = Date.now();
     Resume.epoch++;
   }
 }

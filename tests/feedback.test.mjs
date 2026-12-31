@@ -140,3 +140,62 @@ test('当前尚未恢复的心跳缺口和已恢复的中断在大报告裁剪�
   assert.ok(Buffer.byteLength(result) <= 65536)
   assert.ok(result.endsWith('…'))
 })
+
+test('近期诊断只读日志尾部，合并同类错误并保留心跳缺口，不读取历史正文', async () => {
+  const now = new Date(2026,11,31,12).getTime()
+  const files = {
+    '/data/heartbeats.jsonl': [{at:now-850000},{at:now-350000,seq:9,running:true,session:'private'}],
+    '/data/usage/2026-12.jsonl': [{at:now-60000,ok:false,failKind:'timeout',ms:3500,text:'private'},
+      {at:now-40000,ok:false,failKind:'timeout',ms:1800}],
+    '/data/asr_usage.jsonl': [{at:now-7000,ms:300}]
+  }
+  const requested = []
+  const fileIo = {
+    accessSync: p => {requested.push(p);return p in files},
+    statSync: p => ({size:p.includes('heartbeats') ? 50000000 : 2048}),
+    OpenMode:{READ_ONLY:0}, WhenceType:{SEEK_SET:0}, openSync: p=>({fd:p}),
+    lseek:(_,n)=>n,
+    readSync(p,b) {
+      assert.ok(b.byteLength <= 512*1024)
+      const part=Buffer.from('partial\n'+files[p].map(x=>JSON.stringify(x)).join('\n')+'\n{')
+      new Uint8Array(b).set(part)
+      return part.length
+    },closeSync(){}
+  }
+  const taskpool={Priority:{MEDIUM:1},Task:class {constructor(fn,...args){this.run=()=>fn(...args)}},
+    execute:async task=>task.run()}
+  const util={TextDecoder:{create:()=>({decodeToString:b=>Buffer.from(b).toString()})}}
+  const {sampleEvidence}=arkts('core/ReportSamples',['sampleEvidence'],{fileIo,util})
+  const {evidence}=arkts('core/ReportEvidence',['evidence'],{sampleEvidence,taskpool,setTimeout,clearTimeout})
+  const {ProblemReport}=arkts('core/ProblemReport',['ProblemReport'],{fileIo,evidence,
+    BuildInfo:{version:()=> '0.1.2',versionCode:()=>1000002},deviceInfo:{productModel:'test',osFullName:'test'},
+    Resume:{report:()=> '主线程延迟=2300ms'},Pause:{load(){},active:()=>false,until:()=>0},AppFlags:{autoStart:true},
+    CrashLog:{lastBadExit:()=>null,digest:()=> 'apiKey=secret123\nhttps://example.invalid/test\0'}})
+  const report=await ProblemReport.recent({filesDir:'/data'},now)
+  assert.match(report,/主线程延迟=2300ms/)
+  assert.match(report,/心跳缺口 .*500000ms/)
+  assert.match(report,/当前尚未恢复的心跳缺口 350000ms/)
+  assert.match(report,/失败 timeout ×2 .*最长=3500ms/)
+  assert.doesNotMatch(report,/private|example.invalid|secret123|\0/)
+  assert.ok(requested.every(p=>Object.hasOwn(files,p)||['items.json','todos_state.json','env_sounds.jsonl'].includes(p.split('/').pop())))
+})
+
+test('任务池不返回或抛错时保留基础诊断，不在主线程补扫',async()=>{
+  const taskpool={Priority:{MEDIUM:1},Task:class {},execute:()=>new Promise(()=>{})}
+  const {evidence}=arkts('core/ReportEvidence',['evidence'],{taskpool,
+    setTimeout:fn=>setTimeout(fn,1),clearTimeout})
+  assert.match(await evidence('/data',Date.now(),true),/保留基础诊断/)
+  taskpool.execute=async()=>{throw Error('busy')}
+  assert.match(await evidence('/data',Date.now(),true),/保留基础诊断/)
+})
+
+test('相同崩溃只保留最近一份栈和发生次数，不同栈分别保留',()=>{
+  const {CrashLog:C}=arkts('core/CrashLog',['CrashLog'])
+  C.list=()=>[1,2,3].map(at=>({at,path:String(at)}))
+  C.readAll=p=>'at='+p+'\nversion=1\nerror=issue\nstack: '+(p==='2'?'B':'A')
+  const text=C.digest({},10)
+  assert.match(text,/共 2 次/)
+  assert.match(text,/at=3/)
+  assert.equal(text.match(/stack: A/g).length,1)
+  assert.equal(text.match(/stack: B/g).length,1)
+})

@@ -225,13 +225,29 @@ export class CrashLog {
     }
     const take: CrashEntry[] = list.slice(Math.max(0, list.length - n));
     const parts: string[] = [];
+    const positions = new Map<string, number>();
+    const counts: number[] = [];
+    const first: number[] = [];
     for (let i = take.length - 1; i >= 0; i--) {
       try {
         const text: string = CrashLog.readAll(take[i].path);
-        parts.push(text.length > 4000 ? text.substring(0, 4000) : text);
+        const key = text.startsWith('at=') ? text.slice(text.indexOf('\n') + 1) : text;
+        const pos = positions.get(key);
+        if (pos !== undefined) {
+          counts[pos]++;
+          first[pos] = take[i].at;
+          continue;
+        }
+        positions.set(key, parts.length);
+        counts[parts.length] = 1;
+        first[parts.length] = take[i].at;
+        parts.push(text.slice(0, 4000));
       } catch (e) {
         parts.push(`at=${CrashLog.stamp(take[i].at)} ${take[i].head}`);
       }
+    }
+    for (let i = 0; i < parts.length; i++) {
+      if (counts[i] > 1) parts[i] = `共 ${counts[i]} 次，最早 ${CrashLog.stamp(first[i])}，最近一次如下\n` + parts[i];
     }
     return parts.join('\n---\n');
   }

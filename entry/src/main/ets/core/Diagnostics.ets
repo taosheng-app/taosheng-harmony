@@ -234,8 +234,8 @@ export class Diagnostics {
   }
 
   /** 一键导出：统一走原版格式的问题记录（文件名/页眉/段序一致，末尾追加鸿蒙补充）。 */
-  static async export(ctx: common.UIAbilityContext): Promise<string> {
-    const msg: string = await ProblemReport.export(ctx);
+  static async export(ctx: common.UIAbilityContext, full: boolean = false): Promise<string> {
+    const msg: string = await ProblemReport.export(ctx, full);
     log('diagnostics_exported', msg);
     return msg;
   }

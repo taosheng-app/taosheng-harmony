@@ -139,3 +139,10 @@ test('提前提醒、晚间提醒和强提醒共用去重索引，原话 id 可�
   assert.equal(await T.check(ctx,todos),1)
   assert.deepEqual(saved,['日|d|2020-12-20 10:00'])
 })
+
+test('随时做排序保留首次位置，未排序条目维持原顺序',()=>{
+  const {TodoAgenda}=arkts('core/TodoAgenda',['TodoAgenda'])
+  const items=['c','a','d','b'].map(id=>({id}))
+  TodoAgenda.sortFree(items,['b','a','b'])
+  assert.deepEqual(items.map(x=>x.id),['b','a','c','d'])
+})

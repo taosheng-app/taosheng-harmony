@@ -29,6 +29,7 @@ import { EventSheetReq, EventSheetStore } from '../common/EventSheetStore';
 import { ItemSheetHost } from '../common/ItemSheet';
 import { ItemSheetReq, ItemSheetStore } from '../common/ItemSheetStore';
 import { ShellNav, SHELL_TAB_ASK, SHELL_TAB_MEMORY, SHELL_TAB_SETTINGS, SHELL_TAB_TODAY, SHELL_TAB_TODO } from '../common/ShellNav';
+import { Resume } from '../core/Resume';
 import { Runtime } from '../core/Runtime';
 import { FeedbackInbox } from '../core/feedback/FeedbackInbox';
 import { AppUpdates } from '../core/update/AppUpdates';
@@ -297,10 +298,12 @@ struct MainShell {
       clearTimeout(this.tabAnimTimer);
       this.tabAnimTimer = -1;
     }
+    const changedAt = Date.now();
     this.prevTab = old;
     this.tabMix = 0;
     this.tabAnimTimer = setTimeout(() => {
       this.tabAnimTimer = -1;
+      Resume.mark('切页调度' + old + '→' + next, Date.now() - changedAt);
       this.getUIContext().animateTo(AppMotion.tabParam(), () => {
         this.tabMix = 1;
       });

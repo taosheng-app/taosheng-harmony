@@ -75,6 +75,17 @@ function dayDiff(a: string, b: string): number {
 }
 
 export class TodoAgenda {
+  /** 同一 id 取首次出现的位置，未排序的待办维持原顺序。 */
+  static sortFree(free: TodoItem[], order: string[]): void {
+    if (!order.length || free.length < 2) return;
+    const ranks = new Map<string, number>();
+    for (let i = 0; i < order.length; i++) {
+      if (!ranks.has(order[i])) ranks.set(order[i], i);
+    }
+    const last = order.length;
+    free.sort((a: TodoItem, b: TodoItem) => (ranks.get(a.id) ?? last) - (ranks.get(b.id) ?? last));
+  }
+
   /**
    * 只定了哪天的：过了那一天才算过期；定到几点的：过了那个时刻才算（原版 isOverdue）。
    * 这里只判“日期在过去”，当天是否已过时刻由界面按 now 决定更细——待办没有真实时刻比较需求，日期口径足够。

@@ -22,6 +22,7 @@ export struct FeedbackPanel {
   private scroller: Scroller = new Scroller();
   private source: string = 'settings';
   private gone: boolean = false;
+  private reportSeq: number = 0;
   @State draft: FeedbackDraft = emptyDraft('', '');
   @State tickets: FeedbackTicket[] = [];
   @State preview: boolean = false;
@@ -42,6 +43,7 @@ export struct FeedbackPanel {
 
   aboutToDisappear(): void {
     this.gone = true;
+    this.cancelReport();
     if (!this.blocked && this.job !== 'send' && this.job !== 'delete') this.save();
   }
 
@@ -51,6 +53,7 @@ export struct FeedbackPanel {
   }
 
   private back(): void {
+    this.cancelReport();
     if (this.preview) {
       this.preview = false;
       this.top();
@@ -145,21 +148,31 @@ export struct FeedbackPanel {
     }
   }
 
+  private cancelReport(): void {
+    if (this.job !== 'report') return;
+    this.reportSeq++;
+    this.job = '';
+  }
+
   private async attach(): Promise<void> {
-    if (this.job !== '') return;
+    if (this.job !== '' || !this.save()) return;
+    const seq = ++this.reportSeq;
     this.job = 'report';
     try {
       if (!this.draft.diagnostics) {
-        const text = reportPreview(await ProblemReport.build(this.ctx));
-        if (this.gone) return;
+        const raw = await ProblemReport.recent(this.ctx);
+        if (this.gone || seq !== this.reportSeq) return;
+        const text = reportPreview(raw);
+        if (!text) throw new Error('empty_report');
         this.edit(this.draft.text, this.draft.screenshots, text);
+        this.save();
       }
       this.preview = true;
       this.top();
     } catch (_) {
-      this.warning = UiLanguage.text($r('app.string.ui_ab_failed'));
+      if (seq === this.reportSeq) this.warning = UiLanguage.text($r('app.string.ui_ab_failed'));
     } finally {
-      this.job = '';
+      if (seq === this.reportSeq) this.job = '';
     }
   }
 
@@ -259,13 +272,14 @@ export struct FeedbackPanel {
     }.width('100%')
     Row({ space: 12 }) {
       Text($r('app.string.ui_fb_diagnostics')).fontSize(14).fontColor(AppColors.text).layoutWeight(1)
-      Toggle({ type: ToggleType.Switch, isOn: this.draft.diagnostics !== '' })
-        .selectedColor(AppColors.primary).enabled(this.job === '')
+      Toggle({ type: ToggleType.Switch, isOn: this.job === 'report' || this.draft.diagnostics !== '' })
+        .selectedColor(AppColors.primary).enabled(this.job === '' || this.job === 'report')
         .accessibilityText(UiLanguage.text($r('app.string.ui_fb_diagnostics')))
         .onChange((checked: boolean) => {
           if (checked) {
             this.attach();
           } else {
+            this.cancelReport();
             this.edit(this.draft.text, this.draft.screenshots, '');
             this.save();
           }
@@ -285,11 +299,11 @@ export struct FeedbackPanel {
           $r('app.string.ui_fb_prompt') : $r('app.string.ui_fb_follow') })
           .fontSize(15).fontColor(AppColors.text).placeholderColor(AppColors.faint).backgroundColor(AppColors.fill)
           .padding(14).borderRadius(14).width('100%').constraintSize({ minHeight: this.draft.ticket === '' ? 118 : 75,
-            maxHeight: 240 }).maxLength(4000).enabled(this.job === '')
+            maxHeight: 240 }).maxLength(4000).enabled(this.job === '' || this.job === 'report')
           .onChange((text: string) => {
             if (text !== this.draft.text) this.edit(text, this.draft.screenshots, this.draft.diagnostics);
           })
-          .onBlur(() => { if (this.job === '' && !this.blocked) this.save(); })
+          .onBlur(() => { if ((this.job === '' || this.job === 'report') && !this.blocked) this.save(); })
         this.attachments()
         Text(this.draft.ticket === '' ? $r('app.string.ui_fb_explain') : $r('app.string.ui_fb_tip'))
           .fontSize(12).lineHeight(18).fontColor(AppColors.sub).width('100%')

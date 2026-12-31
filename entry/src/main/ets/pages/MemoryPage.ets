@@ -1,3 +1,4 @@
+import { Resume } from '../core/Resume';
 import { HourRail } from '../features/timeline/HourRail';
 import { HourEntry, HourIndex } from '../features/timeline/HourIndex';
 import { EventTitle } from '../features/timeline/EventTitle';
@@ -2243,6 +2244,7 @@ export struct MemoryView {
     // #285 按天列表：loadDay 的状态全部落定后，一次性把当天拆成懒加载行，避免 build 里反复扫数据。
     this.rebuildDiaryRows();
     this.msg = `${this.day} · ${this.events.length} 个事件 · ${this.items.length} 条提取 · ${this.rows.length} 行原文`;
+    Resume.mark(this.isTodoMode() ? '待办加载' : '记忆加载', Date.now() - t0);
     log('memory_page', `${this.day}:${this.events.length}:${this.items.length}:${this.rows.length}:` +
       `${Date.now() - t0}ms load=${t1 - t0} read=${t2 - t1} todo=${t3 - t2} extras=${t4 - t3}`);
   }
@@ -4335,18 +4337,12 @@ export struct MemoryView {
     const ag: Agenda = TodoAgenda.build(this.todos, this.pendingTodos, today);
     const free: TodoItem[] = ag.anytime.slice();
     // 「随时做」按用户拖出来的顺序；没进过顺序表的（新提取的）按落库时间接在后面。
-    free.sort((a: TodoItem, b: TodoItem) => this.orderRank(a.id) - this.orderRank(b.id));
+    TodoAgenda.sortFree(free, this.orderIds);
     this.agOverdue = ag.overdue;
     this.agDays = ag.days;
     this.agLater = ag.later;
     this.agFree = free;
     this.calMarks = TodoAgenda.marks(this.todos, this.pendingTodos, today);
-  }
-
-  /** 顺序表里的位置；不在表里给一个大数，靠 createdAt 排新旧。 */
-  private orderRank(id: string): number {
-    const i: number = this.orderIds.indexOf(id);
-    return i >= 0 ? i : 100000;
   }
 
   /** 拖动「随时做」的一条：只重排这一组，其它组按到期排，不受影响。 */

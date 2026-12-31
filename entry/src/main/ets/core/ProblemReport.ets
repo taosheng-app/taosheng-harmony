@@ -1,3 +1,4 @@
+import { evidence } from './ReportEvidence';
 import { Resume } from './Resume';
 /**
  * 设置 → 高级诊断的「导出问题记录」。
@@ -80,7 +81,10 @@ function shortErr(s: string, max: number = 180): string {
 
 /** 原版 scrubProblemReport：只隐藏密钥和超长令牌，其余保留。 */
 export function scrubProblemReport(text: string): string {
-  return text
+  return text.replace(/\x00/g, '')
+    .replace(/https?:\/\/[^\s，。]+/gi, '[URL]')
+    .replace(/(authorization|proxy-authorization)\s*[:=][^\n]+/gi, '$1 [hidden]')
+    .replace(/(bearer|access[_-]?token|api[_-]?key|password|secret)[\s"':=]+[^\s"',}]+/gi, '$1 [hidden]')
     .replace(/sk-[A-Za-z0-9_-]+/g, '[密钥已隐藏]')
     .replace(/[A-Za-z0-9+/_-]{32,}={0,2}/g, '[长串已隐藏]');
 }
@@ -110,8 +114,12 @@ function readTail(path: string, maxBytes: number): string {
     const len: number = st.size - start;
     const buf: ArrayBuffer = new ArrayBuffer(len);
     const f: fileIo.File = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
-    fileIo.readSync(f.fd, buf, { offset: start, length: len });
-    fileIo.closeSync(f);
+    try {
+      if (start > 0 && fileIo.lseek(f.fd, start, fileIo.WhenceType.SEEK_SET) !== start) return '';
+      if (fileIo.readSync(f.fd, buf) !== len) return '';
+    } finally {
+      fileIo.closeSync(f);
+    }
     let text: string = util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(buf));
     if (start > 0) {
       const nl: number = text.indexOf('\n');
@@ -696,6 +704,51 @@ export class ProblemReport {
     return lines.join('\n');
   }
 
+  /** 反馈和异常退出导出共用。只查文件元数据、有限的运行日志和崩溃栈。 */
+  static async recent(ctx: common.Context, now: number = Date.now()): Promise<string> {
+    const lines = [
+      '涛声问题记录 · 近期诊断',
+      `版本名=${BuildInfo.version()} versionCode=${BuildInfo.versionCode()} 生成时间=${iso(now)}`,
+      `型号=${deviceInfo.productModel} 系统=${deviceInfo.osFullName}`,
+      '前台和切页耗时（当前进程）',
+      Resume.report() || '暂无采样'
+    ];
+    let expected = false;
+    try {
+      const bad = CrashLog.lastBadExit(ctx);
+      lines.push(bad ? '异常退出标记=' + iso(bad.at) + ' 版本=' + bad.version : '无异常退出标记');
+    } catch (_) {
+      lines.push('退出标记不可用');
+    }
+    try {
+      Pause.load(ctx);
+      expected = AppFlags.autoStart && !Pause.active(now);
+      lines.push(`录音状态=${recordingStateText(ctx)} 自动启动=${AppFlags.autoStart} 暂停至=${Pause.until()}`);
+      lines.push(`自动整理=${AppFlags.autoDigest} 自动睡眠=${AppFlags.autoSleep} 环境音=${EnvSound.summary()} 模型状态=${EnvSound.model()}`);
+      lines.push(`设备档位=${Runtime.tier} 转写线程=${Runtime.autoAsrThreads ? '自动' : String(Runtime.numThreads)}`);
+    } catch (_) {
+      lines.push('运行状态不可用');
+    }
+    const sizes: string[] = [];
+    for (const name of ['items.json', 'todos_state.json', 'env_sounds.jsonl', 'heartbeats.jsonl']) {
+      try {
+        const path = ctx.filesDir + '/' + name;
+        if (fileIo.accessSync(path)) sizes.push(name + '=' + fileIo.statSync(path).size);
+      } catch (_) {
+        sizes.push(name + '=不可用');
+      }
+    }
+    if (sizes.length) lines.push('文件字节数 ' + sizes.join(' '));
+    lines.push(await evidence(ctx.filesDir, now, expected));
+    try {
+      lines.push('最近异常（最多 10 次，同一异常栈合并）');
+      lines.push(CrashLog.digest(ctx, 10));
+    } catch (_) {
+      lines.push('异常栈读取失败');
+    }
+    return scrubProblemReport(lines.join('\n'));
+  }
+
   static async build(ctx: common.Context, now: number = Date.now()): Promise<string> {
     const days: DayData[] = [];
     for (let i = 0; i < 3; i++) {
@@ -724,8 +777,9 @@ export class ProblemReport {
     let envText: string = '';
     try {
       EnvSound.init(ctx);
-      const rows = EnvSound.loadRows(ctx);
-      envText = `环境音识别=${EnvSound.summary(ctx)} 模型=${EnvSound.model()} 记录行=${rows.length}`;
+      const path = ctx.filesDir + '/env_sounds.jsonl';
+      const bytes = fileIo.accessSync(path) ? fileIo.statSync(path).size : 0;
+      envText = `环境音识别=${EnvSound.summary(ctx)} 模型=${EnvSound.model()} 记录文件字节数=${bytes}`;
     } catch (e) {
       envText = '环境音识别：读取失败';
     }
@@ -875,10 +929,10 @@ export class ProblemReport {
     return scrubProblemReport(lines.join('\n'));
   }
 
-  static async export(ctx: common.UIAbilityContext): Promise<string> {
+  static async export(ctx: common.UIAbilityContext, full: boolean = false): Promise<string> {
     try {
       const now: number = Date.now();
-      const text: string = await ProblemReport.build(ctx, now);
+      const text = full ? await ProblemReport.build(ctx, now) : await ProblemReport.recent(ctx, now);
       const dir: string = `${ctx.cacheDir}/problem-reports`;
       if (!fileIo.accessSync(dir)) {
         fileIo.mkdirSync(dir, true);

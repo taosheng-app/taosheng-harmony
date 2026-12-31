@@ -1253,11 +1253,14 @@ export struct RecordView {
     }
     this.crashBusy = true;
     const ctx = getContext() as common.UIAbilityContext;
-    const msg: string = await Diagnostics.export(ctx);
-    this.crashBusy = false;
-    if (CrashLog.unread(ctx) === null) this.crashBanner = '';
-    promptAction.showToast({ message: msg });
-    log('crash_diag_export', msg);
+    try {
+      const msg = await Diagnostics.export(ctx);
+      if (this.disposed) return;
+      if (CrashLog.unread(ctx) === null) this.crashBanner = '';
+      promptAction.showToast({ message: msg });
+    } finally {
+      this.crashBusy = false;
+    }
   }
 
   // ---- 桌面小组件（卡 167）-------------------------------------------------

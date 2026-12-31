@@ -854,7 +854,7 @@ export struct SettingsView {
     this.advExportBusy = true;
     try {
       const ctx = getContext() as common.UIAbilityContext;
-      const msg: string = await Diagnostics.export(ctx);
+      const msg: string = await Diagnostics.export(ctx, true);
       if (this.page === 'advanced') this.msg = msg;
       promptAction.showToast({ message: msg });
     } finally {
